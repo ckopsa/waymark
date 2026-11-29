@@ -730,7 +730,11 @@
    [:tries {:optional true
             :x-display {:label "Tries"
                         :help "How many times the runner sent it. Written before each try. Engine-written."}}
-    [:maybe [:int {:min 0 :max 9}]]]])
+    [:maybe [:int {:min 0 :max 9}]]]
+   [:unlanded {:optional true
+               :x-display {:label "What did not land"
+                           :help "Set when the call answered but its :writes could not be written on the row that asked. Engine-written."}}
+    [:maybe [:string {:min 1 :max 480}]]]])
 
 (def ^:private a-call-ending
   "A runner's door: the engine writes how a call ended."
@@ -781,7 +785,12 @@
     :mark_held (assoc a-call-ending :to :held
                       :input [:map [:held_call call-text]])
     :note_try (assoc a-call-ending :to :pending
-                     :input [:map [:tries [:int {:min 1 :max 9}]]])}
+                     :input [:map [:tries [:int {:min 1 :max 9}]]])
+    :note_unlanded (assoc a-call-ending :to :same
+                          :from #{:done}
+                          :allow-after-end true
+                          :writes #{:unlanded}
+                          :input [:map [:unlanded [:string {:min 1 :max 480}]]])}
    :deviations
    ["§ 4's runner endings (`mark_done`, `mark_failed`, `mark_unknown`, `mark_held`) and `note_try` are the engine's own, hidden from everyone else. `note_try` writes each try on the call before the wire, so a call a crash left `pending` after a try ends `unknown` and is not sent again, unless its power entry says `idempotent: true`."
     "§ 4's three tries of an idempotent call run in one pass, a second and then two seconds apart; a call still unanswered after the third is `unknown`."

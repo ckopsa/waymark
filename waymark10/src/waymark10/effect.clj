@@ -48,6 +48,13 @@
   [aname]
   (keyword (str (name aname) "_failed")))
 
+(defn wrote-door
+  "The hidden door that writes effect door `aname`'s answer on a row
+  that already left the state that means asked: it keeps the row's
+  state and writes only the effect's `:writes` fields."
+  [aname]
+  (keyword (str (name aname) "_wrote")))
+
 (defn- known [x scope]
   (let [v (expr/evaluate x scope)]
     (when-not (expr/unknown? v) v)))
@@ -62,12 +69,21 @@
 (defn- hidden-doors
   "The two doors the engine lands effect door `aname`'s call through:
   from the state that means asked, to `:lands` (or that same state)
-  with the answer's `:writes`, or to `:fails-to` with the sentence."
-  [aname asked eff]
+  with the answer's `:writes`, or to `:fails-to` with the sentence.
+  An effect with `:writes` opens a third, `<door>_wrote`, from every
+  other state: a row a later door moved on before the answer came
+  still gets the answer's fields, merged into its data as it is then."
+  [aname asked eff states]
   (let [ending [:string {:min 1 :max 200}]
         safety {:idempotent true :reversible false :confirm false
-                :one-way "The engine lands what the call answered; the row's own doors are the way on."}]
-    {(landed-door aname)
+                :one-way "The engine lands what the call answered; the row's own doors are the way on."}
+        handler (with-meta
+                  (fn [row inp _ctx]
+                    (update row :data merge (writes eff (:answer inp))))
+                  {:waymark10/form (list 'effect-landed (:writes eff))})
+        others (disj (set states) asked)]
+    (cond->
+     {(landed-door aname)
      {:from #{asked} :to (or (:lands eff) asked)
       :engine true
       :only-the-engine true
@@ -75,10 +91,7 @@
       :input [:map [:effect_call ending]
               [:answer {:optional true} [:maybe [:map-of :keyword :any]]]]
       :waives #{:edit-shape}
-      :handler (with-meta
-                 (fn [row inp _ctx]
-                   (update row :data merge (writes eff (:answer inp))))
-                 {:waymark10/form (list 'effect-landed (:writes eff))})
+      :handler handler
       :safety safety}
      (failed-door aname)
      {:from #{asked} :to (:fails-to eff)
@@ -89,7 +102,20 @@
       :waives #{:edit-shape}
       :record true
       :log-says (fn [_row inp] (:reason inp))
-      :safety safety}}))
+      :safety safety}}
+      (and (seq (:writes eff)) (seq others))
+      (assoc (wrote-door aname)
+             {:from others :to :same
+              :engine true
+              :only-the-engine true
+              :guards [the-engine-lands-it]
+              :input [:map [:effect_call ending]
+                      [:answer {:optional true} [:maybe [:map-of :keyword :any]]]]
+              :waives #{:edit-shape}
+              :writes (set (keys (:writes eff)))
+              :allow-after-end true
+              :handler handler
+              :safety safety}))))
 
 (defn- weave-effects
   "Judge every action's `:effect`, normalize its forms, and add its two
@@ -133,7 +159,7 @@
                           :idempotency-key (some->> (:idempotency-key eff) (form ":idempotency-key"))
                           :input (forms ":input" (:input eff))
                           :writes (forms ":writes" (:writes eff)))
-               doors (cond-> (hidden-doors aname (:to a) eff)
+               doors (cond-> (hidden-doors aname (:to a) eff states)
                        (nil? (:fails-to eff)) (dissoc (failed-door aname)))]
            (doseq [d (keys doors)]
              (when (contains? (:actions rmap) d)
@@ -250,7 +276,7 @@
                    (let [fd (failed-door door)]
                      (-> r
                          (update-in [:actions fd]
-                                    #(or % (assoc (get (hidden-doors door nil eff) fd) :from #{})))
+                                    #(or % (assoc (get (hidden-doors door nil eff nil) fd) :from #{})))
                          (update-in [:actions fd :from] (fnil conj #{}) held)))
                    r))
                (cond-> (assoc-in r [:actions aname :unwinds] us)

@@ -151,6 +151,18 @@
         (is (= "colton" (get hs "X-Waymark-Acts-For")))
         (is (= (str "label:" pid) (get hs "Idempotency-Key")))))))
 
+(deftest a-later-door-and-the-answers-writes-both-land
+  (testing "a second door moves the row on before the answer is written back"
+    (let [{:keys [eng pid]} (world {:approval "none"} (fn [_ _] (labelled "L2")))]
+      (inv/invoke! eng :parcel pid :repack {} {:principal colton})
+      (runner/sweep! eng)
+      (let [row (row-of eng :parcel pid)
+            c (the-call eng)]
+        (is (= :packed (:state row)) "the second door's change stands")
+        (is (= "L2" (get-in row [:data :label_ref])) "the effect's written field is on the row")
+        (is (= :done (:state c)))
+        (is (nil? (get-in c [:data :unlanded])) "it landed, so the call says nothing more")))))
+
 (deftest a-refusal-is-failed-with-the-servers-sentence
   (let [{:keys [eng pid]} (world {:approval "none"}
                                  (fn [_ _] {:content [{:type "text" :text "The address was not found."}]
