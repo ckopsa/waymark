@@ -377,3 +377,47 @@
       (let [readme (slurp (io/file "README.md"))]
         (doseq [f (keys config/pull-flags)]
           (is (str/includes? readme (str "`" f "`")) f))))))
+
+(deftest a-pulled-fire-is-gated-on-its-own-route
+  ;; ticket 83469a25
+  (let [world (w/world)
+        st    (assoc-in world [:config :pull]
+                        {:engine-url "http://127.0.0.1:1" :link-id "link-1" :routine "sonnet"
+                         :mcp {:name "marco" :url "http://m/api/-/mcp"
+                               :headers {"X-Test" "t"}}})]
+    (try
+      (reset! (:credential st) {:ok false :detail "The door answered 401."})
+      (testing "with the top-level probe failing, a pushed fire is refused"
+        (let [ans (server/fire! st "sonnet" (constantly nil))]
+          (is (= 429 (:status ans)))
+          (is (some? (:signed-out ans)))))
+      (testing "and a pulled fire on the pull's own door still runs"
+        (is (= 200 (:status (server/fire! st "sonnet" (constantly nil) {:pulled? true}))))
+        (is (w/wait-for #(= 1 (count @(:calls world))))))
+      (testing "a pulled fire on the top-level door is still gated on its probe"
+        (is (= 429 (:status (server/fire! world "sonnet" (constantly nil) {:pulled? true})))))
+      (finally (server/stop! world)))))
+
+(deftest a-refused-pull-token-is-what-reports-signed-out
+  ;; ticket 83469a25
+  (let [port  (w/free-port)
+        seen  (atom [])
+        eng   (stub-engine port (atom (vec (repeat 50 401))) seen)
+        world (w/world)
+        p     (binding [*err* (StringWriter.)]
+                (pull/start! world (pull-cfg port) secret
+                             {:sleep (fn [_] (Thread/sleep 5))}))]
+    (try
+      (is (w/wait-for #(false? (:ok (get @(:pulls world) "link-1")))))
+      (let [r (w/GET (str (:base world) "/healthz"))
+            l (first (get-in r [:json :pulls]))]
+        (is (= 200 (:status r)) "the top-level door's credential is still good")
+        (is (true? (get-in r [:json :credential :ok])))
+        (is (= "link-1" (:link_id l)))
+        (is (false? (:ok l)))
+        (is (str/includes? (str (:detail l)) "LF_PULL_TOKEN"))
+        (is (not (str/includes? (str r) secret))))
+      (finally
+        (pull/stop! p)
+        (hk/server-stop! eng)
+        (server/stop! world)))))
