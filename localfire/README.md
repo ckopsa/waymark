@@ -48,7 +48,10 @@ lid leaves the fire waiting, not broken.
    HTTP. Its answer shows the link's id, and its token (`fire_token`)
    one time: copy the token then.
 2. Sign Claude Code in on the laptop (`claude`, or
-   `claude setup-token` and `CLAUDE_CODE_OAUTH_TOKEN`), and add the
+   `claude setup-token` and `CLAUDE_CODE_OAUTH_TOKEN`; or put that
+   token in the file `LOCALFIRE_CLAUDE_TOKEN_FILE` names, or in
+   `LOCALFIRE_CLAUDE_TOKEN`, which every run and probe reads as it
+   starts, so a secret can fill it and no shell is needed), and add the
    engine's MCP door as `Waymark` (`claude mcp add`).
 3. Run the one command, from `localfire/`:
 
