@@ -1064,10 +1064,11 @@
    :open "No door clears this one. It clears when localfire first asks the pull link for its fires."
    :explain "Open localfire on 127.0.0.1:8112 and give it your Claude token: paste the one `claude setup-token` prints."}
   [_row _inp ctx]
-  (let [pulls (filter #(and (in-state? % "live")
-                            (= "pull" (some-> (get-in % [:data :delivery]) name)))
-                      (setup-rows ctx :runner_link {}))]
-    (if (and (seq pulls) (not-any? #(some? (get-in % [:data :puller_seen_at])) pulls))
+  (let [live (filter #(in-state? % "live") (setup-rows ctx :runner_link {}))
+        unpulled? #(and (= "pull" (some-> (get-in % [:data :delivery]) name))
+                        (nil? (get-in % [:data :puller_seen_at])))
+        pulls (filter unpulled? live)]
+    (if (and (seq pulls) (every? unpulled? live))
       (t/deny {:evidence {:link (str "runner_link:" (:id (first pulls)))}})
       (t/allow))))
 
