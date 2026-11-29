@@ -45,8 +45,17 @@ lid leaves the fire waiting, not broken.
 
 1. Make a pull link: `runner_link` `create` with `delivery: "pull"`,
    by MCP (`waymark_invoke` kind `runner_link`, action `create`) or by
-   HTTP. Its answer shows the link's id, and its token (`fire_token`)
-   one time: copy the token then.
+   HTTP. Give it its token one of two ways:
+   - type one as `fire_token` (16 characters or more), and keep your
+     own copy: the engine never shows it back; or
+   - name a secret row as `token_secret`, and leave `fire_token` out.
+     The engine mints a random token, holds it on the link, and writes
+     it into that secret, born filled or filling one that is empty; a
+     secret that already holds a value refuses. Nobody types or sees
+     it, and the link's `token_secret_id` names the secret, which you
+     copy on by reference. A `restate` with `token_secret` rotates it.
+
+   The answer names the link's id, never its token.
 2. Sign Claude Code in on the laptop (`claude`, or
    `claude setup-token` and `CLAUDE_CODE_OAUTH_TOKEN`; or put that
    token in the file `LOCALFIRE_CLAUDE_TOKEN_FILE` names, or in

@@ -54,11 +54,13 @@
             [waymark10.resource :refer [defresource defhandler]]
             [waymark10.server.at-rest :as at-rest]
             [waymark10.server.invoke :as inv]
+            [waymark10.server.keys :as keys]
             [waymark10.server.pull-fires :as pf]
             [waymark10.server.roles :as roles]
             [waymark10.server.schedules :as sch]
             [waymark10.server.schedules.signed-out :as so]
             [waymark10.server.seats :as seats]
+            [waymark10.server.secrets :as secrets]
             [waymark10.server.store :as store]
             [waymark10.types :as t])
   (:import (java.time Instant)))
@@ -112,6 +114,82 @@
   (if (or (nil? (:token inp)) (a-persons-hand? ctx))
     (t/allow)
     (t/deny)))
+
+;; A TOKEN NOBODY TYPES (ticket b36f13bb): a pull link may name a secret
+;; row instead of a token, and the engine mints the token into it, so the
+;; owner copies the secret by reference and no person or seat sees it.
+
+(defn- the-secret-named
+  "The secret row named `nm`, read in the write's own transaction, or nil."
+  [ctx nm]
+  (when-some [find' (:find ctx)]
+    (first (find' :secret {:name nm} {:limit 1}))))
+
+(defn- filled? [secret-row]
+  (let [d (:data secret-row)]
+    (or (some? (:value d)) (some? (:value_set_at d)))))
+
+(defn- token-note [link-id]
+  (str "The token of pull runner link " link-id ", minted by the engine."))
+
+(defn- mint-into-secret!
+  "Mint a fresh token and write it, as the secrets' engine actor, into the
+  secret row named `nm`: over its value when the row exists, or into a new
+  row born filled. Answers [token secret-id]; the token goes nowhere else.
+  A ctx with no write doors (a rehearsal) mints and writes nothing."
+  [ctx nm note]
+  (let [token (keys/mint 32)]
+    (if-some [found (the-secret-named ctx nm)]
+      (let [sid (str (:id found))]
+        (when-some [invoke' (:invoke ctx)]
+          (invoke' :secret sid :replace {:value token}
+                   {:as secrets/engine-actor
+                    :if-match (inv/etag :secret sid (:version found))}))
+        [token sid])
+      (let [sid (str (random-uuid))
+            res (when-some [create' (:create ctx)]
+                  (create' :secret {:name nm :value token :note note}
+                           {:as secrets/engine-actor :id sid}))]
+        [token (or (some-> (get-in res [:row :id]) str) sid)]))))
+
+(def ^:private token-or-secret
+  "A link's token is typed into fire_token, or minted by the engine into the secret row token_secret names, and that only on a pull link. Give one of the two, not both.")
+
+(g/defguard one-token-or-a-minted-one
+  {:judges [:fire_token :token_secret :delivery]
+   :explain token-or-secret
+   :remedies [:runner_link/create]}
+  [_row inp _ctx]
+  (let [typed? (some? (:fire_token inp))
+        named? (some? (some-> (:token_secret inp) str not-empty))]
+    (if (and (not= typed? named?)
+             (or (not named?) (= "pull" (some-> (:delivery inp) name))))
+      (t/allow)
+      (t/deny))))
+
+(g/defguard a-restate-mints-or-takes-a-token
+  {:name :one-token-or-a-minted-one
+   :judges [:token :token_secret]
+   :explain token-or-secret
+   :remedies [:runner_link/restate]}
+  [row inp _ctx]
+  (if (and (some? (some-> (:token_secret inp) str not-empty))
+           (or (some? (:token inp))
+               (not= "pull" (some-> (get-in row [:data :delivery]) name))))
+    (t/deny)
+    (t/allow)))
+
+(g/defguard the-token-secret-is-empty
+  {:judges [:token_secret]
+   :reads [:secret]
+   :vars [:name]
+   :explain "The engine mints a token only into a secret row that is new or still empty, and the secret `{name}` already holds a value. Name another secret; to rotate a minted token, restate its link with token_secret."
+   :remedies [:runner_link/create]}
+  [_row inp ctx]
+  (let [nm (some-> (:token_secret inp) str not-empty)]
+    (if (and nm (some-> (the-secret-named ctx nm) filled?))
+      (t/deny {:vars {:name nm}})
+      (t/allow))))
 
 (def ^:private push-or-pull
   "A push link names the fire URL the engine posts each fire to. A pull link names none: a localfire on the person's machine asks the engine for its fires. Give a fire URL with push, and none with pull.")
@@ -354,12 +432,18 @@
               (nil? (:note inp)) (dissoc :note)))))
 
 (defhandler restate-link
-  [row inp _ctx]
-  (update row :data
-          (fn [data]
-            (cond-> (dissoc (merge data (select-keys inp [:provider :fire_url :cap]))
-                            :note)
-              (some? (:token inp)) (assoc :fire_token (:token inp))))))
+  [row inp ctx]
+  ;; a restate naming token_secret rotates: a new token, minted over
+  ;; the secret's value and held on the link (ticket b36f13bb)
+  (let [nm (some-> (:token_secret inp) str not-empty)
+        [minted sid] (when nm (mint-into-secret! ctx nm (token-note (:id row))))]
+    (update row :data
+            (fn [data]
+              (cond-> (dissoc (merge data (select-keys inp [:provider :fire_url :cap]))
+                              :note)
+                (some? (:token inp)) (-> (assoc :fire_token (:token inp))
+                                         (dissoc :token_secret_id))
+                minted (assoc :fire_token minted :token_secret_id sid))))))
 
 (def ^:private provider-field
   [:provider {:x-display
@@ -425,13 +509,28 @@
     (assoc-in row [:data :owner] person)
     row))
 
+(defn- minted-into-secret
+  "A create that named `token_secret`: the token minted into that secret
+  row and held on the link, which records the secret's id and never the
+  name it was asked by (ticket b36f13bb)."
+  [row ctx]
+  (let [nm (some-> (get-in row [:data :token_secret]) str not-empty)
+        row (update row :data dissoc :token_secret)]
+    (if (nil? nm)
+      row
+      (let [[token sid] (mint-into-secret! ctx nm (token-note (:id row)))]
+        (update row :data assoc :fire_token token :token_secret_id sid)))))
+
 (defn- born-with-pools
-  "The on-create of a link: `owned-at-birth`, and each pool its create
-  named spelled as a `pools` entry, at its place or last (S2a)."
+  "The on-create of a link: `owned-at-birth`, each pool its create
+  named spelled as a `pools` entry, at its place or last (S2a), and the
+  token minted into the secret its create named (`minted-into-secret`)."
   [row ctx]
   (cond-> (owned-at-birth row ctx)
     (some? (get-in row [:data :pools]))
-    (update-in [:data :pools] #(reduce put-in-pool [] %))))
+    (update-in [:data :pools] #(reduce put-in-pool [] %))
+    (contains? (:data row) :token_secret)
+    (minted-into-secret ctx)))
 
 (def ^:private seeded-from-field
   [:seeded_from {:optional true
@@ -523,6 +622,11 @@
                    :label "The token"
                    :spelled-by-hand "Written when the link is made and when a restate carries a new one; never shown again."}}
      [:string {:min 16 :max 400}]]
+    [:token_secret_id {:optional true
+                       :x-display
+                       {:label "Its token's secret"
+                        :help "The secret row the engine minted this link's token into, when it was made or restated with token_secret. Empty when a person typed the token. Engine-written."}}
+     [:maybe [:string {:max 200}]]]
     cap-field
     [:retry_after {:optional true
                    :x-display
@@ -563,12 +667,19 @@
     provider-field
     fire-url-field
     delivery-field
-    [:fire_token {:secret true
+    [:fire_token {:optional true
+                  :secret true
                   :x-display
                   {:raw true
                    :label "The token"
-                   :help "The credential that opens that one Routine. The engine holds it and never shows it again."}}
+                   :help "The credential that opens that one Routine. The engine holds it and never shows it again. Leave it empty on a pull link that names token_secret, and the engine mints one."}}
      [:string {:min 16 :max 400}]]
+    [:token_secret {:optional true
+                    :x-display
+                    {:raw true
+                     :label "Mint the token into"
+                     :help "A pull link only: the name of a secret row. The engine mints a random token, holds it on the link, and writes it into that secret, born filled or filling an empty one, so nobody types or sees it. Give this or fire_token, not both."}}
+     [:maybe [:string {:min 1 :max 120}]]]
     cap-field
     seeded-from-field
     create-pools-field]
@@ -579,7 +690,8 @@
                 :puller_seen_at #{:after :before :range}}
    :sortable {:fields [:created_at :updated_at] :default "-created_at"}
    :create-guards [a-person-makes-the-link the-engine-writes-the-seed
-                   a-pull-link-has-no-url the-pools-are-open]
+                   a-pull-link-has-no-url the-pools-are-open
+                   one-token-or-a-minted-one the-token-secret-is-empty]
    :on-create born-with-pools
    ;; the person who made a link reaches it with no grant naming the
    ;; kind, and so does the tool they signed in to: owned-at-birth
@@ -610,10 +722,17 @@
                       {:raw true
                        :label "A new token"
                        :help "Paste one only to replace the token the link holds. Leave it empty and the old one stays."}}
-              [:maybe [:string {:min 16 :max 400}]]]]
+              [:maybe [:string {:min 16 :max 400}]]]
+             [:token_secret {:optional true
+                             :x-display
+                             {:raw true
+                              :label "Mint a new token into"
+                              :help "A pull link only: the name of a secret row. The engine mints a new token, holds it on the link, and writes it over that secret's value. Give this or a new token, not both."}}
+              [:maybe [:string {:min 1 :max 120}]]]]
      ;; NOT :record: this input may carry the credential, and a
      ;; recorded action persists its raw inputs into the log.
-     :guards [a-person-writes-the-token a-restated-pull-link-has-no-url]
+     :guards [a-person-writes-the-token a-restated-pull-link-has-no-url
+              a-restate-mints-or-takes-a-token]
      :edit {:prefill [:provider :fire_url :cap] :fence true}
      :safety {:idempotent true :reversible false :confirm false
               :one-way "The link holds what this restate says; a new token replaces the old one, which is not kept."}

@@ -43,22 +43,28 @@
 (defn- a-person? [ctx]
   (= :human (get-in ctx [:principal :type])))
 
+;; the engine's own hand writes a value it minted itself, as a pull runner
+;; link's token (ticket b36f13bb): no agent ever holds it, and the log
+;; names the engine actor
+(defn- the-engine? [ctx]
+  (= :system (get-in ctx [:principal :type])))
+
 (g/defguard a-person-enters-the-value
   {:judges [:value]
    :reads [:principal]
-   :explain "A secret's value is the owner's to enter, by hand. Make the row without a value, and the owner fills it through replace."
+   :explain "A secret's value is the owner's to enter, by hand, unless the engine minted it. Make the row without a value, and the owner fills it through replace."
    :remedies [:secret/create]}
   [_row inp ctx]
-  (if (or (nil? (:value inp)) (a-person? ctx))
+  (if (or (nil? (:value inp)) (a-person? ctx) (the-engine? ctx))
     (t/allow)
     (t/deny)))
 
 (g/defguard the-owner-fills-the-value
   {:reads [:principal]
    :open "No door changes who the caller is: ask the owner to enter the value."
-   :explain "A secret's value is entered by a person, and no agent sees it or writes it."}
+   :explain "A secret's value is entered by a person, or minted by the engine, and no agent sees it or writes it."}
   [_row _inp ctx]
-  (if (a-person? ctx) (t/allow) (t/deny)))
+  (if (or (a-person? ctx) (the-engine? ctx)) (t/allow) (t/deny)))
 
 (g/defguard the-engine-stamps-the-use
   {:reads [:principal]
