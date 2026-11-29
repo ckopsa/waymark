@@ -441,14 +441,60 @@
                              (not-empty (clip stderr))
                              (str "The probe exited " exit "."))})))
 
-(defn- probe!
-  "Run one probe through the spawner → `{:ok :detail}`. It never throws."
-  [cfg spawner]
+;; Claude's own login (ticket 454ca031). The door probe above runs claude
+;; too, so when it fails it cannot say which of the two lapsed, and a
+;; pulled fire on the `:pull` map's own door never goes near the
+;; top-level door at all. So the login is probed apart, in a session
+;; with no MCP door, and every fire the machine's login runs is gated on
+;; it; the door probe gates only the fires that run on the top-level door.
+
+(def login-pass-word
+  "What the login probe answers when claude itself answered."
+  "LOGIN-OK")
+
+(defn login-mcp-file
+  "The login probe's mcp.json: no server at all."
+  ^java.io.File [runs-dir]
+  (io/file (probe-dir runs-dir) "login-mcp.json"))
+
+(defn login-argv
+  "The login probe's argument vector: one prompt, no MCP door and no
+  tool, so only Claude's own login can fail it."
+  [cfg]
+  [(:claude cfg) "-p"
+   (str "Reply with the word " login-pass-word " and nothing else.")
+   "--output-format" "json"
+   "--strict-mcp-config"
+   "--mcp-config" (.getPath (login-mcp-file (:runs-dir cfg)))])
+
+(defn judge-login
+  "One login probe's exit and output → `{:ok :detail}`. It passes only
+  when the process exited 0, its result is not an error, and it said
+  the pass word."
+  [exit stdout stderr]
+  (let [r    (try (json/read-value (str stdout) json/keyword-keys-object-mapper)
+                  (catch Exception _ nil))
+        res  (when (map? r) (:result r))
+        said (some-> res clip not-empty)]
+    (cond
+      (nil? exit)
+      {:ok false :detail "The login probe did not end within two minutes."}
+
+      (and (zero? (long exit)) (not (:is_error r))
+           (str/starts-with? (str/trim (str res)) login-pass-word))
+      {:ok true :detail "Claude answered on this machine's login."}
+
+      :else
+      {:ok false :detail (or said
+                             (not-empty (clip stderr))
+                             (str "The login probe exited " exit "."))})))
+
+(defn- spawn-probe!
+  "Run one probe's `argv` through the spawner and `judge` its exit and
+  output → `{:ok :detail}`. It never throws."
+  [cfg spawner argv judge]
   (try
-    (let [dir (probe-dir (:runs-dir cfg))
-          _   (.mkdirs dir)
-          _   (runs/write-mcp! (probe-mcp-file (:runs-dir cfg)) (:mcp cfg))
-          h   (spawn/start spawner (probe-argv cfg) dir
+    (let [h   (spawn/start spawner argv (probe-dir (:runs-dir cfg))
                            (machine-token-env (machine-claude-token)))
           out (future (try (slurp (spawn/stdout h)) (catch Exception _ "")))
           err (future (try (slurp (spawn/stderr h)) (catch Exception _ "")))
@@ -456,7 +502,27 @@
       (when (nil? ex)
         (spawn/destroy-forcibly h)
         (spawn/await-exit h 10000))
-      (judge-probe ex (deref out 5000 "") (deref err 5000 "")))
+      (judge ex (deref out 5000 "") (deref err 5000 "")))
+    (catch Throwable t
+      {:ok false :detail (str "The probe could not start: " (ex-message t))})))
+
+(defn- probe!
+  "Run one door probe through the spawner → `{:ok :detail}`. It never throws."
+  [cfg spawner]
+  (try
+    (.mkdirs (probe-dir (:runs-dir cfg)))
+    (runs/write-mcp! (probe-mcp-file (:runs-dir cfg)) (:mcp cfg))
+    (spawn-probe! cfg spawner (probe-argv cfg) judge-probe)
+    (catch Throwable t
+      {:ok false :detail (str "The probe could not start: " (ex-message t))})))
+
+(defn- login-probe!
+  "Run one login probe through the spawner → `{:ok :detail}`. It never throws."
+  [cfg spawner]
+  (try
+    (.mkdirs (probe-dir (:runs-dir cfg)))
+    (spit (login-mcp-file (:runs-dir cfg)) "{\"mcpServers\":{}}")
+    (spawn-probe! cfg spawner (login-argv cfg) judge-login)
     (catch Throwable t
       {:ok false :detail (str "The probe could not start: " (ex-message t))})))
 
@@ -465,7 +531,9 @@
   good, so the fire judges as it always did."
   []
   (atom {:ok true :checked-at nil :next-at nil
-         :detail "The credential has not been checked."}))
+         :detail "The credential has not been checked."
+         :login {:ok true :checked-at nil
+                 :detail "Claude's login has not been checked."}}))
 
 (def backoff-first-seconds
   "The wait before the check after a first failed one. A failure is most
@@ -495,24 +563,30 @@
     "refused"))
 
 (defn check-credential!
-  "Probe now and record `{ok, checked_at, detail}` on the state's
-  `:credential`, with `:failures` the failed checks in a row.
+  "Probe the door and Claude's login now and record the door's
+  `{ok, checked_at, detail}` on the state's `:credential`, the login's
+  under its `:login`, with `:failures` the checks in a row either failed.
   `:scheduled?` says the timer ran it, so it records `:next-in`, the
   seconds to the next check (`next-check-seconds`), and `:next-at`.
   → the credential's state."
   [{:keys [config spawner credential]} {:keys [scheduled?]}]
   (locking credential
-    (let [r (probe! config spawner)
+    (let [r   (probe! config spawner)
+          l   (login-probe! config spawner)
+          ok? (and (:ok r) (:ok l))
+          now (runs/now-iso)
           c (swap! credential
                    (fn [c]
-                     (let [fails (if (:ok r) 0 (inc (long (or (:failures c) 0))))
+                     (let [fails (if ok? 0 (inc (long (or (:failures c) 0))))
                            secs  (next-check-seconds (:check-seconds config) fails)]
-                       (cond-> (merge c r {:checked-at (runs/now-iso) :failures fails})
+                       (cond-> (merge c r {:checked-at now :failures fails
+                                           :login (assoc l :checked-at now)})
                          scheduled?
                          (assoc :next-in secs
                                 :next-at (+ (System/currentTimeMillis) (* 1000 secs)))))))]
-      (println (str "localfire check ok=" (:ok r)
-                    (when-not (:ok r) (str " (" (failure-kind (:detail r)) ")"))
+      (println (str "localfire check ok=" (:ok r) " login=" (:ok l)
+                    (when-not ok?
+                      (str " (" (failure-kind (:detail (if (:ok l) r l))) ")"))
                     (when scheduled? (str " next in " (:next-in c) "s"))))
       c)))
 
@@ -528,6 +602,22 @@
   "The credential as `/healthz` and `/check` answer it."
   [c]
   {:ok (boolean (:ok c)) :checked_at (:checked-at c) :detail (:detail c)})
+
+(defn- login-view
+  "Claude's login as `/healthz` and `/check` answer it."
+  [c]
+  (let [l (:login c)]
+    {:ok (boolean (:ok l)) :checked_at (:checked-at l) :detail (:detail l)}))
+
+(defn- pull-view
+  "The pull link as `/healthz` answers it: its door, and the checks its
+  fires are gated on — the login alone when it runs on a door of its own."
+  [cfg]
+  (when-let [p (:pull cfg)]
+    (let [own? (some? (:mcp p))]
+      {:link_id  (:link-id p)
+       :door     (get-in (if own? p cfg) [:mcp :name])
+       :gated_on (if own? ["login"] ["login" "credential"])})))
 
 (defn- start-check-timer!
   "Check on a daemon thread of its own, `first-seconds` from now; each
@@ -596,6 +686,9 @@
   (let [cfg      (:config state)
         runs-dir (:runs-dir cfg)
         door     (config/run-mcp cfg pulled?)
+        ;; a pulled fire on the `:pull` map's own door never reaches the
+        ;; top-level door, so the door probe does not gate it
+        own-door? (and pulled? (some? (get-in cfg [:pull :mcp])))
         routine  (routine-of state nm)
         ;; first-run R-5.5: a solo localfire's routines run under its one
         ;; stored token, as a person's routine runs under theirs
@@ -623,7 +716,7 @@
 
       ;; R-4.6: throttled, so the engine's pool falls back until then.
       ;; The machine's credential is not a person's routine's (R-12.8).
-      (and (not person?) (not (:ok @(:credential state))))
+      (and (not person?) (not own-door?) (not (:ok @(:credential state))))
       (let [c @(:credential state)
             s (retry-after-seconds c)]
         ;; `:signed-out` names the door, so the engine's row can say the
@@ -631,6 +724,16 @@
         {:status 429 :retry-after s
          :signed-out (get-in cfg [:mcp :name])
          :detail (str "The credential check failed: " (:detail c)
+                      " Try again after " s " seconds.")})
+
+      ;; ticket 454ca031: every fire the machine's login runs, pushed or
+      ;; pulled, on whichever door, waits on Claude's own login
+      (and (not person?) (not (:ok (:login @(:credential state)))))
+      (let [c @(:credential state)
+            s (retry-after-seconds c)]
+        {:status 429 :retry-after s
+         :signed-out "Claude"
+         :detail (str "Claude's login check failed: " (:detail (:login c))
                       " Try again after " s " seconds.")})
 
       :else
@@ -724,17 +827,25 @@
         (html-resp (page/runs-page (runs/list-runs (get-in state [:config :runs-dir]))))
 
         (and (= :get method) (= ["healthz"] parts))
-        (let [c (credential-view @(:credential state))]
-          (json-resp (if (:ok c) 200 503)
-                     {:ok (:ok c)
-                      :routines (vec (sort (keys (get-in state [:config :routines]))))
-                      :credential c}))
+        (let [cs @(:credential state)
+              c  (credential-view cs)
+              l  (login-view cs)
+              ok (and (:ok c) (:ok l))]
+          (json-resp (if ok 200 503)
+                     (cond-> {:ok ok
+                              :routines (vec (sort (keys (get-in state [:config :routines]))))
+                              :credential c
+                              :login l}
+                       (:pull (:config state)) (assoc :pull (pull-view (:config state))))))
 
         (and (= :post method) (= ["check"] parts))
         (if-not (token-ok? state req)
           (refusal 401 "The bearer token is not this server's token.")
-          (let [c (credential-view (check-credential! state {}))]
-            (json-resp (if (:ok c) 200 503) c)))
+          (let [cs (check-credential! state {})
+                c  (credential-view cs)
+                l  (login-view cs)
+                ok (and (:ok c) (:ok l))]
+            (json-resp (if ok 200 503) (assoc c :ok ok :login l))))
 
         :else
         ;; the sign-in routes (§12) exist only with :oidc in the config
