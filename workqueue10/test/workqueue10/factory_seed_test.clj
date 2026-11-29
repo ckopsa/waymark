@@ -484,6 +484,61 @@
       (is (nil? (groom!)))
       (is (= "open" (state-of (by-id eng :ticket ticket)))))))
 
+(defn- at-the-pull-card
+  "A seeded house whose ticket's groom waits only on the seed's unpulled
+  pull link: the GitHub token is entered and the repository enrolled."
+  []
+  (let [eng (booted)
+        out (seed/load! eng (seed/read-seed "factory") {:params params})
+        tim (t/principal {:id "tim" :display "Tim" :type :human})
+        ticket (str (:id (:row (inv/create! eng :ticket
+                                            {:title "Add the waymark repo kit"
+                                             :type "feature" :priority 1
+                                             :repo "tim/widgets"
+                                             :detail "Add the two files of the waymark repo kit."}
+                                            {:principal tim}))))
+        secret (str (:id (named eng :secret "github")))
+        policy (str (:id (first (dev/rows eng :repo_policy))))]
+    (inv/invoke! eng :secret secret :replace {:value "github_pat_0123456789"}
+                 {:principal tim
+                  :if-match (inv/etag :secret secret (:version (named eng :secret "github")))})
+    (inv/invoke! eng :repo_policy policy :mark_enrolled {}
+                 {:principal (t/principal {:id "factory10-bench" :type :system})})
+    {:eng eng :tim tim :ticket ticket
+     :pull (str (get-in out [:refs :pull :id]))
+     :groom! #(try (inv/invoke! eng :ticket ticket :groom {} {:principal tim})
+                   nil
+                   (catch clojure.lang.ExceptionInfo e (ex-data e)))}))
+
+(deftest an-unpulled-pull-link-stops-the-groom-only-when-nothing-else-fires
+  ;; ticket 7c7b6f24: a new pull link nobody has asked stops the groom
+  ;; only on a house with no other live way to fire a seat
+  (testing "(a) only an unpulled live pull link: denied, with the card's sentence"
+    (let [{:keys [groom! pull]} (at-the-pull-card)
+          r (groom!)]
+      (is (= "a-localfire-has-pulled" (some-> (:guard r) name)) (pr-str r))
+      (is (some-> (:detail r) str
+                  (.startsWith "Open localfire on 127.0.0.1:8112 and give it your Claude token")))
+      (is (= (str "runner_link:" pull) (some-> (get-in r [:evidence :link]) str)))))
+  (testing "(b) an unpulled live pull link beside a live push link: allowed"
+    (let [{:keys [eng tim ticket groom!]} (at-the-pull-card)]
+      (inv/create! eng :runner_link
+                   {:provider "claude_routine"
+                    :fire_url "https://api.example.test/v1/routines/trig_01/fire"
+                    :fire_token "sk-routine-first-token-0123456789"}
+                   {:principal tim})
+      (is (nil? (groom!)))
+      (is (= "open" (state-of (by-id eng :ticket ticket))))))
+  (testing "(c) an unpulled live pull link beside a pulled one: allowed"
+    (let [{:keys [eng tim ticket groom!]} (at-the-pull-card)
+          seen (str (:id (:row (inv/create! eng :runner_link
+                                            {:provider "localfire" :delivery "pull"
+                                             :fire_token "a-second-pull-token-0123456789"}
+                                            {:principal tim}))))]
+      (runner-links/seen! eng seen (java.time.Instant/now))
+      (is (nil? (groom!)))
+      (is (= "open" (state-of (by-id eng :ticket ticket)))))))
+
 ;; ── the setup cards (ticket 369c8194, first-run R-5.2, R-7.1) ──────────
 
 (def ^:private owner (t/principal {:id "tim" :display "Tim" :type :human}))
