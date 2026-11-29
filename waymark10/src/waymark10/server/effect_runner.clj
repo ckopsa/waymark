@@ -93,12 +93,37 @@
            (warn! target_kind " " target " did not take " (name hidden)
                   " (" (ex-message e) ")")))))
 
+(defn- written-fields
+  "The `:writes` of the effect the call `c` was asked for, or nil."
+  [eng c]
+  (let [{:keys [target_kind door]} (:data c)]
+    (not-empty (get-in (inv/resources eng)
+                       [(keyword (str target_kind)) :actions (keyword (str door))
+                        :effect :writes]))))
+
+(defn- write-back!
+  "A row that left the state that means asked before the answer came
+  (a later door moved it on) still takes the answer's `:writes`,
+  through `<door>_wrote`, merged into its data as it is now. When even
+  that refuses, the call says so on `unlanded`: never done with
+  nothing written and nobody told."
+  [eng c inp]
+  (when (written-fields eng c)
+    (or (land-row! eng c effect/wrote-door inp)
+        (end! eng (:id c) :note_unlanded
+              {:unlanded (cut (str "The answer's fields did not land on "
+                                   (get-in c [:data :target_kind]) " "
+                                   (get-in c [:data :target]) ".")
+                              480)}))))
+
 (defn- done! [eng c answer]
   ;; an undo (§ 5) lands nothing: its row left with the door that unwound
   (when (and (end! eng (:id c) :mark_done
                    {:answer (cut (wire/write-json (or answer {})) integrations/answer-cap)})
              (nil? (effect/undo-of c)))
-    (land-row! eng c effect/landed-door (if (map? answer) {:answer answer} {}))))
+    (let [inp (if (map? answer) {:answer answer} {})]
+      (or (land-row! eng c effect/landed-door inp)
+          (write-back! eng c inp)))))
 
 (defn- failed! [eng c door reason]
   (let [reason (cut (or (not-empty (str reason)) "The call failed.") 480)]
