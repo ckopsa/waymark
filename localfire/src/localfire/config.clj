@@ -68,10 +68,13 @@
 (declare ^:private normalize-mcp)
 
 (defn- normalize-pull
-  "The optional `:pull` map (§13): the engine and the runner link this
+  "One `:pull` map (§13): the engine and the runner link this
   localfire asks for its fires, and the routine they run as. The
-  link's token is not in it; only the name of its variable is."
-  [p routine-names]
+  link's token is not in it; only the name of its variable is. With no
+  top-level `:mcp` (`home?` false) a map without its own `:mcp` gets
+  the pull engine's door, so its runs present the link's token
+  (R-13.7)."
+  [p routine-names home?]
   (when-not (map? p)
     (fail! "the config's :pull must be a map."))
   (when (contains? p :token)
@@ -97,14 +100,35 @@
       ;; the file wins over the variable when both are named
       file (assoc :token-file file)
       ;; the door a pulled fire's run reaches; absent, the top-level :mcp
-      ;; its :url defaults to the pull engine's own door
-      (some? (:mcp p))
+      ;; its :url defaults to the pull engine's own door; with no
+      ;; top-level :mcp every pull has a door of its own (R-13.7)
+      (or (some? (:mcp p)) (not home?))
       (assoc :mcp (normalize-mcp
-                   (update (:mcp p) :url
+                   (update (or (:mcp p) {}) :url
                            #(or (some-> % str not-empty) (str url "/api/-/mcp")))
                    ":pull :mcp"))
       ;; LP3: where the pull journal lives; the state dir's file without it
       (some-> (:journal p) str not-empty) (assoc :journal (str (:journal p))))))
+
+(defn- normalize-pulls
+  "`:pull` as one map, or as a list of maps, one for each engine this
+  localfire pulls from (R-13.7) → a vector of normalized pull maps.
+  Each entry names its own link, so no link is named twice."
+  [p routine-names home?]
+  (when (and (sequential? p) (empty? p))
+    (fail! "the config's :pull list must name at least one engine."))
+  (let [ps  (mapv #(normalize-pull % routine-names home?)
+                  (if (sequential? p) p [p]))
+        dup (some (fn [[l n]] (when (> n 1) l)) (frequencies (map :link-id ps)))]
+    (when dup
+      (fail! (str "the config's :pull names the link " dup
+                  " more than once; each engine's entry has its own link.")))
+    ps))
+
+(defn- first-pull
+  "The first entry of a raw `:pull`, a map or a list of maps."
+  [p]
+  (if (sequential? p) (first p) p))
 
 (defn- normalize-routine [nm r]
   (when-not (map? r)
@@ -238,8 +262,12 @@
       (fail! (str "the :place " place " is not a directory on this machine.")))
     (when-not runs
       (fail! "the config needs a :runs-dir, where run records live."))
-    (when-not (and (map? mcp) (some-> (:url mcp) str not-empty))
-      (fail! "the config needs an :mcp map with a :url, the engine's MCP door."))
+    ;; R-13.7: the top-level door may be left out when every fire is
+    ;; pulled, so each run reaches its pull engine by the link's token
+    (when-not (or (and (map? mcp) (some-> (:url mcp) str not-empty))
+                  (and (nil? mcp) (some? (:pull m)) (nil? (:oidc m))))
+      (fail! (str "the config needs an :mcp map with a :url, the engine's MCP door."
+                  " It may be left out only when every fire is pulled: with :pull, and without :oidc.")))
     (when-not (and (map? rs) (seq rs))
       (fail! "the config needs at least one routine under :routines."))
     (when-not (or (nil? (:check-seconds m)) (pos-int? (:check-seconds m)))
@@ -260,7 +288,8 @@
      :place         place
      :runs-dir      runs
      :claude        (or (some-> (:claude m) str not-empty) "claude")
-     :mcp           (normalize-mcp mcp ":mcp")
+     ;; nil when every fire is pulled (R-13.7)
+     :mcp           (some-> mcp (normalize-mcp ":mcp"))
      :allowed-tools (vec (or (seq (map str (:allowed-tools m)))
                              default-allowed-tools))
      ;; R-4.6: how often the credential is probed
@@ -284,11 +313,19 @@
      ;; :oidc only; the :pull map's engine when the config names none
      :person-pull-url (when (:oidc m)
                         (some-> (or (some-> (:person-pull-url m) str not-empty)
-                                    (some-> (:pull m) :engine-url str not-empty))
+                                    (some-> (first-pull (:pull m)) :engine-url str not-empty))
                                 (str/replace #"/+$" "")))
-     ;; §13: nil without :pull, and then localfire only takes pushes
+     ;; §13: nil without :pull, and then localfire only takes pushes.
+     ;; R-13.7: :pulls holds every engine's entry, one loop each; :pull
+     ;; is the first, the one a pulled fire of no entry of its own uses
+     :pulls         (if (some? (:pull m))
+                      (normalize-pulls (:pull m) (set (map routine-name (keys rs)))
+                                       (some? mcp))
+                      [])
      :pull          (some-> (:pull m)
-                            (normalize-pull (set (map routine-name (keys rs)))))
+                            (normalize-pulls (set (map routine-name (keys rs)))
+                                             (some? mcp))
+                            first)
      :routines      (into {}
                           (map (fn [[k v]]
                                  (let [nm (routine-name k)]
@@ -434,15 +471,28 @@
   the top-level `:mcp`. The credential probe stays on the top-level.
   A pull door with no `:oauth`, `:headers` or `:header-files` of its
   own presents the pull link's token in `runner-token-header`, read
-  now from where the pull reads it (ticket 9ef6e515)."
-  [cfg pulled?]
-  (let [door (when pulled? (get-in cfg [:pull :mcp]))
-        token (when (and door (not-any? door [:oauth :headers :header-files]))
-                (pull-token (:pull cfg)))]
-    (cond
-      (nil? door) (:mcp cfg)
-      token (assoc door :headers {runner-token-header token})
-      :else door)))
+  now from where the pull reads it (ticket 9ef6e515). `via` is the pull
+  map the fire came through (R-13.7): its own `:mcp` and token when it
+  has a door, and otherwise the first `:pull` entry's. nil when there
+  is no door at all: a pushed fire on a localfire with no top-level
+  `:mcp`."
+  ([cfg pulled?] (run-mcp cfg pulled? nil))
+  ([cfg pulled? via]
+   (let [pull  (when pulled? (if (:mcp via) via (:pull cfg)))
+         door  (:mcp pull)
+         token (when (and door (not-any? door [:oauth :headers :header-files]))
+                 (pull-token pull))]
+     (cond
+       (nil? door) (:mcp cfg)
+       token (assoc door :headers {runner-token-header token})
+       :else door))))
+
+(defn probe-mcp
+  "The door the credential probe reaches (R-4.6): the top-level `:mcp`,
+  or, when every fire is pulled, the first pull's door with its link's
+  token, as that pull's runs reach it (R-13.7)."
+  [cfg]
+  (or (:mcp cfg) (run-mcp cfg true)))
 
 (defn run-allowed-tools
   "What a run on `door` may reach: the config's `:allowed-tools`, each
@@ -450,7 +500,7 @@
   for `door` instead, so a pull door of another `:name` is the one the
   run reaches. On the top-level door it is `:allowed-tools` as it is."
   [cfg door]
-  (let [from (str "mcp__" (get-in cfg [:mcp :name]) "__")
+  (let [from (str "mcp__" (or (get-in cfg [:mcp :name]) default-mcp-name) "__")
         to   (str "mcp__" (:name door) "__")]
     (mapv (fn [t]
             (let [t (str t)]

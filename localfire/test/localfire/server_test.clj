@@ -682,3 +682,50 @@
     (testing "with no token to read, the door is as written"
       (.delete f)
       (is (nil? (:headers (config/run-mcp (cfg {:name "Marco"}) true)))))))
+
+;; ── :pull as a list, with no top-level door (R-13.7) ──────────────────
+
+(deftest pull-takes-a-list-and-the-top-level-door-is-optional
+  (let [home  (io/file (tmpdir "lf-home-token") "token")
+        marco (io/file (tmpdir "lf-marco-token") "token")
+        _     (spit home "home-token\n")
+        _     (spit marco "marco-token\n")
+        raw   (assoc (dissoc (oauth-config nil) :mcp)
+                     :pull [{:engine-url "https://home.example" :link-id "h"
+                             :routine "sonnet" :token-file (str home)}
+                            {:engine-url "https://marco.example" :link-id "m"
+                             :routine "sonnet" :token-file (str marco)
+                             :mcp {:name "Marco"}}])
+        cfg   (config/normalize raw)
+        [h m] (:pulls cfg)]
+    (testing "each engine's entry is kept, and :pull is the first"
+      (is (= ["h" "m"] (mapv :link-id (:pulls cfg))))
+      (is (= h (:pull cfg)))
+      (is (nil? (:mcp cfg))))
+    (testing "an entry with no :mcp gets its engine's door"
+      (is (= {:name "Waymark" :url "https://home.example/api/-/mcp"} (:mcp h)))
+      (is (= {:name "Marco" :url "https://marco.example/api/-/mcp"} (:mcp m))))
+    (testing "a fire's run reaches the door of the entry it came through, by its token"
+      (is (= {:name "Waymark" :url "https://home.example/api/-/mcp"
+              :headers {"Waymark-Runner-Token" "home-token"}}
+             (config/run-mcp cfg true h)))
+      (is (= {:name "Marco" :url "https://marco.example/api/-/mcp"
+              :headers {"Waymark-Runner-Token" "marco-token"}}
+             (config/run-mcp cfg true m))))
+    (testing "a pushed fire has no door, and the probe reaches the first entry's"
+      (is (nil? (config/run-mcp cfg false)))
+      (is (= (config/run-mcp cfg true h) (config/probe-mcp cfg)))
+      (is (= "mcp__Waymark__waymark_discover" (server/probe-tool cfg))))
+    (testing "one map is a list of one"
+      (is (= [(:pull (config/normalize (pull-config nil)))]
+             (:pulls (config/normalize (pull-config nil))))))
+    (testing "a link named twice is refused"
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"names the link h more than once"
+                            (config/normalize
+                             (assoc raw :pull [(first (:pull raw)) (first (:pull raw))])))))
+    (testing "an empty list is refused"
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"at least one engine"
+                            (config/normalize (assoc raw :pull [])))))
+    (testing "the top-level door is still needed without :pull, or with :oidc"
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"needs an :mcp map"
+                            (config/normalize (dissoc raw :pull)))))))

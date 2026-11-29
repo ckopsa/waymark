@@ -572,3 +572,17 @@ loopback, shows that a fire is received by a poll that carries the
 header, starts a run, and is answered with the session id and URL;
 that the loop backs off and resumes after a dropped connection; that
 it stops on 401; and that the token is in no file and no log.
+
+**R-13.7** `:pull` may be one map or a list of them, one for each
+engine this localfire pulls from (the home house and Marco, say), each
+with its own `:engine-url`, `:link-id`, `:routine`, `:token-env` or
+`:token-file`, and `:mcp`. No link is named twice. localfire runs one
+loop for each entry, and a fire's run reaches the door of the entry it
+was pulled through, presenting that entry's token in
+`Waymark-Runner-Token` when the door names no sign-in of its own. The
+top-level `:mcp` (and with it the `:oauth` sign-in of R-8.2, which
+lapses) is optional when every fire is pulled: with `:pull` and
+without `:oidc`. Without it each entry that names no `:mcp` gets its
+engine's door, `{engine-url}/api/-/mcp`, a pushed fire answers 400,
+and the credential probe (R-4.6) reaches the first entry's door with
+that entry's token, as its runs do.
