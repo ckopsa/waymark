@@ -343,17 +343,7 @@
   [entries kind action]
   (filterv #(matches? % kind action) entries))
 
-(defn wake-text
-  "The transition, as the text the fire carries (R-12.22): the kind,
-  the row id, the action, the from state and the to state. The
-  provider puts it into the session in a payload block, and the
-  session walks that one row (R-12.21)."
-  [t]
-  (wire/write-json {:kind (name (:kind t))
-                    :id (str (:resource-id t))
-                    :action (name (:action t))
-                    :from (some-> (:from-state t) name)
-                    :to (some-> (:to-state t) name)}))
+(def wake-text sw/wake-text) ; api
 
 ;; ── the count wake (R-12.24) ────────────────────────────────────────
 
@@ -725,12 +715,7 @@
     (not (.isBefore at ^Instant due))
     true))
 
-(defn door-max-wait
-  "A door receiver's settle cap, as a wake entry's: max_wait_seconds,
-  three settles when it names none, nil when it does not settle (E-3.5)."
-  [{:keys [settle_seconds max_wait_seconds]}]
-  (when settle_seconds
-    (long (or max_wait_seconds (* 3 (long settle_seconds))))))
+(def door-max-wait sw/door-max-wait) ; api
 
 (defn door-matched
   "The active door subscriptions on this seat whose last match
@@ -1287,7 +1272,8 @@
   (`same-head?`) is silence too (ticket 70aca5e6): the forge's poll
   on a red change whose head stands has nothing new for the seat, and
   firing it started a sitting that walked nothing. A new head wakes
-  it, and a row that names no head is woken as before.
+  it, and a row that names no head is woken as before. So is the
+  seat's own move off its walk (`sw/own-move?`, ticket a3f56054).
   → true when a fire went out."
   [eng seat t ^Instant at {:keys [text settle max-wait door]}]
   (when-some [row (schedules/schedule-for-seat eng (:id seat))]
@@ -1304,6 +1290,13 @@
                                eng (raw-row eng :seat (:id seat)) text at)))]
        (cond
         unmoved
+        nil
+
+        (and (sw/own-move? (:id seat) t text)
+             (when-some [[k f] (some->> (raw-row eng :seat (:id seat))
+                                        (walk-query eng))]
+               (and (= k (keyword (name (:kind t))))
+                    (not (moved-under? eng k (:resource-id t) f)))))
         nil
 
         settle

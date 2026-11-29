@@ -3003,6 +3003,66 @@
       (finally
         (doseq [s seats] (seat-do! s :retire))))))
 
+;; Ticket a3f56054. A fired seat that polls a power was woken once more
+;; after each sitting in which it moved a row itself: the move matched
+;; its subscription, waited out the open sitting as a pending wake, and
+;; the close released a run that found nothing. Its own move off its
+;; walk owes no wake; another actor's move during the sitting still does.
+
+(deftest a-seats-own-move-off-its-walk-owes-it-no-wake
+  (let [fn' :wake-own-move-fires
+        _ (drain-fires! fn')
+        {:keys [seat]}
+        (door-seat! "ownmoveclerk"
+                    {:walk "wake_memo"
+                     :scope [{:kind "wake_memo" :actions ["send"]
+                              :filter {:state "draft"}}]}
+                    [{:kind "wake_memo" :actions ["send"]}]
+                    fn')
+        ;; it polls a power, so an empty walk never holds its wake
+        _ (let [row (raw :seat seat)]
+            (store/with-tx (:storage *eng*)
+              (fn [tx]
+                (store/update-data! (:storage *eng*) tx :seat seat
+                                    (assoc (:data row) :polls ["messages.read"])
+                                    (:next-flip-at row)))))
+        sitter (t/principal {:id (seats/sitter-id (raw :seat seat))
+                             :type :agent :display "the sitter"})
+        own-send! (fn [id] (inv/invoke! *eng* :wake_memo (str id) :send nil
+                                        {:principal sitter}))]
+    (try
+      (drain-doors!)
+      (drain-fires! fn')
+      (let [before (count (seat-fires seat))]
+        (testing "the seat's own send during its sitting: no wake is owed"
+          (let [sitting (sitting! seat)]
+            (own-send! (memo! "a memo the seat sends itself"))
+            (drain-doors!)
+            (close-sitting! sitting)
+            (drain-doors!)
+            (drain-fires! fn')
+            (is (not (true? (get-in (sched-of seat) [:data :wake_pending]))))
+            (is (= before (count (seat-fires seat))))))
+
+        (testing "another actor's send during the sitting still fires"
+          ;; `sitting!` names its model after the seat: a second one
+          ;; takes a model of its own
+          (let [sitting (:id (:row (inv/create!
+                                    *eng* :sitting
+                                    {:seat (str seat)
+                                     :model (str (model! (str "again-" seat)))
+                                     :grant (str (grant!))}
+                                    {:principal clerk})))]
+            (memo-do! (memo! "a memo Elena sends") :send)
+            (drain-doors!)
+            (is (= before (count (seat-fires seat))) "held by the open sitting")
+            (close-sitting! sitting)
+            (drain-doors!)
+            (drain-fires! fn')
+            (is (= (inc before) (count (seat-fires seat)))))))
+      (finally
+        (seat-do! seat :retire)))))
+
 ;; ── many door matches in one gap are one run (ticket 3fc968ed) ──────
 ;;
 ;; Production, 2026-10-24: ops-seat (one slot, a 300 s gap) was fired 20
