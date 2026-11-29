@@ -541,7 +541,8 @@ link's token is read from, `LOCALFIRE_PULL_TOKEN` by default.
 
 **R-13.2** The link's token is read from that variable and from nowhere
 else: a `:pull` map that holds a `:token` is refused at start, and so
-is a `:pull` whose variable is empty. The token is never written to a
+is a lone `:pull` whose variable or file is empty when there is no push
+door (`LOCALFIRE_TOKEN`) beside it; any other entry waits (R-13.8). The token is never written to a
 file or a log, and neither is a fire's text. A localfire with `:pull`
 needs no `LOCALFIRE_TOKEN`; with both it serves push and pull.
 
@@ -586,3 +587,16 @@ without `:oidc`. Without it each entry that names no `:mcp` gets its
 engine's door, `{engine-url}/api/-/mcp`, a pushed fire answers 400,
 and the credential probe (R-4.6) reaches the first entry's door with
 that entry's token, as its runs do.
+
+**R-13.8** An entry whose token cannot be read (its file missing or
+empty, or its variable unset) does not stop the server, nor any other
+entry or the push door, which run as if it were absent. Its loop logs
+one line naming its link id and where the token is read from, asks the
+engine nothing, and reads the token again on the wait a refused token
+gets (R-13.5), pulling as soon as one is there, with no restart.
+`/healthz` lists it under `pulls` with `ok` false and a detail saying
+its token is not there yet and where it is read from. The top-level
+`ok` (and the 200 or 503) is the credential's and the login's alone, so
+no entry under `pulls` makes it false. Only a config whose single
+`:pull` entry has no token and that has no push door is refused at
+start, with today's sentence, since no route could ever fire.

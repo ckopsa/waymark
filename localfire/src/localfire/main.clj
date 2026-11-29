@@ -38,11 +38,10 @@
         pulls      (:pulls cfg)]
     (when (and (str/blank? token) (empty? pulls))
       (die! "localfire: LOCALFIRE_TOKEN is empty, and the server reads its bearer from nowhere else."))
-    ;; R-13.2: the link's token is read from its file or its variable and nowhere else
-    (doseq [p pulls]
-      (when (str/blank? (config/pull-token p))
-        (die! (str "localfire: the config has :pull, and " (config/pull-token-source p)
-                   " is empty; the link's token is read from nowhere else."))))
+    ;; R-13.2, R-13.8: an entry whose token is not there yet waits in its
+    ;; own loop; only a lone entry with no push door beside it is no start
+    (when-let [why (config/pull-start-refusal pulls token)]
+      (die! (str "localfire: " why)))
     ;; R-12.2: a sign-in with nowhere safe to keep the token is no start
     (when (and (or (:oidc cfg) (:solo cfg)) (nil? (people/env-key)))
       (die! (str "localfire: the config has " (if (:solo cfg) ":solo" ":oidc")

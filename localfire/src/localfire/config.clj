@@ -65,6 +65,18 @@
   [pull]
   (if-let [f (:token-file pull)] (str "the file " f) (:token-env pull)))
 
+(defn pull-start-refusal
+  "Why a localfire with these `pulls` and the push door's bearer `token`
+  may not start (R-13.2, R-13.8), or nil. A `:pull` entry whose token
+  cannot be read yet does not stop the server when another route is
+  there, another entry or the push door: its loop waits for the token.
+  A lone entry with no token and no push door is no start, as before."
+  [pulls token]
+  (let [[p & more] pulls]
+    (when (and p (empty? more) (str/blank? token) (str/blank? (pull-token p)))
+      (str "the config has :pull, and " (pull-token-source p)
+           " is empty; the link's token is read from nowhere else."))))
+
 (declare ^:private normalize-mcp)
 
 (defn- normalize-pull
