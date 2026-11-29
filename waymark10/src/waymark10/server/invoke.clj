@@ -1816,10 +1816,10 @@
                              ;; dates are LocalDates); the create
                              ;; algorithm speaks wire
                              (schema/encode tmodel (or body {}))
-                             {:principal principal
+                             {:principal (or (:as opts) principal)
+                              :id (:id opts)
                               :correlation-id correlation-id
-                              ;; …and under the same leash
-                              :grant grant
+                              :grant (when-not (:as opts) grant)
                               ;; a deferred birth is still opened
                               ;; inside THIS create's hand
                               :within {:kind kind :action create-action}

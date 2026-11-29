@@ -26,9 +26,11 @@
             [waymark10.server.engine :as engine]
             [waymark10.server.invoke :as inv]
             [waymark10.server.pull-fires :as pf]
+            [waymark10.server.render :as render]
             [waymark10.server.routes.runner-links :as rlr]
             [waymark10.server.runner-links :as rl]
             [waymark10.server.schedules :as sch]
+            [waymark10.server.secrets :as secrets]
             [waymark10.server.store :as store]
             [waymark10.server.store.postgres :as pg]
             [waymark10.test.db :as db]
@@ -47,7 +49,7 @@
    "grants" "approval_requests" "attachments" "subscriptions" "jobs"
    "runner_links" "runner_providers" "waymark10_transitions"
    "waymark10_idempotency" "waymark10_cursors" "waymark10_drafts"
-   "waymark10_pull_fires"])
+   "waymark10_pull_fires" "secrets"])
 
 (def ^:dynamic *eng* nil)
 (def ^:dynamic *base* nil)
@@ -368,3 +370,90 @@
       (finally
         (http/server-stop! (:srv rcv))
         (retire! seat-id)))))
+
+;; ── 4 · a pull link whose token the engine mints into a secret ──────
+
+(defn- decoded-row [kind id]
+  (let [rdef (get (inv/resources *eng*) kind)]
+    (some->> (store/with-tx (:storage *eng*)
+               (fn [tx] (store/load-row (:storage *eng*) tx kind (str id) {})))
+             (inv/decode-row rdef))))
+
+(defn- refusal-of [thunk]
+  (try (thunk) nil
+       (catch clojure.lang.ExceptionInfo e
+         (let [d (ex-data e)]
+           (if (:waymark10/problem d) d (throw e))))))
+
+(defn- logs-of [link-id secret-id]
+  (let [st (:storage *eng*)]
+    (store/with-tx st
+      (fn [tx]
+        (into (vec (store/transitions st tx {:kind :runner_link :resource-id (str link-id)} {}))
+              (store/transitions st tx {:kind :secret :resource-id (str secret-id)} {}))))))
+
+(defn- minted-link! [nm]
+  (inv/create! *eng* :runner_link
+               {:provider "localfire" :delivery "pull" :token_secret nm}
+               {:principal elena}))
+
+(deftest a-pull-link-mints-its-token-into-a-secret-row
+  (let [nm "LF_MINTED_PULL_TOKEN"
+        res (minted-link! nm)
+        id (str (:id (:row res)))
+        sid (get-in (decoded-row :runner_link id) [:data :token_secret_id])
+        token (get-in (decoded-row :secret sid) [:data :value])]
+    (testing "the engine's write leaves a filled secret row, and the link holds the same token"
+      (is (string? sid))
+      (is (= nm (get-in (decoded-row :secret sid) [:data :name])))
+      (is (string? token))
+      (is (<= 43 (count (str token))))
+      (is (= token (get-in (decoded-row :runner_link id) [:data :fire_token])))
+      (is (= "waymark10-secrets" (get-in (decoded-row :secret sid) [:data :created_by]))))
+    (testing "the token read from the secret store opens the link's fires"
+      (is (not= 401 (take-by-hand! id token)))
+      (is (= 401 (take-by-hand! id "rk-test-not-the-minted-token-0123456789"))))
+    (testing "no answer, envelope or log line holds the token"
+      (let [env (render/envelope (get (inv/resources *eng*) :runner_link)
+                                 (decoded-row :runner_link id)
+                                 {:principal elena :now ((:now-fn *eng*))})]
+        (is (= sid (get-in env ["data" "token_secret_id"])))
+        (is (not (contains? (get env "data") "fire_token")))
+        (is (not (str/includes? (pr-str env) token))))
+      (is (not (str/includes? (pr-str (:transition res)) token)))
+      (let [log (logs-of id sid)]
+        (is (seq log))
+        (is (not (str/includes? (pr-str log) token)))))
+    (testing "a filled secret of that name refuses"
+      (is (= :the-token-secret-is-empty
+             (:guard (refusal-of #(minted-link! nm))))))
+    (testing "a typed token beside token_secret refuses"
+      (is (= :one-token-or-a-minted-one
+             (:guard (refusal-of #(inv/create! *eng* :runner_link
+                                               {:provider "localfire" :delivery "pull"
+                                                :token_secret "LF_BOTH_NAMED"
+                                                :fire_token "rk-test-typed-and-named-0123456789"}
+                                               {:principal elena}))))))
+    (testing "a restate with token_secret rotates the link and the secret together"
+      (let [row (decoded-row :runner_link id)]
+        (inv/invoke! *eng* :runner_link id :restate {:token_secret nm}
+                     {:principal elena
+                      :if-match (inv/etag :runner_link id (:version row))}))
+      (let [fresh (get-in (decoded-row :secret sid) [:data :value])]
+        (is (string? fresh))
+        (is (not= token fresh))
+        (is (= fresh (get-in (decoded-row :runner_link id) [:data :fire_token])))
+        (is (= sid (get-in (decoded-row :runner_link id) [:data :token_secret_id])))
+        (is (= 401 (take-by-hand! id token)))
+        (is (not= 401 (take-by-hand! id fresh)))
+        (is (not (str/includes? (pr-str (logs-of id sid)) fresh)))))))
+
+(deftest a-minted-token-fills-an-empty-secret-row
+  (let [nm "LF_EMPTY_PULL_TOKEN"
+        empty-id (str (:id (:row (inv/create! *eng* :secret {:name nm}
+                                              {:principal secrets/engine-actor}))))
+        id (str (:id (:row (minted-link! nm))))
+        token (get-in (decoded-row :secret empty-id) [:data :value])]
+    (is (= empty-id (get-in (decoded-row :runner_link id) [:data :token_secret_id])))
+    (is (string? token))
+    (is (= token (get-in (decoded-row :runner_link id) [:data :fire_token])))))
