@@ -619,6 +619,15 @@
        :door     (get-in (if own? p cfg) [:mcp :name])
        :gated_on (if own? ["login"] ["login" "credential"])})))
 
+(defn- pulls-view
+  "Each pull link's credential as `/healthz` answers it, apart from the
+  top-level door's (ticket 83469a25): what the pull loop last heard from
+  its engine about the link's token."
+  [state]
+  (vec (for [[id p] (sort-by key (some-> (:pulls state) deref))]
+         {:link_id id :engine_url (:engine-url p) :ok (boolean (:ok p))
+          :checked_at (:checked-at p) :detail (:detail p)})))
+
 (defn- start-check-timer!
   "Check on a daemon thread of its own, `first-seconds` from now; each
   check schedules the next `:next-in` seconds out, so a failure is
@@ -673,6 +682,14 @@
     (let [s (quot (- (long until) (System/currentTimeMillis)) 1000)]
       (when (pos? s) s))))
 
+(defn- own-door?
+  "Whether a fire's run reaches a door other than the top-level one: a
+  pulled fire, when the `:pull` map names its own `:mcp`. That run
+  presents the pull link's credential, not the top-level door's sign-in
+  the probe checks (ticket 83469a25)."
+  [cfg pulled?]
+  (boolean (and pulled? (get-in cfg [:pull :mcp]))))
+
 (defn fire!
   "One fire's judgment after the bearer (R-5.1) and its start (R-5.2),
   whichever way it came: pushed to `/fire` or pulled from the engine
@@ -686,9 +703,6 @@
   (let [cfg      (:config state)
         runs-dir (:runs-dir cfg)
         door     (config/run-mcp cfg pulled?)
-        ;; a pulled fire on the `:pull` map's own door never reaches the
-        ;; top-level door, so the door probe does not gate it
-        own-door? (and pulled? (some? (get-in cfg [:pull :mcp])))
         routine  (routine-of state nm)
         ;; first-run R-5.5: a solo localfire's routines run under its one
         ;; stored token, as a person's routine runs under theirs
@@ -715,8 +729,11 @@
          :detail (str "This person's Claude usage is exhausted. Try again after " s " seconds.")})
 
       ;; R-4.6: throttled, so the engine's pool falls back until then.
-      ;; The machine's credential is not a person's routine's (R-12.8).
-      (and (not person?) (not own-door?) (not (:ok @(:credential state))))
+      ;; The machine's credential is not a person's routine's (R-12.8),
+      ;; and the top-level door's sign-in is not the one a pulled run on
+      ;; the pull's own door uses (ticket 83469a25).
+      (and (not person?) (not (own-door? cfg pulled?))
+           (not (:ok @(:credential state))))
       (let [c @(:credential state)
             s (retry-after-seconds c)]
         ;; `:signed-out` names the door, so the engine's row can say the
@@ -835,7 +852,8 @@
                      (cond-> {:ok ok
                               :routines (vec (sort (keys (get-in state [:config :routines]))))
                               :credential c
-                              :login l}
+                              :login l
+                              :pulls (pulls-view state)}
                        (:pull (:config state)) (assoc :pull (pull-view (:config state))))))
 
         (and (= :post method) (= ["check"] parts))
@@ -871,7 +889,9 @@
                :closer     (or closer spawn/run-to-end)
                :running    (atom {})
                :exhausted  (atom {})
-               :credential (credential-initial)}
+               :credential (credential-initial)
+               ;; link id → what its pull loop last heard of its token
+               :pulls      (atom {})}
         closing (future
                   (try (close-lost! state)
                        (catch Throwable t

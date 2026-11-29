@@ -213,6 +213,16 @@
                          (step-of back)))))]
         (if (and (= :error held) (#{:fire :empty} step)) :error step)))))
 
+(defn- record!
+  "The link's credential on the server's `:pulls`, which `/healthz`
+  shows apart from the top-level door's (ticket 83469a25): ok when the
+  engine took the link's token, not ok when it refused it."
+  [state pull ok? detail]
+  (some-> (:pulls state)
+          (swap! assoc (str (:link-id pull))
+                 {:ok ok? :engine-url (:engine-url pull)
+                  :checked-at (str (java.time.Instant/now)) :detail detail})))
+
 (defn start!
   "Stand the pull loop up beside the server's `state` (§13), on a thread
   of its own. `token` is the link's token, or a function that reads it:
@@ -268,7 +278,10 @@
                                           (wait! first-ms)
                                           (recur tok nil refused?))
                         ;; once per refusal, and never the token
-                        :unauthorized (do (when-not refused?
+                        :unauthorized (do (record! state pull false
+                                                   (str "The engine refused this link's token;"
+                                                        " waiting for a new one in " source "."))
+                                          (when-not refused?
                                             (log! "localfire pull: the engine refused this link's token;"
                                                   " waiting for a new one in " source "."))
                                           (wait! max-ms)
@@ -279,7 +292,8 @@
                                               "; it keeps trying.")
                                         (wait! ms)
                                         (recur tok ms refused?))
-                        (do (when refused?
+                        (do (record! state pull true (str "The engine took the token in " source "."))
+                            (when refused?
                               (log! "localfire pull: the engine took the token in " source
                                     "; pulling again."))
                             (say! :connected "localfire pull connected to " (:engine-url pull)
