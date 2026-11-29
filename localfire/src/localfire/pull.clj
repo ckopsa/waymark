@@ -260,7 +260,7 @@
                     :stopped
                     (let [step (cond
                                  (not (ready?))   :idle
-                                 (str/blank? tok) :unauthorized
+                                 (str/blank? tok) :no-token
                                  :else
                                  (try (take-one! c state pull tok)
                                     (catch Exception e
@@ -277,6 +277,16 @@
                                                 " it pulls once one is entered at /me.")
                                           (wait! first-ms)
                                           (recur tok nil refused?))
+                        ;; R-13.8: once, until the token is there; the
+                        ;; engine is not asked, and the other loops go on
+                        :no-token     (do (record! state pull false
+                                                   (str "This link's token is not there yet; it is read from "
+                                                        source "."))
+                                          (say! :no-token "localfire pull link=" (:link-id pull)
+                                                ": its token is not there yet; it is read from " source
+                                                ", and read again until it is.")
+                                          (wait! max-ms)
+                                          (recur (fresh) nil refused?))
                         ;; once per refusal, and never the token
                         :unauthorized (do (record! state pull false
                                                    (str "The engine refused this link's token;"

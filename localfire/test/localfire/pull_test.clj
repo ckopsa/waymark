@@ -422,3 +422,63 @@
         (pull/stop! p)
         (hk/server-stop! eng)
         (server/stop! world)))))
+
+(deftest an-empty-token-file-holds-back-its-own-pull-only
+  ;; ticket 07bc2fc8, R-13.8
+  (let [port  (w/free-port)
+        seen  (atom [])
+        eng   (token-engine port (atom secret) {:id "fire-9" :text "late"} seen)
+        world (w/world)
+        err   (StringWriter.)
+        home  (doto (java.io.File/createTempFile "lf-home" ".token") (.deleteOnExit))
+        marco (doto (java.io.File/createTempFile "lf-marco" ".token") (.deleteOnExit))
+        _     (spit marco (str secret "\n"))
+        cfgs  [(assoc (pull-cfg port) :link-id "link-h" :token-file (str home))
+               (assoc (pull-cfg port) :link-id "link-m" :token-file (str marco))]
+        asks  (fn [id] (filter #(str/includes? (str (:uri %)) (str "/runner-links/" id "/")) @seen))
+        link  (fn [r id] (first (filter #(= id (:link_id %)) (get-in r [:json :pulls]))))
+        ps    (binding [*err* err]
+                (mapv (fn [c] (pull/start! world c #(config/pull-token c)
+                                           {:sleep (fn [_] (Thread/sleep 20))}))
+                      cfgs))]
+    (try
+      (is (nil? (config/pull-start-refusal cfgs nil)) "the server starts")
+      (is (w/wait-for #(>= (count (asks "link-m")) 2)) "the other entry polls")
+      (is (w/wait-for #(true? (:ok (get @(:pulls world) "link-m")))))
+      (is (w/wait-for #(false? (:ok (get @(:pulls world) "link-h")))))
+      (is (empty? (asks "link-h")) "the engine is not asked without a token")
+      (let [r (w/GET (str (:base world) "/healthz"))
+            h (link r "link-h")]
+        (is (= 200 (:status r)) "an entry waiting for its token alone does not make it 503")
+        (is (= ["link-h" "link-m"] (mapv :link_id (get-in r [:json :pulls]))))
+        (is (false? (:ok h)))
+        (is (str/includes? (str (:detail h)) "not there yet"))
+        (is (str/includes? (str (:detail h)) (str home)))
+        (is (true? (:ok (link r "link-m")))))
+      (spit home (str secret "\n"))
+      (is (w/wait-for #(seq (asks "link-h"))) "a token written later is taken up with no restart")
+      (is (w/wait-for #(true? (:ok (get @(:pulls world) "link-h")))))
+      (is (not-any? realized? (map :run ps)))
+      (let [log (str err)]
+        (is (= 1 (count (re-seq #"not there yet" log))) "one line while it waits")
+        (is (str/includes? log "link=link-h"))
+        (is (str/includes? log (str home)))
+        (is (not (str/includes? log secret))))
+      (finally
+        (run! pull/stop! ps)
+        (hk/server-stop! eng)
+        (server/stop! world)))))
+
+(deftest a-lone-pull-with-no-token-and-no-push-door-is-no-start
+  ;; ticket 07bc2fc8, R-13.8
+  (let [e     (doto (java.io.File/createTempFile "lf-none" ".token") (.deleteOnExit))
+        f     (doto (java.io.File/createTempFile "lf-some" ".token") (.deleteOnExit))
+        _     (spit f "t-1\n")
+        none  {:link-id "a" :token-file (str e)}
+        some1 {:link-id "b" :token-file (str f)}]
+    (is (str/includes? (str (config/pull-start-refusal [none] nil)) (str e)) "no other route")
+    (is (str/includes? (str (config/pull-start-refusal [none] "")) "nowhere else"))
+    (is (nil? (config/pull-start-refusal [none] "push-bearer")) "the push door is another route")
+    (is (nil? (config/pull-start-refusal [none some1] nil)) "another entry is another route")
+    (is (nil? (config/pull-start-refusal [some1] nil)))
+    (is (nil? (config/pull-start-refusal [] nil)))))

@@ -114,6 +114,15 @@ its own does (below). `selfhost/compose.yml` starts it this way.
 The token is read from the file `--token-file` names, or the one
 `LOCALFIRE_PULL_TOKEN_FILE` names, or else from
 `LOCALFIRE_PULL_TOKEN`, and from nowhere else.
+While an entry's token is not there yet (its file missing or empty, or
+its variable unset), localfire still starts: it prints one line naming
+that link and where its token is read from, that entry's loop reads the
+token again on the backoff a refused token gets and starts pulling once
+it is there, and every other `:pull` entry and the push door run as
+usual. `/healthz` shows that entry under `pulls` with `ok` false; the
+top-level `ok` is the credential's and the login's, not the pulls'.
+Only a lone `:pull` with no token and no `LOCALFIRE_TOKEN` is refused
+at start.
 An EDN config with a `:pull` block (see `localfire.example.edn`) still
 works as before, for anything the flags do not reach.
 
