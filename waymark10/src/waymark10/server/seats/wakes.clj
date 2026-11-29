@@ -13,7 +13,8 @@
             [waymark10.server.seats.fire :as fire]
             [waymark10.server.seats.inbox :refer [inbox-of interactive-seat?
                                                   own-held-calls?]]
-            [waymark10.server.store :as store]))
+            [waymark10.server.store :as store]
+            [waymark10.wire :as wire]))
 
 (set! *warn-on-reflection* true)
 
@@ -29,6 +30,43 @@
   on its walk."
   [seat-row]
   (boolean (seq (get-in seat-row [:data :polls]))))
+
+(defn wake-text
+  "The transition, as the text the fire carries (R-12.22): the kind,
+  the row id, the action, the from state and the to state. The
+  provider puts it into the session in a payload block, and the
+  session walks that one row (R-12.21)."
+  [t]
+  (wire/write-json {:kind (name (:kind t))
+                    :id (str (:resource-id t))
+                    :action (name (:action t))
+                    :from (some-> (:from-state t) name)
+                    :to (some-> (:to-state t) name)}))
+
+(defn own-move?
+  "Did this seat's own sitter make `t`, and is the wake it earned the
+  moved row's own (`text` the transition's `wake-text`, not a count's)?
+  `wakes/wake-seat!` asks it, and a yes on a row the move left outside
+  the walk is silence (ticket a3f56054): the seat answered for that
+  row. Damped by the sitting that made it, the move stood as a pending
+  wake the close released, and a seat that polls a power, never read
+  as an empty walk, sat one more paid run that found nothing. Another
+  actor's move, and a count wake, are not its own."
+  [seat-id t text]
+  (let [a (:actor t)
+        id (some-> (if (map? a) (:id a) a) str not-empty)
+        type (when (map? a) (some-> (:type a) name))
+        me (str seat-id)]
+    (boolean
+     (and id (some? text) (= text (wake-text t))
+          (or (= (str "seat:" me) id) (and (= "seat" type) (= me id)))))))
+
+(defn door-max-wait
+  "A door receiver's settle cap, as a wake entry's: max_wait_seconds,
+  three settles when it names none, nil when it does not settle (E-3.5)."
+  [{:keys [settle_seconds max_wait_seconds]}]
+  (when settle_seconds
+    (long (or max_wait_seconds (* 3 (long settle_seconds))))))
 
 (defn walk-entries
   "Every scope entry that names this kind, in the order they were
