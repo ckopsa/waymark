@@ -140,6 +140,26 @@
   so the Waymark tools load up front and no ToolSearch is needed."
   {"ENABLE_TOOL_SEARCH" "false"})
 
+(defn machine-claude-token
+  "The machine's own Claude login, from a secret and not a shell (ticket
+  9e817a98): a long-lived token from `claude setup-token`, read from the
+  file LOCALFIRE_CLAUDE_TOKEN_FILE names, or else from
+  LOCALFIRE_CLAUDE_TOKEN, as each run and each probe starts, so a
+  rotated secret is taken up without a restart. nil when neither holds
+  one, and the run keeps whatever login its environment has."
+  []
+  (or (when-let [f (some-> (System/getenv "LOCALFIRE_CLAUDE_TOKEN_FILE") not-empty)]
+        (let [file (io/file f)]
+          (when (.isFile file)
+            (some-> (slurp file) str/trim not-empty))))
+      (some-> (System/getenv "LOCALFIRE_CLAUDE_TOKEN") str/trim not-empty)))
+
+(defn machine-token-env
+  "What a machine run's environment adds for the machine's token: its
+  CLAUDE_CODE_OAUTH_TOKEN, or nothing when there is no token."
+  [token]
+  (if token {"CLAUDE_CODE_OAUTH_TOKEN" token} {}))
+
 (defn person-env
   "A person's run (R-12.8): run-env, their own token, and a config
   directory of the run's own, so two persons' runs share no login and
@@ -288,7 +308,7 @@
               env  (if claude-token
                      (do (.mkdirs (runs/claude-config-dir runs-dir id))
                          (person-env runs-dir id claude-token))
-                     run-env)
+                     (merge run-env (machine-token-env (machine-claude-token))))
               rec  (execute-run! state
                                  {:id id
                                   :argv argv
@@ -428,7 +448,8 @@
     (let [dir (probe-dir (:runs-dir cfg))
           _   (.mkdirs dir)
           _   (runs/write-mcp! (probe-mcp-file (:runs-dir cfg)) (:mcp cfg))
-          h   (spawn/start spawner (probe-argv cfg) dir {})
+          h   (spawn/start spawner (probe-argv cfg) dir
+                           (machine-token-env (machine-claude-token)))
           out (future (try (slurp (spawn/stdout h)) (catch Exception _ "")))
           err (future (try (slurp (spawn/stderr h)) (catch Exception _ "")))
           ex  (spawn/await-exit h probe-timeout-ms)]
