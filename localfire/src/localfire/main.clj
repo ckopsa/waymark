@@ -4,8 +4,8 @@
 
   It does four things and then blocks: read the config, refuse to start
   without a token, name the runs that were in flight at the last stop,
-  and stand the server up, with the pull loop beside it when the config
-  has `:pull` (§13). The refusals are exit 2 with one sentence on the
+  and stand the server up, with a pull loop beside it for each engine
+  the config's `:pull` names (§13, R-13.7). The refusals are exit 2 with one sentence on the
   error stream, because a server that came up without its token and
   answered 401 to every fire would put `broken` on every schedule row
   in the house. A localfire that only pulls needs no push token."
@@ -34,14 +34,15 @@
                         (catch clojure.lang.ExceptionInfo e
                           (die! (str "localfire: " (ex-message e)))))
         token      (config/token)
-        pull-cfg   (:pull cfg)
-        pull-token (some-> pull-cfg config/pull-token)]
-    (when (and (str/blank? token) (nil? pull-cfg))
+        ;; R-13.7: one entry for each engine this localfire pulls from
+        pulls      (:pulls cfg)]
+    (when (and (str/blank? token) (empty? pulls))
       (die! "localfire: LOCALFIRE_TOKEN is empty, and the server reads its bearer from nowhere else."))
     ;; R-13.2: the link's token is read from its file or its variable and nowhere else
-    (when (and pull-cfg (str/blank? pull-token))
-      (die! (str "localfire: the config has :pull, and " (config/pull-token-source pull-cfg)
-                 " is empty; the link's token is read from nowhere else.")))
+    (doseq [p pulls]
+      (when (str/blank? (config/pull-token p))
+        (die! (str "localfire: the config has :pull, and " (config/pull-token-source p)
+                   " is empty; the link's token is read from nowhere else."))))
     ;; R-12.2: a sign-in with nowhere safe to keep the token is no start
     (when (and (or (:oidc cfg) (:solo cfg)) (nil? (people/env-key)))
       (die! (str "localfire: the config has " (if (:solo cfg) ":solo" ":oidc")
@@ -54,9 +55,10 @@
           st   (server/start! {:config cfg :token token :check? (not (:solo cfg))
                                :sign-in {:key    (people/env-key)
                                          :secret (people/env-secret)}})]
-      (when pull-cfg
-        ;; read again on every 401, so a rotated token needs no restart
-        (pull/start! st pull-cfg #(config/pull-token pull-cfg)
+      ;; R-13.7: a loop for each engine; each token is read again on
+      ;; every 401, so a rotated token needs no restart
+      (doseq [p pulls]
+        (pull/start! st p #(config/pull-token p)
                      ;; first-run R-5.5: idle until a Claude token is stored
                      (if (:solo cfg) {:ready? #(people/solo-ready? (:people st))} {})))
       ;; R-12.12: a loop for each person who stored a pull link
@@ -65,7 +67,7 @@
       (println (str "localfire listening on " (:port st)
                     " public-url=" (:public-url cfg)
                     " routines=" (str/join "," (sort (keys (:routines cfg))))
-                    " pull=" (or (:link-id pull-cfg) "off")
+                    " pull=" (or (some->> (seq pulls) (map :link-id) (str/join ",")) "off")
                     " solo=" (cond (not (:solo cfg)) "off"
                                    (people/solo-ready? (:people st)) "ready"
                                    :else "idle")

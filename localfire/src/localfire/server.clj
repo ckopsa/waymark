@@ -367,7 +367,7 @@
 (defn probe-tool
   "The one tool the probe may call: the engine's cheapest read."
   [cfg]
-  (str "mcp__" (get-in cfg [:mcp :name]) "__waymark_discover"))
+  (str "mcp__" (:name (config/probe-mcp cfg)) "__waymark_discover"))
 
 (defn probe-argv
   "The probe's argument vector. The prompt comes first for the reason
@@ -511,7 +511,7 @@
   [cfg spawner]
   (try
     (.mkdirs (probe-dir (:runs-dir cfg)))
-    (runs/write-mcp! (probe-mcp-file (:runs-dir cfg)) (:mcp cfg))
+    (runs/write-mcp! (probe-mcp-file (:runs-dir cfg)) (config/probe-mcp cfg))
     (spawn-probe! cfg spawner (probe-argv cfg) judge-probe)
     (catch Throwable t
       {:ok false :detail (str "The probe could not start: " (ex-message t))})))
@@ -696,13 +696,15 @@
   (§13). `text-fn` gives the fire's text, or `::bad` for a body that is
   not a JSON object; it is called only once a slot is held. `:pulled?`
   in `opts` says the fire was pulled, so its run reaches the `:pull`
-  map's own door when the config names one. → {:status 200 :id :url},
-  or {:status :detail} with `:retry-after` on a 429."
+  map's own door when the config names one; `:pull` names the pull map
+  it came through, so it reaches that engine's door (R-13.7).
+  → {:status 200 :id :url}, or {:status :detail} with `:retry-after`
+  on a 429."
   ([state nm text-fn] (fire! state nm text-fn {}))
-  ([state nm text-fn {:keys [pulled?]}]
+  ([state nm text-fn {:keys [pulled? pull]}]
   (let [cfg      (:config state)
         runs-dir (:runs-dir cfg)
-        door     (config/run-mcp cfg pulled?)
+        door     (config/run-mcp cfg pulled? pull)
         routine  (routine-of state nm)
         ;; first-run R-5.5: a solo localfire's routines run under its one
         ;; stored token, as a person's routine runs under theirs
@@ -714,6 +716,10 @@
     (cond
       (nil? routine)
       {:status 404 :detail "No routine of that name is on this server."}
+
+      ;; R-13.7: a localfire with no top-level :mcp runs pulled fires only
+      (nil? door)
+      {:status 400 :detail "This server has no :mcp door for a pushed fire; it runs only the fires it pulls."}
 
       ;; R-12.8: no stored token, or a revoked one, is no live routine
       (and person? (nil? claude))
@@ -739,7 +745,7 @@
         ;; `:signed-out` names the door, so the engine's row can say the
         ;; runner is signed out rather than busy (ticket c56021e7)
         {:status 429 :retry-after s
-         :signed-out (get-in cfg [:mcp :name])
+         :signed-out (or (get-in cfg [:mcp :name]) (:name door))
          :detail (str "The credential check failed: " (:detail c)
                       " Try again after " s " seconds.")})
 
