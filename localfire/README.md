@@ -114,7 +114,11 @@ A `:pull` block may carry its own `:mcp` map, of the top-level
 fire then writes that door into its `mcp.json`, and its
 `--allowedTools` name that door's `:name` where they named the
 top-level one; a pushed fire's run and the credential probe keep the
-top-level `:mcp`. So one localfire can take pushes from one engine and
+top-level `:mcp`. Claude's own login is probed apart, in a session with
+no MCP door, and gates every fire the machine's login runs, pushed or
+pulled; the door probe gates only the fires that run on the top-level
+door. `/healthz` shows the login under `login` beside `credential`, and
+under `pull` the checks a pulled fire waits on. So one localfire can take pushes from one engine and
 pull fires for a second, each run reaching its own engine's door.
 Without `:pull :mcp` nothing changes, and the flags still build one
 door. A solo engine still reads `X-Waymark-Principal`,

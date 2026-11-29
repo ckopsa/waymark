@@ -386,7 +386,8 @@
                          :mcp {:name "marco" :url "http://m/api/-/mcp"
                                :headers {"X-Test" "t"}}})]
     (try
-      (reset! (:credential st) {:ok false :detail "The door answered 401."})
+      ;; the door probe fails; Claude's own login (its `:login`) still passes
+      (swap! (:credential st) assoc :ok false :detail "The door answered 401.")
       (testing "with the top-level probe failing, a pushed fire is refused"
         (let [ans (server/fire! st "sonnet" (constantly nil))]
           (is (= 429 (:status ans)))

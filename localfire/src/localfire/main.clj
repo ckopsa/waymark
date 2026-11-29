@@ -72,5 +72,6 @@
                                    (people/solo-ready? (:people st)) "ready"
                                    :else "idle")
                     " lost=" lost
-                    " credential=" (:ok @(:credential st))))
+                    " credential=" (:ok @(:credential st))
+                    " login=" (:ok (:login @(:credential st)))))
       @(promise))))

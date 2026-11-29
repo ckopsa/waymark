@@ -129,29 +129,95 @@
     (is (= "The MCP server answered 401."
            (:detail (server/judge-probe 1 (probe-out "The MCP server answered 401.") ""))))))
 
+(defn- answered
+  "A probe's handle that exits as `ok?` says, with `out` on stdout."
+  [ok? ^String out]
+  (reify spawn/Handle
+    (stdout [_] (io/input-stream (.getBytes out "UTF-8")))
+    (stderr [_] (io/input-stream (byte-array 0)))
+    (await-exit [_ _] (if ok? 0 1))
+    (destroy [_] nil)
+    (destroy-forcibly [_] nil)))
+
 (defn- probe-spawner
-  "A run goes to the suite's fake; the probe — the one start with no
+  "A run goes to the suite's fake; the login probe — the start whose
+  prompt asks for the login pass word — passes as `login?` says (always,
+  when not given); the door probe — the other start with no
   `--session-id` — passes or fails as `pass?` says."
-  [pass? calls probes]
-  (let [runs (w/fake-spawner {:calls calls})]
-    (reify spawn/Spawner
-      (start [_ argv dir env]
-        (if (some #{"--session-id"} argv)
-          (spawn/start runs argv dir env)
-          (let [ok?  @pass?
-                out  (json/write-value-as-string
-                      (if ok?
-                        {"type" "result" "is_error" false
-                         "result" (str server/probe-pass-word " " delegate-json)}
-                        {"type" "result" "is_error" true
-                         "result" "The MCP server waymark answered 401: the credential expired."}))]
-            (swap! probes conj (vec argv))
-            (reify spawn/Handle
-              (stdout [_] (io/input-stream (.getBytes ^String out "UTF-8")))
-              (stderr [_] (io/input-stream (byte-array 0)))
-              (await-exit [_ _] (if ok? 0 1))
-              (destroy [_] nil)
-              (destroy-forcibly [_] nil))))))))
+  ([pass? calls probes] (probe-spawner pass? calls probes (atom true)))
+  ([pass? calls probes login?]
+   (let [runs (w/fake-spawner {:calls calls})]
+     (reify spawn/Spawner
+       (start [_ argv dir env]
+         (cond
+           (some #{"--session-id"} argv)
+           (spawn/start runs argv dir env)
+
+           (some #(str/includes? (str %) server/login-pass-word) argv)
+           (let [ok? @login?]
+             (answered ok? (json/write-value-as-string
+                            (if ok?
+                              {"type" "result" "is_error" false "result" server/login-pass-word}
+                              {"type" "result" "is_error" true
+                               "result" "Invalid API key · Please run /login"}))))
+
+           :else
+           (let [ok? @pass?]
+             (swap! probes conj (vec argv))
+             (answered ok? (json/write-value-as-string
+                            (if ok?
+                              {"type" "result" "is_error" false
+                               "result" (str server/probe-pass-word " " delegate-json)}
+                              {"type" "result" "is_error" true
+                               "result" "The MCP server waymark answered 401: the credential expired."}))))))))))
+
+(deftest the-login-probe-is-judged-apart
+  (testing "it passes on the pass word, with no door in its argv"
+    (is (true? (:ok (server/judge-login 0 (probe-out server/login-pass-word) ""))))
+    (let [argv (server/login-argv {:claude "claude" :runs-dir "/tmp/lf"})]
+      (is (some #{"--strict-mcp-config"} argv))
+      (is (not-any? #{"--allowedTools"} argv))))
+  (testing "a lapsed login fails with claude's own sentence"
+    (let [r (server/judge-login 1 (json/write-value-as-string
+                                   {"type" "result" "is_error" true
+                                    "result" "Invalid API key · Please run /login"}) "")]
+      (is (false? (:ok r)))
+      (is (str/includes? (:detail r) "/login"))))
+  (testing "an answer without the pass word fails"
+    (is (false? (:ok (server/judge-login 0 (probe-out "hello") ""))))))
+
+(deftest a-lapsed-login-throttles-the-fire-while-the-door-passes
+  (let [pass?  (atom true)
+        login? (atom false)
+        calls  (atom [])
+        probes (atom [])
+        port   (w/free-port)
+        cfg    (w/make-config {:port port :place (w/make-place!)
+                               :runs-dir (w/tmpdir "lf-runs-login")})
+        st     (server/start! {:config cfg :token "the-token" :check? true
+                               :spawner (probe-spawner pass? calls probes login?)})
+        base   (str "http://127.0.0.1:" port)
+        url    (str base "/fire/sonnet")]
+    (try
+      (testing "/healthz is 503, the door ok and the login not"
+        (let [r (w/GET (str base "/healthz"))]
+          (is (= 503 (:status r)))
+          (is (false? (get-in r [:json :ok])))
+          (is (true? (get-in r [:json :credential :ok])))
+          (is (false? (get-in r [:json :login :ok])))
+          (is (str/includes? (str (get-in r [:json :login :detail])) "/login"))))
+      (testing "a fire answers 429 naming Claude, and no run starts"
+        (let [r (w/POST url "the-token")]
+          (is (= 429 (:status r)))
+          (is (= "Claude" (get-in r [:json :signed_out])))
+          (is (empty? @calls))))
+      (testing "when the login passes again, a fire answers 200"
+        (reset! login? true)
+        (is (= 200 (:status (w/POST (str base "/check") "the-token"))))
+        (is (= 200 (:status (w/POST url "the-token"))))
+        (is (w/wait-for #(zero? (server/running-count st "sonnet")))))
+      (finally
+        (server/stop! st)))))
 
 (deftest a-failing-credential-check-answers-the-fire-as-throttled
   (let [pass?   (atom false)
