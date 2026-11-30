@@ -1494,6 +1494,23 @@
             (str (name kind) " [purpose-neighbour] :purpose :not names " (name k)
                  ", a kind this registry does not serve; the surfaces leave it out")))))
 
+(defn- check-wants
+  "docs/spec-wants.md §8's two errors. [want-without-value]: an app that
+  opts into :wants serves value too, since every want names the value it
+  serves. [want-person-unfiltered]: person, pursued_at, moved_at and
+  ended_at stay :filter fields, since the measures and the person's own
+  surface read them."
+  [reg]
+  (when-some [w (get-in reg [:kinds :want])]
+    (when-not (contains? (:kinds reg) :value)
+      (err :want :want-without-value
+           "this app opts into :wants without serving value: serve the belief kinds, or leave the module out"))
+    (when-some [gone (seq (remove #(contains? (:filterable w) %) [:person :pursued_at :moved_at :ended_at]))]
+      (err :want :want-person-unfiltered
+           (str (str/join ", " (map name gone)) " is not :filterable; the :wants module declares it so,"
+                " and a local override broke it"))))
+  [])
+
 (defn run-all
   "The assembly battery in waymark9 order: refs (and the external-keyed
   refs' targets, v10's own), owns, related, derived-cycles, touches —
@@ -1508,6 +1525,6 @@
           check-link-where check-follow-fields check-occupies-unfiltered check-bumps-not-a-door check-recurs
           check-rows-queries check-measures check-rate-tables check-conserves check-posts-unfiltered
           check-all-accounts check-mixed-currency check-reconciles-units check-utc-today check-unref'd-ids
-          check-unref'd-teams check-makes])
+          check-unref'd-teams check-makes check-wants])
    :info (into (vec (check-resource-uncalendared reg))
                (check-purpose-neighbours reg))})
