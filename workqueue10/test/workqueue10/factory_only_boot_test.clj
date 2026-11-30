@@ -80,6 +80,36 @@
   (is (contains? (booted-kinds (main/factory-only-resources)) "amendment"))
   (is (contains? (booted-kinds (main/check-resources)) "amendment")))
 
+(defn- want-serving
+  "Boot `resources` on an empty database and answer what the want kind
+  looks like there: whether the registry holds it, its measures as
+  `<kind>.<name>` tokens, and the status of GET /api/wants."
+  [resources]
+  (let [st (pg/storage db/dsn)]
+    (try
+      (empty-database! st)
+      (let [eng (engine/engine {:storage st
+                                :resources resources
+                                :auto-migrate true
+                                :suppress-mirror-refresh true})
+            rdef (get (inv/resources eng) :want)
+            resp ((engine/handler eng)
+                  {:request-method :get :uri "/api/wants"
+                   :headers {"x-waymark-principal" "colton"
+                             "x-waymark-actor-type" "human"}})]
+        {:served (some? rdef)
+         :measures (set (map #(str "want." (name %)) (keys (:measures rdef))))
+         :status (:status resp)})
+      (finally (pg/close! st)))))
+
+(deftest both-boots-serve-the-want-kind-and-its-measures
+  (doseq [[label resources] [["factory-only" (main/factory-only-resources)]
+                             ["default" (main/check-resources)]]]
+    (let [{:keys [served measures status]} (want-serving resources)]
+      (is served label)
+      (is (every? measures ["want.moved" "want.taps"]) (str label " " (pr-str measures)))
+      (is (= 200 status) label))))
+
 (deftest the-default-boot-still-serves-the-household
   (let [kinds (booted-kinds (main/check-resources))]
     (is (every? kinds ["chore" "chore_run" "meal"])
