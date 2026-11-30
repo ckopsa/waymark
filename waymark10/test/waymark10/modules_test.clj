@@ -17,6 +17,7 @@
   the module behind it."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [waymark10.fingerprint :as fp]
             [waymark10.modules :as modules]
             [waymark10.resource :as r]
             [waymark10.server.engine :as engine]
@@ -27,6 +28,7 @@
             [waymark10.server.runtime :as runtime]
             [waymark10.server.seams :as seams]
             [waymark10.server.store.memory :as memory]
+            [waymark10.server.wants :as wants]
             [waymark10.test.suite :as suite]
             [waymark10.wire :as wire]))
 
@@ -141,12 +143,12 @@
          (enrolled-kinds [] nil))))
 
 (deftest app-opt-in-kinds-are-named-but-never-enrolled
-  (testing "the table knows capability, saved_view, the dashboard pair, goal, measure_reading, promise, amendment and amendment_policy"
-    (is (= #{:capability :saved_view :dashboard :dashboard_slot :goal :measure_reading :promise :amendment :amendment_policy}
+  (testing "the table knows capability, saved_view, the dashboard pair, goal, measure_reading, promise, want, amendment and amendment_policy"
+    (is (= #{:capability :saved_view :dashboard :dashboard_slot :goal :measure_reading :promise :want :amendment :amendment_policy}
            (into #{} (comp (filter (comp #{:app-opt-in} :enroll)) (map :kind))
                  modules/enrollment))))
   (testing "and hands the registry none of them — the app's vector does"
-    (is (empty? (filter #{:capability :saved_view :dashboard :dashboard_slot :goal :measure_reading :promise :amendment :amendment_policy}
+    (is (empty? (filter #{:capability :saved_view :dashboard :dashboard_slot :goal :measure_reading :promise :want :amendment :amendment_policy}
                         (enrolled-kinds [] nil)))))
   (testing "so an app naming one is opting in, not colliding"
     (is (empty? (modules/warnings [{:kind :capability}] nil)))))
@@ -459,6 +461,55 @@
 (defn- hook-order [modules]
   (mapv :hook (runtime/order (modules/hooks modules))))
 
+(def ^:private a-value-kind
+  "The value a want serves. The belief kinds are the app's, so this test
+  declares its own."
+  (r/resource
+   {:kind :value
+    :plural "values"
+    :states [:held]
+    :initial :held
+    :terminal #{}
+    :summary "{data.title}"
+    :schema [:map [:title {:x-display {:label "Title"}} [:string {:min 1 :max 80}]]]
+    :filterable {:state #{:eq :in}}
+    :actions
+    {:reword {:from #{:held} :to :held
+              :safety {:idempotent true :reversible true :confirm false}
+              :display {:label "Reword" :order 1}}}}))
+
+(deftest leaving-wants-out-takes-the-want-and-moves-no-other-kind
+  ;; docs/spec-wants.md §11: the want is app-opt-in, so an app that
+  ;; leaves the module out serves no want and starts no consumer
+  (let [with (engine/engine {:storage (memory/storage)
+                             :resources [a-value-kind wants/want]})
+        without (engine/engine {:storage (memory/storage)
+                                :resources [a-value-kind]
+                                :modules (vec (remove #{:wants} modules/known))})
+        get! (fn [eng uri]
+               (:status ((engine/handler eng)
+                         {:request-method :get :uri uri
+                          :headers {"x-waymark-principal" "someone"}})))
+        fps (fn [eng]
+              (into {} (map (fn [[k rdef]] [k (fp/fingerprint-of rdef)]))
+                    (dissoc (inv/resources eng) :want)))]
+    (testing "served, the want answers; left out, its address is nobody's"
+      (is (= 200 (get! with "/api/wants")))
+      (is (= 404 (get! without "/api/wants")))
+      (is (nil? (get (inv/resources without) :want))))
+    (testing "and core answers the same either way: the engine boots"
+      (is (= 200 (get! without "/api/.well-known/waymark"))))
+    (testing "no other kind's fingerprint moves when it is left out"
+      (is (= (fps without) (fps with))))
+    (testing "no declaration but the want's own carries a typed ref to it"
+      (is (empty? (for [[k rdef] (inv/resources with)
+                        :when (not= :want k)
+                        node (tree-seq coll? seq (:schema rdef))
+                        :when (and (map? node)
+                                   (some #{:want "want" "wants"}
+                                         (tree-seq coll? seq (:x-ref node))))]
+                    k))))))
+
 (deftest the-hook-seq-is-the-literal-start-used-to-build
   (testing "every surface engine/start! hand-wired, in start order"
     (is (= [:dispatcher :law-refresh :clock-sweeper
@@ -480,6 +531,9 @@
             :scheduled-actions
             :attachments-purge :retention :webhooks-deliverer
             :jobs-worker :jobs-orphan-sweeper
+            ;; the wants' consumer (docs/spec-wants.md §2, §4): after
+            ;; the promises in the inventory, `:when`-gated on the kind
+            :wants
             ;; the schedules module (spec-seat.md § 12) sits between
             ;; jobs and realtime in the inventory, and its four hooks
             ;; take that place in the stable order: the mirror waits
