@@ -603,33 +603,16 @@
    :as      {:id "colton" :type :human}
    :expect  {:allowed true}})
 
-;; instants past any clock a scenario runs at, so both count inside the week
-(def ^:private a-want-brought-twice
-  (assoc a-want-with-an-open-attempt
-         :nudges ["2099-01-01T09:00:00Z" "2099-01-03T09:00:00Z"]))
+;; The nudge caps and not now read the clock and the store, so no scenario
+;; can stage them through the create door at one real clock: their refusals
+;; are proved under a controlled clock in waymark10.server.wants-test
+;; (a-third-nudge-in-a-week-is-refused-with-its-opening,
+;; a-person-is-brought-one-want-a-day, not-now-holds-every-nudge-until-the-date).
 
 (def ^:private a-want-at-the-wall
   (-> a-want-with-an-open-attempt
       (assoc :misses 3)
       (update-in [:attempts 0] assoc :result "missed" :reason "no_time")))
-
-(defscenario a-third-nudge-in-a-week-is-refused
-  "Two nudges inside seven days are all one want gets; the refusal names
-   when the next opens, and no grant changes it."
-  {:kind    :want
-   :attempt :nudge
-   :row     {:state :pursued :data a-want-brought-twice}
-   :as      {:id "house-seat" :type :agent}
-   :expect  {:refused :twice-a-week-for-a-want}})
-
-(defscenario not-now-holds-every-nudge
-  "The person said not now, after a date: nothing is brought to them
-   before it."
-  {:kind    :want
-   :attempt :nudge
-   :row     {:state :pursued :data (assoc a-want-with-an-open-attempt :held_until "2099-12-31")}
-   :as      {:id "house-seat" :type :agent}
-   :expect  {:refused :a-nudge-waits-for-the-date}})
 
 (defscenario the-person-says-it-is-still-wanted
   "After the wall, the person's answer reopens the want."
@@ -731,8 +714,6 @@
                the-person-says-it-did-not-start
                an-agent-does-not-record-a-result-for-its-person
                no-longer-wanted-is-a-good-ending
-               a-third-nudge-in-a-week-is-refused
-               not-now-holds-every-nudge
                the-person-says-it-is-still-wanted
                an-agent-does-not-say-it-is-still-wanted
                the-house-reads-which-wants-moved]
