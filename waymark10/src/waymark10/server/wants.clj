@@ -1,10 +1,11 @@
 (ns waymark10.server.wants
-  "The want (docs/spec-wants.md §2-§4, build step 1): whom it is for,
+  "The want (docs/spec-wants.md §2-§5, build steps 1 and 2): whom it is for,
   the value it serves, its finish line, and each attempt made on it.
 
   A WANT IS THE PERSON'S. An agent may offer one (born `offered`); only
-  its person's own tap pursues it. `pursue`, `decline`, `record` and
-  `let_go` are the person's doors: `only-its-person` refuses every other
+  its person's own tap pursues it. `pursue`, `decline`, `record`,
+  `not_now`, `still_wanted` and `let_go` are the person's doors:
+  `only-its-person` refuses every other
   principal, grant or no grant.
 
   THE ATTEMPTS ARE THE HOUSE'S. `arrange` appends one attempt and, in
@@ -12,10 +13,19 @@
   result. The person records `started` or `missed` with a reason from a
   short fixed list (waymark10.wants). An invitation that expires
   unanswered makes the attempt `unrecorded`. Three misses in a row move
-  the want to `asking`.
+  the want to `asking`, where only `still_wanted` and `let_go` are open.
+
+  THE NUDGE IS THE ONLY TELLING. `nudge` is a seat's door and the only
+  way a want reaches its person: the consumer sends it through that
+  member's own `notify`, so `notify.quiet` holds it for the digest. The
+  caps (waymark10.wants/limits) refuse a third nudge on one want in a
+  week and a second for one person in a day, naming when the next
+  opens; the person's `not_now` holds every nudge until their date.
 
   ONE CONSUMER. It walks `finish` on every live want when anyone takes
-  its finish door, and `lapse` when an attempt's invitation expires.
+  its finish door, and `lapse` when an attempt's invitation expires. It
+  sends each nudge, and hands the person one `still_wanted` invitation
+  when a want reaches the wall.
 
   NOTHING POINTS IN. The value and the hypothesis are addresses judged
   at write under the writer's grant, not typed refs, so the module
@@ -25,6 +35,7 @@
             [waymark10.guards :as g]
             [waymark10.resource :refer [defresource defhandler]]
             [waymark10.server.consumers :as consumers]
+            [waymark10.server.held-calls :as held-calls]
             [waymark10.server.invitations :as invitations]
             [waymark10.server.invoke :as inv]
             [waymark10.server.store :as store]
@@ -291,6 +302,94 @@
       (settled row "unrecorded" {} ctx)
       (assoc row :state :pursued))))
 
+;; ── the nudge, the caps, not now (§5) ────────────────────────────────────────
+
+(def ^:private person-wants-cap
+  "How many of one person's wants the per-person count reads."
+  2000)
+
+(defn- person-name [row ctx]
+  (invitations/subject-name (get-in row [:data :person]) ctx))
+
+(g/defguard a-nudge-waits-for-the-date
+  {:reads [:storage]
+   :vars [:person :date]
+   :open "Wait for the date the person named; from then on the want may be brought to them again."
+   :explain "{person} said not now: nothing is brought to them before {date}."}
+  [row _inp ctx]
+  (let [d (get-in row [:data :held_until])]
+    (if (law/held? d (now-of ctx))
+      (t/deny {:vars {:person (person-name row ctx) :date (str d)}})
+      (t/allow))))
+
+(g/defguard twice-a-week-for-a-want
+  {:reads [:storage]
+   :vars [:person :instant]
+   :open "Wait until the next nudge opens. The cap is law: no row, seat or charter restates it."
+   :explain "This want was already brought to {person} twice this week; the next nudge opens {instant}."}
+  [row _inp ctx]
+  (if-some [at (law/next-nudge (:nudges-per-want law/limits)
+                               (get-in row [:data :nudges]) (now-of ctx))]
+    (t/deny {:vars {:person (person-name row ctx) :instant (str at)}})
+    (t/allow)))
+
+(defn- the-persons-nudges
+  "Every nudge on any want of this row's person, this row's own included."
+  [row ctx]
+  (let [p (str (get-in row [:data :person]))
+        others (when-some [find-rows (:find ctx)]
+                 (try (find-rows kind {:person p} {:limit person-wants-cap})
+                      (catch Exception _ nil)))]
+    (into (vec (get-in row [:data :nudges]))
+          (comp (remove #(= (str (:id %)) (str (:id row))))
+                (mapcat #(get-in % [:data :nudges])))
+          others)))
+
+(g/defguard once-a-day-for-a-person
+  {:reads [:storage]
+   :vars [:person :instant]
+   :open "Wait until the next nudge opens: a person is brought one want a day. The cap is law: no row, seat or charter restates it."
+   :explain "{person} was already brought a want today; the next nudge opens {instant}."}
+  [row _inp ctx]
+  (if-some [at (law/next-nudge (:nudges-per-member law/limits)
+                               (the-persons-nudges row ctx) (now-of ctx))]
+    (t/deny {:vars {:person (person-name row ctx) :instant (str at)}})
+    (t/allow)))
+
+(g/defguard a-date-within-reach
+  {:judges [:after]
+   :vars [:problem]
+   :open "Name a date after today and within the bound the law sets, as YYYY-MM-DD."
+   :explain "Not now holds a want until a date: {problem}"}
+  [_row inp ctx]
+  (if-some [problem (law/not-now-problem (:after inp) (now-of ctx))]
+    (t/deny {:vars {:problem problem}})
+    (t/allow)))
+
+(g/defguard the-attempt-waits-for-the-date
+  {:judges [:at]
+   :vars [:date]
+   :open "Arrange the attempt on or after the date the person named."
+   :explain "The person said not now: no attempt is set before {date}."}
+  [row inp ctx]
+  (let [d (get-in row [:data :held_until])]
+    (if (law/before-date? d (or (instant-of (:at inp)) (now-of ctx)))
+      (t/deny {:vars {:date (str d)}})
+      (t/allow))))
+
+(defhandler nudge-it [row _inp ctx]
+  (let [now (now-of ctx)]
+    (assoc-in row [:data :nudges]
+              (conj (law/recent-nudges (get-in row [:data :nudges]) now) (str now)))))
+
+(defhandler hold-it [row inp _ctx]
+  (-> (tapped row)
+      (assoc-in [:data :held_until] (str/trim (str (:after inp))))))
+
+(defhandler still-wanted [row _inp _ctx]
+  (-> (tapped row)
+      (assoc-in [:data :misses] 0)))
+
 ;; ── the kind ────────────────────────────────────────────────────────────────────
 
 (def ^:private attempt-schema
@@ -399,7 +498,15 @@
    [:ended_by {:optional true
                :x-display {:label "How it ended"
                            :help "`finished`, `no_longer_wanted` (a good ending), `declined` or `withdrawn`."}}
-    [:maybe [:enum "finished" "no_longer_wanted" "declined" "withdrawn"]]]])
+    [:maybe [:enum "finished" "no_longer_wanted" "declined" "withdrawn"]]]
+   [:nudges {:optional true
+             :x-display {:label "Nudges"
+                         :help "When the want was brought to its person, inside the last week."}}
+    [:maybe [:vector {:max 16} [:string {:min 1 :max 64}]]]]
+   [:held_until {:optional true
+                 :x-display {:label "Not before"
+                             :help "The person said not now: nothing is brought to them, and no attempt set, before this date."}}
+    [:maybe [:string {:min 10 :max 10}]]]])
 
 (def ^:private arrange-input
   [:map
@@ -429,6 +536,13 @@
                         :label "Anything to add"
                         :help "A few words, if you like. something_else needs them."}}
     [:maybe [:string {:max 240}]]]])
+
+(def ^:private not-now-input
+  [:map
+   [:after {:examples ["2027-01-15"]
+            :x-display {:label "Ask me after"
+                        :help "A date, YYYY-MM-DD. Nothing about this want is brought to you before it."}}
+    [:string {:min 10 :max 10}]]])
 
 (def ^:private a-want-offered
   {:person "colton" :title "Finish the workbench in the garage"
@@ -489,6 +603,50 @@
    :as      {:id "colton" :type :human}
    :expect  {:allowed true}})
 
+;; instants past any clock a scenario runs at, so both count inside the week
+(def ^:private a-want-brought-twice
+  (assoc a-want-with-an-open-attempt
+         :nudges ["2099-01-01T09:00:00Z" "2099-01-03T09:00:00Z"]))
+
+(def ^:private a-want-at-the-wall
+  (-> a-want-with-an-open-attempt
+      (assoc :misses 3)
+      (update-in [:attempts 0] assoc :result "missed" :reason "no_time")))
+
+(defscenario a-third-nudge-in-a-week-is-refused
+  "Two nudges inside seven days are all one want gets; the refusal names
+   when the next opens, and no grant changes it."
+  {:kind    :want
+   :attempt :nudge
+   :row     {:state :pursued :data a-want-brought-twice}
+   :as      {:id "house-seat" :type :agent}
+   :expect  {:refused :twice-a-week-for-a-want}})
+
+(defscenario not-now-holds-every-nudge
+  "The person said not now, after a date: nothing is brought to them
+   before it."
+  {:kind    :want
+   :attempt :nudge
+   :row     {:state :pursued :data (assoc a-want-with-an-open-attempt :held_until "2099-12-31")}
+   :as      {:id "house-seat" :type :agent}
+   :expect  {:refused :a-nudge-waits-for-the-date}})
+
+(defscenario the-person-says-it-is-still-wanted
+  "After the wall, the person's answer reopens the want."
+  {:kind    :want
+   :attempt :still_wanted
+   :row     {:state :asking :data a-want-at-the-wall}
+   :as      {:id "colton" :type :human}
+   :expect  {:allowed true}})
+
+(defscenario an-agent-does-not-say-it-is-still-wanted
+  "Only the person answers whether they still want it."
+  {:kind    :want
+   :attempt :still_wanted
+   :row     {:state :asking :data a-want-at-the-wall}
+   :as      {:id "house-seat" :type :agent}
+   :expect  {:refused :only-its-person}})
+
 (defresource want
   {:kind :want
    :plural "wants"
@@ -519,14 +677,18 @@
    ;; the person reaches their own want, and the offerer its offer, under
    ;; any worn grant; each door's guard still judges the hand
    :own-surface {:by [:person :offered_by]
-                 :actions #{:pursue :decline :withdraw :record :let_go}}
+                 :actions #{:pursue :decline :withdraw :record :not_now :still_wanted :let_go}}
    :create-guards [the-value-is-readable the-hypothesis-is-readable the-finish-is-a-door]
    :on-create born
    :scenarios [an-agent-does-not-pursue-a-want-for-its-person
                the-person-pursues-their-want
                the-person-says-it-did-not-start
                an-agent-does-not-record-a-result-for-its-person
-               no-longer-wanted-is-a-good-ending]
+               no-longer-wanted-is-a-good-ending
+               a-third-nudge-in-a-week-is-refused
+               not-now-holds-every-nudge
+               the-person-says-it-is-still-wanted
+               an-agent-does-not-say-it-is-still-wanted]
    :actions
    {:pursue
     {:from #{:offered} :to :pursued
@@ -555,7 +717,7 @@
     :arrange
     {:from #{:pursued} :to :pursued
      :input arrange-input
-     :guards [one-attempt-at-a-time]
+     :guards [one-attempt-at-a-time the-attempt-waits-for-the-date]
      :handler arrange-it
      :touches [{:kind :invitation :action :create}]
      :safety {:idempotent true :reversible false :confirm false
@@ -579,6 +741,32 @@
               :final "No longer wanted is a good ending; wanting it again is a new want."}
      :display {:label "No longer wanted" :order 6
                :description "Let this want go; that is a good ending"}}
+    :nudge
+    {:from #{:pursued} :to :pursued
+     :guards [a-nudge-waits-for-the-date twice-a-week-for-a-want once-a-day-for-a-person]
+     :handler nudge-it
+     ;; not idempotent: two nudges are two tellings, never one replayed
+     :safety {:idempotent false :reversible false :confirm false
+              :one-way "The want is brought to its person once, through their own notifier; the nudge counts against the cap even when quiet hours hold it."}
+     :display {:label "Bring it to them" :order 7
+               :description "Tell the person about this want, through their own notifier"}}
+    :not_now
+    {:from #{:pursued} :to :pursued
+     :input not-now-input
+     :guards [only-its-person a-date-within-reach]
+     :handler hold-it
+     :safety {:idempotent true :reversible false :confirm false
+              :one-way "The date holds every nudge until it comes, or until the person names another."}
+     :display {:label "Not now" :order 8
+               :description "Ask me again after a date"}}
+    :still_wanted
+    {:from #{:asking} :to :pursued
+     :guards [only-its-person]
+     :handler still-wanted
+     :safety {:idempotent true :reversible false :confirm false
+              :one-way "The misses start again from none, and the house may arrange the next attempt."}
+     :display {:label "Still wanted" :order 9
+               :description "Yes, I still want this"}}
     ;; the two moves the ENGINE writes
     :lapse
     {:from #{:pursued} :to #{:pursued :asking}
@@ -602,7 +790,8 @@
      :display {:label "Finished"}}}
    :deviations
    ["`finish` and `lapse` are the engine's: the consumer walks them when a finish door is taken or an attempt's invitation expires."
-    "`nudge`, `not_now` and `still_wanted` land with build step 2; until then `asking` ends only by `let_go` or `finish`."]})
+    "`nudge` sends from the consumer once its transaction commits: the notice takes the notice rules' addressee path (held-calls) with a rule the module declares in code, so the member's own notifier and `notify.quiet` carry it and no notice_rule row is needed."
+    "The `still_wanted` invitation is authored by the consumer once the want has moved to `asking`, not inside `record` or `lapse`: an invitation's create judges whether the row can take its door now, and inside that transaction the row is still `pursued`."]})
 
 ;; ── the consumer ───────────────────────────────────────────────────────────────────
 
@@ -693,11 +882,59 @@
                          {:principal engine-actor
                           :idempotency-key (str "want-lapse:" (:id irow))})))))))
 
+(def ^:private nudge-rule
+  "The nudge's one notice, in a notice rule's shape and with no id, the
+  way the engine's own rules are (held-calls/engine-rules): it addresses
+  the want's person, whose own notifier makes the text and carries it,
+  so `notify.quiet` holds it on `quiet_held` for the digest."
+  {:data {:name "A want was brought to its person"
+          :kind "want"
+          :when {:action "nudge"}
+          :address {:field "person"}}})
+
+(defn- tell-person!
+  "Send one nudge on the notice rules' addressee path. Never throws."
+  [eng t]
+  (#'held-calls/tell! eng nudge-rule t))
+
+(def ^:private still-wanted-note
+  (str "The last " (:miss-wall law/limits) " attempts did not start. "
+       "Do you still want this? If not, let_go: no longer wanted is a good ending."))
+
+(defn- ask-still-wanted!
+  "The want reached the wall: hand its person the one invitation it now
+  sends, for `still_wanted`, with `let_go` named in its note."
+  [eng row t]
+  (inv/create! eng invitations/kind
+               {:subject (str (get-in row [:data :person]))
+                :self (self-of row)
+                :action "still_wanted"
+                :note still-wanted-note}
+               {:principal engine-actor
+                :idempotency-key (str "want-ask:" (:id row) ":" (:id t))}))
+
+(defn- want-moved!
+  "A want's own transition: a nudge is sent, and a result that moved it
+  to `asking` hands its person the still-wanted question."
+  [eng t id action]
+  (cond
+    (= "nudge" action)
+    (tell-person! eng t)
+
+    (and (#{"record" "lapse"} action)
+         (= "asking" (some-> (:to-state t) name)))
+    (when-some [row (row-of eng kind id)]
+      (when (= "asking" (state-of row))
+        (ask-still-wanted! eng row t)))
+
+    :else nil))
+
 (defn handle-transition!
   "One committed transition. An invitation's `expire` marks its
   attempt unrecorded; a transition on a row a live want names as its
   finish finishes that want when it is the finish door. A want's own
-  transition only refreshes the index. Never throws: a parked cursor
+  transition refreshes the index, sends a nudge, and asks whether a
+  want at the wall is still wanted. Never throws: a parked cursor
   would stop every later want from finishing."
   ([eng t] (handle-transition! eng t (atom nil)))
   ([eng t index]
@@ -708,7 +945,8 @@
            action (some-> (:action t) name)]
        (when (and (contains? rs kind) k id action)
          (if (= kind k)
-           (reset! index nil)
+           (do (reset! index nil)
+               (want-moved! eng t id action))
            (do (when (and (= invitations/kind k) (= "expire" action))
                  (lapse! eng t))
                (when-some [rdef (get rs k)]

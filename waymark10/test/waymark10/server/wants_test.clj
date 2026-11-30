@@ -291,3 +291,94 @@
       (is (nil? (:said_by a)) "nobody said it")
       (is (= 1 (:misses d)))
       (is (= "pursued" (state-of eng id))))))
+
+;; ── build step 2: the nudge, the caps, the wall, not now ───────────────────
+
+(defn- clocked-engine [clock]
+  (engine/engine {:storage (memory/storage)
+                  :resources [chore value-kind wants/want]
+                  :now-fn #(deref clock)}))
+
+(defn- later! [clock ^Duration d]
+  (swap! clock #(.plus ^Instant % d)))
+
+(defn- invitations-for [eng id action]
+  (let [st (:storage eng)
+        rdef (get (inv/resources eng) :invitation)]
+    (->> (store/with-tx st
+           (fn [tx] (vec (store/query-rows st tx :invitation {:state :open} {:limit 200}))))
+         (map #(inv/decode-row rdef %))
+         (filter #(and (= (str "/api/wants/" id) (get-in % [:data :self]))
+                       (= action (get-in % [:data :action])))))))
+
+(deftest a-third-nudge-in-a-week-is-refused-with-its-opening
+  (let [clock (atom (Instant/parse "2026-12-01T09:00:00Z"))
+        eng (clocked-engine clock)
+        id (pursued-want! eng)]
+    (is (nil? (refusal #(take! eng id seat :nudge))))
+    (later! clock (Duration/ofDays 1))
+    (is (nil? (refusal #(take! eng id seat :nudge))))
+    (later! clock (Duration/ofDays 1))
+    (let [why (str (refusal #(take! eng id seat :nudge)))]
+      (is (str/includes? why "twice this week"))
+      (is (str/includes? why "2026-12-08T09:00:00Z") "the refusal names when the next opens"))
+    (is (= 2 (count (:nudges (data-of eng id)))))
+    (later! clock (Duration/ofDays 5))
+    (is (nil? (refusal #(take! eng id seat :nudge))) "the first nudge left the week")
+    (is (= 2 (count (:nudges (data-of eng id)))) "the row keeps only the week")
+    (hear! eng)
+    (is (= "pursued" (state-of eng id)) "a nudge to a person with no notify sends nothing and moves nothing")))
+
+(deftest a-person-is-brought-one-want-a-day
+  (let [clock (atom (Instant/parse "2026-12-01T09:00:00Z"))
+        eng (clocked-engine clock)
+        v (make! eng :value {:title "Hands"})
+        a (want! eng person v)
+        b (want! eng person v)]
+    (is (nil? (refusal #(take! eng a seat :nudge))))
+    (let [why (str (refusal #(take! eng b seat :nudge)))]
+      (is (str/includes? why "already brought a want today"))
+      (is (str/includes? why "2026-12-02T09:00:00Z")))
+    (later! clock (Duration/ofHours 25))
+    (is (nil? (refusal #(take! eng b seat :nudge))))))
+
+(deftest not-now-holds-every-nudge-until-the-date
+  (let [clock (atom (Instant/parse "2026-12-03T09:00:00Z"))
+        eng (clocked-engine clock)
+        id (pursued-want! eng)]
+    (is (some? (refusal #(take! eng id seat :not_now {:after "2026-12-10"})))
+        "not now is the person's")
+    (is (str/includes? (str (refusal #(take! eng id person :not_now {:after "2027-12-10"})))
+                       "at most 180 days out"))
+    (is (some? (refusal #(take! eng id person :not_now {:after "2026-12-01"}))))
+    (is (nil? (refusal #(take! eng id person :not_now {:after "2026-12-10"}))))
+    (is (= "2026-12-10" (:held_until (data-of eng id))))
+    (is (str/includes? (str (refusal #(take! eng id seat :nudge))) "2026-12-10"))
+    (is (some? (refusal #(take! eng id seat :arrange {:at "2026-12-05T18:00:00Z"
+                                                       :arranged "Cut one stretcher."})))
+        "no attempt is set before the date")
+    (reset! clock (Instant/parse "2026-12-10T09:00:00Z"))
+    (is (nil? (refusal #(take! eng id seat :nudge))))))
+
+(deftest three-misses-ask-whether-it-is-still-wanted
+  (let [eng (fresh-engine)
+        id (pursued-want! eng)]
+    (dotimes [_ 3]
+      (arrange! eng id)
+      (take! eng id person :record {:result "missed" :reason "no_time"}))
+    (hear! eng)
+    (is (= "asking" (state-of eng id)))
+    (is (some? (refusal #(take! eng id seat :nudge))) "in asking, nudge is absent")
+    (is (some? (refusal #(arrange! eng id))) "in asking, arrange is absent")
+    (let [asks (invitations-for eng id "still_wanted")]
+      (is (= 1 (count asks)) "the wall sends one invitation")
+      (is (= "colton" (str (get-in (first asks) [:data :subject]))))
+      (is (str/includes? (str (get-in (first asks) [:data :note])) "let_go")))
+    (hear! eng)
+    (is (= 1 (count (invitations-for eng id "still_wanted"))) "heard again, it asks once")
+    (is (str/includes? (str (refusal #(take! eng id seat :still_wanted)))
+                       "Only the person this want is for"))
+    (is (nil? (refusal #(take! eng id person :still_wanted))))
+    (is (= "pursued" (state-of eng id)))
+    (is (= 0 (:misses (data-of eng id))))
+    (is (nil? (refusal #(arrange! eng id))) "the answer reopens it")))
