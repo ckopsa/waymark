@@ -21,6 +21,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [jsonista.core :as json]
+            [localfire.config :as config]
             [localfire.server :as server]
             [localfire.server-test :as w]
             [localfire.spawn :as spawn]
@@ -216,6 +217,54 @@
         (is (= 200 (:status (w/POST (str base "/check") "the-token"))))
         (is (= 200 (:status (w/POST url "the-token"))))
         (is (w/wait-for #(zero? (server/running-count st "sonnet")))))
+      (finally
+        (server/stop! st)))))
+
+(deftest a-localfire-with-only-pull-doors-is-judged-by-its-pulls
+  ;; ticket 36bc6a76: no top-level :mcp, two :pull entries
+  (let [pass?  (atom false)
+        calls  (atom [])
+        probes (atom [])
+        port   (w/free-port)
+        entry  (fn [id] {:engine-url "http://127.0.0.1:9" :link-id id
+                         :routine "sonnet" :token-env (str "LF_NO_SUCH_TOKEN_" id)})
+        cfg    (config/normalize
+                {:port       port
+                 :public-url (str "http://127.0.0.1:" port)
+                 :place      (str (w/make-place!))
+                 :runs-dir   (str (w/tmpdir "lf-runs-pulls"))
+                 :routines   {"sonnet" {:model "claude-sonnet-4-5"}}
+                 :pull       [(entry "link-m") (entry "link-h")]})
+        st     (server/start! {:config cfg :token "the-token" :check? true
+                               :spawner (probe-spawner pass? calls probes)})
+        base   (str "http://127.0.0.1:" port)
+        mark!  (fn [id ok? detail]
+                 (swap! (:pulls st) assoc id
+                        {:ok ok? :engine-url "http://127.0.0.1:9"
+                         :checked-at (str (java.time.Instant/now)) :detail detail}))
+        link   (fn [r id] (first (filter #(= id (:link_id %)) (get-in r [:json :pulls]))))]
+    (try
+      (is (nil? (:mcp cfg)))
+      (is (empty? @probes) "no door probe is spawned for a door that is not there")
+      (testing "with no entry ok yet, it is 503 and the credential is not failed"
+        (let [r (w/GET (str base "/healthz"))]
+          (is (= 503 (:status r)))
+          (is (true? (get-in r [:json :credential :ok])))))
+      (mark! "link-m" true "The engine took the token in LF_NO_SUCH_TOKEN_link-m.")
+      (mark! "link-h" false "This link's token is not there yet.")
+      (testing "one healthy entry and one without its token answers 200"
+        (let [r (w/GET (str base "/healthz"))]
+          (is (= 200 (:status r)))
+          (is (true? (get-in r [:json :ok])))
+          (is (true? (get-in r [:json :credential :ok])))
+          (is (= server/no-door-detail (get-in r [:json :credential :detail])))
+          (is (true? (get-in r [:json :login :ok])))
+          (is (= ["link-h" "link-m"] (mapv :link_id (get-in r [:json :pulls]))))
+          (is (true? (:ok (link r "link-m"))))
+          (is (false? (:ok (link r "link-h"))))))
+      (testing "/check answers by the same rule, still with no door probe"
+        (is (= 200 (:status (w/POST (str base "/check") "the-token"))))
+        (is (empty? @probes)))
       (finally
         (server/stop! st)))))
 

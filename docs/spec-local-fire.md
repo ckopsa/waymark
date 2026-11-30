@@ -597,6 +597,11 @@ gets (R-13.5), pulling as soon as one is there, with no restart.
 `/healthz` lists it under `pulls` with `ok` false and a detail saying
 its token is not there yet and where it is read from. The top-level
 `ok` (and the 200 or 503) is the credential's and the login's alone, so
-no entry under `pulls` makes it false. Only a config whose single
+no entry under `pulls` makes it false. With no top-level `:mcp` there
+is no top-level door: no door probe is spawned, `credential` is `ok`
+true with a sentence saying there is no top-level door, and each entry's
+door is judged by its own check under `pulls`. The top-level `ok` is
+then true (200) when the login is ok and at least one entry under
+`pulls` is ok, and false (503) otherwise. Only a config whose single
 `:pull` entry has no token and that has no push door is refused at
 start, with today's sentence, since no route could ever fire.
