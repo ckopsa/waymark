@@ -130,6 +130,7 @@
             [waymark10.server.goals :as goals]
             [waymark10.server.readings :as readings]
             [waymark10.server.promises :as promises]
+            [waymark10.server.wants :as wants]
             [waymark10.server.amendments :as amendments]
             [waymark10.server.amendment-policy :as amendment-policy]
             [workqueue10.connections :as connections :refer [connection]]
@@ -752,8 +753,8 @@
        ;; handler, under the sitter's own name.
        (into (into [saved-view capability connection self journal letter
                     insight value person hypothesis inbox-item goals/goal
-                    readings/measure-reading promises/promise amendments/amendment
-                    amendment-policy/amendment-policy
+                    readings/measure-reading promises/promise wants/want
+                    amendments/amendment amendment-policy/amendment-policy
                     (thread-resource (conf/thread-confluence thread-srcs
                                                              report-fn))]
                    dashboard/resources))
@@ -782,13 +783,16 @@
 (defn factory-only-resources
   "What FACTORY10_ONLY=1 serves: the framework's own domainless kinds
   (saved views and dashboards, the capability registry, the breaker
-  panel, the dwelling kinds and letters) and the factory's kinds —
-  and no household domain, kind or fake. The engine enrols its own
+  panel, the dwelling kinds and letters, a person's wants and the
+  values they serve) and the factory's kinds — and no household
+  domain, kind or fake. `value` rides beside `want` because the :wants
+  module refuses an app that serves want without it
+  (checks_assembly [want-without-value]). The engine enrols its own
   (seat, member, grant …) either way."
   []
   (-> [saved-view capability connection self journal letter goals/goal
-       readings/measure-reading promises/promise amendments/amendment
-       amendment-policy/amendment-policy]
+       readings/measure-reading promises/promise value wants/want
+       amendments/amendment amendment-policy/amendment-policy]
       (into dashboard/resources)
       (into (factory/resources))))
 
