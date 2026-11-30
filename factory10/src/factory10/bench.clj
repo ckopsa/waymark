@@ -52,6 +52,7 @@
             [waymark10.time :refer [instant-of]]
             [factory10.deploy-line :as dl]
             [factory10.mirror :as mirror]
+            [factory10.person-paths :as pp]
             [factorykit.forge :as kit]
             [waymark10.server.gate-proxy :as gate]
             [waymark10.server.held-calls :as held]
@@ -531,20 +532,6 @@
                 (not (house-pass-merges? policy))
                 (empty? (required-checks-of policy)))))
 
-(defn person-path
-  "The first path this change touches that its policy keeps for a person
-  (ticket 15305c4a): a `touched_paths` entry one of the policy's
-  `person_paths` globs matches, in the deny list's grammar
-  (`gate/path-glob-matches?`), or nil."
-  [change policy]
-  (let [globs (keep #(some-> % str not-empty) (get-in policy [:data :person_paths]))]
-    ;; the owner's go_live yes for this head is a person's (`go-live-yeses!`)
-    (when (and (seq globs) (nil? (::go-live-yes change)))
-      (some (fn [path]
-              (when (some #(gate/path-glob-matches? % path) globs)
-                (str path)))
-            (get-in change [:data :touched_paths])))))
-
 (def engine-lane
   "The catch-all lane every policy implies and none declares."
   "engine")
@@ -560,7 +547,7 @@
 (defn lane-of
   "The lane this change stands in (ticket 9b27142e): the name of the
   first of its policy's `lanes` whose globs cover EVERY path the change
-  touches, in the grammar of `person-path` (`gate/path-glob-matches?`).
+  touches, in the grammar of `pp/person-path` (`gate/path-glob-matches?`).
   A lane that covers by `orgs/**` is one lane for each org directory,
   `orgs/<x>`. A change no lane covers, one that spans lanes or org
   directories, one that touches nothing, and every change of a policy
@@ -623,16 +610,13 @@
 (defn house-merges-change?
   "Does the house's merge pass merge THIS change? Only when its policy
   `house-pass-merges?` and the change touches no path the policy keeps
-  for a person (`person-path`): such a change is treated as auto_merge
-  false for itself alone, and asks for its merge as a held call."
+  for a person (`pp/person-path`): such a change is treated as auto_merge
+  false for itself alone, and asks for its merge as a held call. Nor
+  one whose paths are not yet known (`pp/paths-unknown?`, ticket 1709c925)."
   [change policy]
   (boolean (and (house-pass-merges? policy)
-                (nil? (person-path change policy)))))
-
-(defn person-path-reason
-  "What a change kept for a person says on its row."
-  [path]
-  (str "touches " path ", which this repository's policy keeps for a person"))
+                (not (pp/paths-unknown? change policy))
+                (nil? (pp/person-path change policy)))))
 
 (defn person-marks
   "The mark of every change a person merges: one in a repository a
@@ -644,13 +628,16 @@
   (into {}
         (keep (fn [c]
                 (let [policy (get by-repo (str (get-in c [:data :repository])))
-                      path (when (house-pass-merges? policy) (person-path c policy))]
+                      path (when (house-pass-merges? policy) (pp/person-path c policy))]
                   (cond
                     (person-merges-on-github? policy)
                     [(str (:id c)) {:line_why "person"}]
                     path
                     [(str (:id c)) {:line_why "person"
-                                    :line_reason (person-path-reason path)}]))))
+                                    :line_reason (pp/person-path-reason path)}]
+                    (and (house-pass-merges? policy) (pp/paths-unknown? c policy))
+                    [(str (:id c)) {:line_why "person"
+                                    :line_reason pp/paths-unknown-reason}]))))
         changes))
 
 (defn merge-args
