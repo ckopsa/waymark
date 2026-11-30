@@ -205,6 +205,7 @@
             [waymark10.server.scheduled :as scheduled]
             [waymark10.server.schedules :as schedules]
             [waymark10.server.wakes :as wakes]
+            [waymark10.server.wants :as wants]
             [waymark10.server.webhooks :as webhooks]
             [waymark10.server.worksheet :as worksheet]
             [waymark10.server.work-calendar :as work-calendar]
@@ -666,6 +667,27 @@
    ;; `watch` (R-P.8.2), and the sweep and consumer below read them
    {:module :promises
     :enrols [{:kind :promise :enroll :app-opt-in}]}
+
+   ;; a person's want, its attempts, and the walls that stop the house
+   ;; pushing (docs/spec-wants.md): app-opt-in like goals —
+   ;; waymark10.server.wants/want rides the app's own resources vector.
+   ;; Its one consumer finishes a want when its finish door is taken and
+   ;; marks an attempt unrecorded when its invitation expires. Elected,
+   ;; because two engines draining the same log would walk each twice,
+   ;; and `:when`-gated on the kind being served, so an app that does
+   ;; not opt in starts nothing
+   {:module :wants
+    :enrols [{:kind :want :enroll :app-opt-in
+              :kinds (fn [_resources] [wants/want])}]
+    :hooks [{:hook :wants
+             :after [:dispatcher]
+             :elected :wants
+             :when wants/serves-wants?
+             :start (fn [eng running]
+                      (wants/start!
+                       eng {:dispatcher (:dispatcher running)
+                            :poll-ms (:events-poll-ms eng 2000)}))
+             :stop wants/stop!}]}
 
    ;; how the house changes its own law (docs/spec-amendment.md):
    ;; app-opt-in like promises — waymark10.server.amendments/amendment
