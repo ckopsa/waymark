@@ -677,8 +677,7 @@
    ;; and `:when`-gated on the kind being served, so an app that does
    ;; not opt in starts nothing
    {:module :wants
-    :enrols [{:kind :want :enroll :app-opt-in
-              :kinds (fn [_resources] [wants/want])}]
+    :enrols [{:kind :want :enroll :app-opt-in}]
     :hooks [{:hook :wants
              :after [:dispatcher]
              :elected :wants
