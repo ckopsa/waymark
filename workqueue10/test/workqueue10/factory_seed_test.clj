@@ -245,8 +245,10 @@
   person_only; org_plan, plan_part, watch, model, mcp_server and
   held_call are walked now, so their cracks are `explained` above. The
   mayor's mcp_server restore (ticket 8c334f19) closes notifier's two
-  remedy_unheld named off the walk."
-  {"no_exit" 94 "person_only" 3 "remedy_unheld" 35 "silent_person_exit" 20})
+  remedy_unheld named off the walk. want (opted in by ticket 82298c06)
+  adds five `no_exit`: only the person pursues, records or lets a want
+  go, and no seeded seat holds those doors."
+  {"no_exit" 99 "person_only" 3 "remedy_unheld" 35 "silent_person_exit" 20})
 
 (deftest the-factory-seed-stands-a-factory-up-once
   (let [eng (booted)
