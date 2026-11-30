@@ -121,6 +121,10 @@ token again on the backoff a refused token gets and starts pulling once
 it is there, and every other `:pull` entry and the push door run as
 usual. `/healthz` shows that entry under `pulls` with `ok` false; the
 top-level `ok` is the credential's and the login's, not the pulls'.
+With no top-level `:mcp` there is no top-level door: no door probe
+runs, `credential` is `ok` true with a sentence saying so, and the
+top-level `ok` (200, else 503) is the login's and at least one `:pull`
+entry's: 200 when the login is ok and one entry's engine took its token.
 Only a lone `:pull` with no token and no `LOCALFIRE_TOKEN` is refused
 at start.
 An EDN config with a `:pull` block (see `localfire.example.edn`) still

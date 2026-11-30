@@ -562,16 +562,26 @@
     "transient"
     "refused"))
 
+(def no-door-detail
+  "The credential's sentence on a localfire with no top-level `:mcp`
+  (ticket 36bc6a76): there is no door to probe, and each pull entry's
+  door is judged by that entry's own check under `pulls`."
+  "This localfire has no top-level :mcp, so there is no top-level door to probe; each :pull entry's door is judged under pulls.")
+
 (defn check-credential!
   "Probe the door and Claude's login now and record the door's
   `{ok, checked_at, detail}` on the state's `:credential`, the login's
   under its `:login`, with `:failures` the checks in a row either failed.
   `:scheduled?` says the timer ran it, so it records `:next-in`, the
   seconds to the next check (`next-check-seconds`), and `:next-at`.
+  With no top-level `:mcp` no door probe is spawned: the credential is
+  ok with `no-door-detail` (ticket 36bc6a76).
   → the credential's state."
   [{:keys [config spawner credential]} {:keys [scheduled?]}]
   (locking credential
-    (let [r   (probe! config spawner)
+    (let [r   (if (some? (:mcp config))
+                (probe! config spawner)
+                {:ok true :detail no-door-detail})
           l   (login-probe! config spawner)
           ok? (and (:ok r) (:ok l))
           now (runs/now-iso)
@@ -627,6 +637,18 @@
   (vec (for [[id p] (sort-by key (some-> (:pulls state) deref))]
          {:link_id id :engine_url (:engine-url p) :ok (boolean (:ok p))
           :checked_at (:checked-at p) :detail (:detail p)})))
+
+(defn- healthy?
+  "The top-level `ok` of `/healthz` and `/check`, from the routes that
+  exist (ticket 36bc6a76): with a top-level `:mcp`, its door's
+  credential and the login; with none, the login and at least one
+  `:pull` entry whose engine took its link's token."
+  [state c l]
+  (boolean
+   (and (:ok l)
+        (if (some? (get-in state [:config :mcp]))
+          (:ok c)
+          (some :ok (pulls-view state))))))
 
 (defn- start-check-timer!
   "Check on a daemon thread of its own, `first-seconds` from now; each
@@ -853,7 +875,7 @@
         (let [cs @(:credential state)
               c  (credential-view cs)
               l  (login-view cs)
-              ok (and (:ok c) (:ok l))]
+              ok (healthy? state c l)]
           (json-resp (if ok 200 503)
                      (cond-> {:ok ok
                               :routines (vec (sort (keys (get-in state [:config :routines]))))
@@ -868,7 +890,7 @@
           (let [cs (check-credential! state {})
                 c  (credential-view cs)
                 l  (login-view cs)
-                ok (and (:ok c) (:ok l))]
+                ok (healthy? state c l)]
             (json-resp (if ok 200 503) (assoc c :ok ok :login l))))
 
         :else
