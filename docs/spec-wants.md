@@ -419,11 +419,11 @@ rows are the owner's; neither measure carries a `:default-target`.
 - **`want.moved`** is the share of pursued wants with a started attempt
   or a finish in the window. The grammar places a row in one window by
   one time field; "pursued at any time during the window" is not one
-  field. Step 4 writes `:where` as `moved_at` within the window over
-  wants pursued before its end, or, if concept 1's expressions cannot
-  read the window bounds, ships `:at :moved_at` with the narrower
-  reading stated in `:label` and the grammar gap goes under "Not yet
-  filed".
+  field. Concept 1's expressions cannot read the window bounds, so step
+  4 ships the narrower reading, stated in `:label`: a want is placed by
+  `pursued_at`, and `:where` is `(or (is-set (data :moved_at)) (= (state)
+  :finished))`, whether it has moved by the time of the reading. The
+  grammar gap is under "Not yet filed".
 - **`want.taps`** is the median of `taps` over wants that ended. `taps`
   counts the person's own transitions on the want: `pursue`, `record`,
   `not_now`, `still_wanted`, `let_go`, `decline`, and an own `create`.

@@ -489,6 +489,35 @@
    :as      {:id "colton" :type :human}
    :expect  {:allowed true}})
 
+(defn- a-want-that [state data]
+  {:kind :want :state state :data (merge a-want-with-an-open-attempt data)})
+
+(defscenario the-house-reads-which-wants-moved
+  "Of two wants pursued this window, one moved and one did not, so half
+   moved; of three that ended, the middle one took four of the person's
+   taps."
+  {:kind     :want
+   :attempt  :arrange
+   :at       "2026-10-07T12:00:00Z"
+   :calendar {:zone "UTC" :workdays #{:mon :tue :wed :thu :fri}}
+   :row      {:state :pursued
+              :data (assoc a-want-with-an-open-attempt
+                           :attempts [] :pursued_at "2026-10-05T09:00:00Z")}
+   :input    {:at "2026-10-09T18:00:00Z"
+              :arranged "Cut the two stretchers, nothing else; the saw is already out."}
+   :as       {:id "house-seat" :type :agent}
+   :given    [(a-want-that :pursued {:pursued_at "2026-10-05T10:00:00Z"
+                                     :moved_at "2026-10-06T18:30:00Z"})
+              (a-want-that :finished {:taps 2 :ended_by "finished"
+                                      :ended_at "2026-10-05T20:00:00Z"})
+              (a-want-that :retired {:taps 4 :ended_by "no_longer_wanted"
+                                     :ended_at "2026-10-06T08:00:00Z"})
+              (a-want-that :retired {:taps 7 :ended_by "declined"
+                                     :ended_at "2026-10-06T09:00:00Z"})]
+   :expect   {:allowed true
+              :readings {"want.moved" {:value 0.5 :among 2 :met 1}
+                         "want.taps" {:value 4 :among 3}}}})
+
 (defresource want
   {:kind :want
    :plural "wants"
@@ -516,6 +545,23 @@
                 :ended_at #{:after :before :range}}
    :sortable {:fields [:created_at] :default ["-created_at"]}
    :default-filters {:state "offered,pursued,asking"}
+   ;; §7: the owner's goal rows judge these; neither has a default target.
+   ;; A :where cannot read its window's bounds, so want.moved places a
+   ;; want by when it was pursued and asks whether it has moved since
+   :measures {:moved {:label "Wants pursued in the window that have moved since: an attempt started, or the want finished"
+                      :stat :rate
+                      :among "state=pursued,asking,finished"
+                      :where '(or (is-set (data :moved_at)) (= (state) :finished))
+                      :at :pursued_at
+                      :over '(weeks 4)
+                      :tell :mayor}
+              :taps {:label "Taps by the person per want that ended"
+                     :stat :median
+                     :field :taps
+                     :among "state=finished,retired"
+                     :at :ended_at
+                     :over '(weeks 4)
+                     :tell :mayor}}
    ;; the person reaches their own want, and the offerer its offer, under
    ;; any worn grant; each door's guard still judges the hand
    :own-surface {:by [:person :offered_by]
@@ -526,7 +572,8 @@
                the-person-pursues-their-want
                the-person-says-it-did-not-start
                an-agent-does-not-record-a-result-for-its-person
-               no-longer-wanted-is-a-good-ending]
+               no-longer-wanted-is-a-good-ending
+               the-house-reads-which-wants-moved]
    :actions
    {:pursue
     {:from #{:offered} :to :pursued
