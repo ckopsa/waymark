@@ -157,3 +157,33 @@ The token is written into the run's own `mcp.json`, in the run's
 directory beside its fire text, as a `:header-files` value is:
 Claude Code's `mcp.json` reads no header from a file. `:oauth`, a
 person's sign-in, still works for a door that wants one.
+
+`:pull` may also be a list, one entry for each engine this localfire
+pulls from (`docs/spec-local-fire.md` R-13.7). It runs one loop for
+each entry, and a fire's run reaches the door of the entry it was
+pulled through, presenting that entry's token in `Waymark-Runner-Token`
+when the door names no sign-in of its own. No link is named twice.
+With `:pull` and without `:oidc`, the top-level `:mcp` is optional,
+and its `:oauth` lapses with it: each entry that names no `:mcp` gets
+`<engine-url>/api/-/mcp`, a pushed fire answers 400, and the
+credential probe reaches the first entry's door with that entry's
+token. A localfire that pulls for the home house and for Marco, with
+no top-level `:mcp`:
+
+```clojure
+{:port       8112
+ :public-url "http://192.168.1.231:8112"
+ :place      "/srv/waymark-seat"
+ :runs-dir   "/var/lib/localfire/runs"
+ :pull [{:engine-url "https://work.kopsa.info"
+         :link-id    "<the home house's pull runner link id>"
+         :routine    "opus"
+         :token-file "/keys/home-pull-token"
+         :mcp        {:name "Waymark"}}
+        {:engine-url "https://marco.example"
+         :link-id    "<Marco's pull runner link id>"
+         :routine    "opus"
+         :token-file "/keys/marco-pull-token"
+         :mcp        {:name "Marco"}}]
+ :routines {"opus" {:model "claude-opus-5"}}}
+```

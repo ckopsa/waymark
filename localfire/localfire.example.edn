@@ -54,6 +54,11 @@
  ;;         :headers {"X-Waymark-Principal"  "agent:localfire"
  ;;                   "X-Waymark-Actor-Type" "agent"
  ;;                   "X-Waymark-Acts-For"   "<owner>"}}
+ ;;
+ ;; :mcp is itself optional when every fire is pulled: with :pull and
+ ;; without :oidc (spec-local-fire.md R-13.7). Leave it out and each
+ ;; :pull entry reaches its own engine's door; :oauth lapses with it,
+ ;; and a pushed fire answers 400.
  :mcp {:name "Waymark" :url "https://work.kopsa.info/api/-/mcp"}
 
  ;; passed to --allowedTools, one argument each. This is the default.
@@ -94,6 +99,24 @@
  ;;        :mcp        {:name    "Marco"
  ;;                     :url     "https://marco.example/api/-/mcp"
  ;;                     :header-files {"X-Waymark-Acts-For" "/keys/owner"}}}
+ ;;
+ ;; :pull may also be a list, one entry per engine (R-13.7): one loop
+ ;; each, and a fire's run reaches the door of the entry it was pulled
+ ;; through, presenting that entry's token in Waymark-Runner-Token when
+ ;; its :mcp names no sign-in. No link is named twice. Here the home
+ ;; house and Marco, each token read from its own :token-file, with the
+ ;; top-level :mcp above left out; an entry with no :mcp gets
+ ;; {engine-url}/api/-/mcp.
+ ;; :pull [{:engine-url "https://work.kopsa.info"
+ ;;         :link-id    "<the home house's pull runner link id>"
+ ;;         :routine    "opus"
+ ;;         :token-file "/keys/home-pull-token"
+ ;;         :mcp        {:name "Waymark"}}
+ ;;        {:engine-url "https://marco.example"
+ ;;         :link-id    "<Marco's pull runner link id>"
+ ;;         :routine    "sonnet"
+ ;;         :token-file "/keys/marco-pull-token"
+ ;;         :mcp        {:name "Marco"}}]
 
  ;; one routine per CLI model — the local copy of "one Routine for each
  ;; model" (docs/routines/ci-classifier.md). :model is required;
