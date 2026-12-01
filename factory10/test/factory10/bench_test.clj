@@ -3412,6 +3412,38 @@
     (is (= 0 (ask-pass! eng (minutes-after 61))))
     (is (empty? (bench/merge-asks eng)))))
 
+(deftest a-change-green-before-its-paths-are-known-waits-for-a-person
+  ;; ckopsa/waymark#2667 (ticket 1709c925): the gate went green before the
+  ;; forge read the pull request's files, and the house merged a change
+  ;; that touched a person path
+  (let [{:keys [eng state] :as w} (submitted-world keycloak-policy)]
+    (observe! w {:mergeable "clean"})
+    (is (nil? (get-in (change-row w) [:data :touched_paths]))
+        "green and clean, its paths not yet known")
+    (answer! state "bench__merge" {:state "merged"})
+    (is (= 0 (bench/merge-green! eng))
+        "the house does not merge a change whose paths it does not know")
+    (is (empty? (calls-of state "bench__merge")))
+    (is (= "person" (get-in (change-row w) [:data :line_why])))
+    (is (= "waits until the paths it touches are known: this repository's policy keeps some for a person"
+           (get-in (change-row w) [:data :line_reason])))
+    (observe! w {:mergeable "clean" :touched_paths ["terraform/keycloak_users.tf"]})
+    (is (= 0 (bench/merge-green! eng))
+        "nor once they arrive and one is the person's")
+    (is (empty? (calls-of state "bench__merge")))
+    (is (= 0 (ask-pass! eng t0)))
+    (is (= 1 (ask-pass! eng (minutes-after 61))))
+    (is (= 1 (count (bench/merge-asks eng))) "one held merge call")))
+
+(deftest a-change-whose-paths-arrive-clear-of-the-person-merges
+  (let [{:keys [eng state] :as w} (submitted-world keycloak-policy)]
+    (observe! w {:mergeable "clean"})
+    (answer! state "bench__merge" {:state "merged"})
+    (is (= 0 (bench/merge-green! eng)) "it waits while its paths are unknown")
+    (observe! w {:mergeable "clean" :touched_paths ["terraform/main.tf"]})
+    (is (= 1 (bench/merge-green! eng)) "and merges once they are known")
+    (is (= 1 (count (calls-of state "bench__merge"))))))
+
 ;; ── the go_live yes (ticket c8e131fb, M2e) ──────────────────────────────
 
 (def ^:private orgs-policy (assoc house-policy :person_paths ["orgs/**"]))

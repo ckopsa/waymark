@@ -80,7 +80,8 @@ conditions of the next attempt. It may never add pressure.
 - **Only a person merges some paths.** A `repo_policy`'s `person_paths`
   (`factory10/src/factory10/resources/repo_policy.clj`) lists globs. A
   change that touches one waits for a person's merge
-  (`factory10.bench/person-path`). An agent may add an entry; removing one
+  (`factory10.person-paths/person-path`), and so does one whose touched
+  paths are not yet known. An agent may add an entry; removing one
   is held for a person (`only-a-person-frees-the-person-paths`).
 
 ## 1 · The decision in one paragraph
