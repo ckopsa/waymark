@@ -449,6 +449,36 @@
                                   :confirm false}})
               (assoc :views [(assoc triage-view :right :touch)]))))
 
+(deftest a-deck-gesture-must-have-its-required-input-prefilled
+  ;; a swipe has no form: it sends the door's declared prefill and
+  ;; nothing else (ticket 14fcb46c)
+  (let [with-sign (fn [edit]
+                    (-> deck-base
+                        (assoc :schema [:map [:title [:string {:min 1 :max 100}]]
+                                        [:note {:optional true} [:maybe [:string {:max 100}]]]])
+                        (assoc-in [:actions :sign]
+                                  (cond-> {:from #{:pending} :to :flagged
+                                           :input [:map [:title [:string {:min 1 :max 100}]]
+                                                   [:note [:string {:max 100}]]]
+                                           :safety {:idempotent true :reversible false
+                                                    :confirm false
+                                                    :one-way "Signing is final."}}
+                                    edit (assoc :edit edit)))
+                        (assoc :views [(assoc triage-view :left :sign
+                                              :commit {:after-seconds 10})])))]
+    (testing "required input the prefill does not cover is refused, named"
+      (try
+        (load-quietly (with-sign {:prefill [:title]}))
+        (is false "expected [views] to refuse an uncovered gesture input")
+        (catch clojure.lang.ExceptionInfo e
+          (is (= :views (:check (ex-data e))) (ex-message e))
+          (is (str/includes? (ex-message e) "[:note]") (ex-message e))
+          (is (not (str/includes? (ex-message e) ":title")) (ex-message e)))))
+    (testing "no prefill at all names every required field"
+      (breaks :views (with-sign nil)))
+    (testing "a prefill that covers the input passes"
+      (is (some? (load-quietly (with-sign {:prefill [:title :note]})))))))
+
 (deftest a-view-card-names-schema-fields
   (breaks :views (with-views [(assoc triage-view :card [:title :priority])])))
 

@@ -10,6 +10,7 @@
             [clojure.test :refer [deftest is testing use-fixtures]]
             [next.jdbc :as jdbc]
             [waymark10.fixtures :as fx]
+            [waymark10.guards :as g]
             [waymark10.resource :as r]
             [waymark10.server.engine :as engine]
             [waymark10.server.store :as store]
@@ -33,6 +34,12 @@
   (when-some [read (:read ctx)]
     {:title (str "re: " (get-in (read :memo (:id row)) [:data :title]))}))
 
+(def not-urgent
+  (g/expr {:name :not-urgent
+           :severity :warning
+           :when '(not (data :urgent))
+           :explain "This memo is marked urgent."}))
+
 (def memo
   (r/resource
    {:kind :memo
@@ -43,7 +50,8 @@
     :schema [:map
              [:title [:string {:min 1 :max 40}]]
              [:body {:optional true :x-display {:widget "prose"}}
-              [:maybe [:string {:max 4000}]]]]
+              [:maybe [:string {:max 4000}]]]
+             [:urgent {:optional true} [:maybe :boolean]]]
     :actions
     {:revise {:from #{:open} :to :open
               :input [:map [:body {:x-display {:widget "prose"}}
@@ -65,6 +73,14 @@
                     :draft {:shared false}}
              :safety {:idempotent true :reversible true :confirm false}
              :handler memo-rename}
+     ;; a deck-shaped door (ticket 14fcb46c): a required field the row
+     ;; prefills and an advisory guard the swipe acknowledges
+     :sign {:from #{:open} :to :open
+            :input [:map [:title [:string {:min 1 :max 40}]]]
+            :edit {:prefill [:title]}
+            :guards [not-urgent]
+            :safety {:idempotent true :reversible true :confirm false}
+            :handler memo-rename}
      :archive {:from #{:open} :to :archived
                :safety {:idempotent true :reversible false :confirm false
                         :one-way "An archived memo rests."}}}}))
@@ -200,6 +216,34 @@
     (testing "the draft view answers the same, not the row's stale value"
       (is (= {:title "re: packing list"} (:prefill put)))
       (is (= {:title "re: packing list"} (:prefill got))))))
+
+(deftest a-swipe-sends-the-prefill-and-the-warnings-it-showed
+  ;; the deck's commit, as 133-deck.js makes it: the entry's
+  ;; prefill_values as the body, the dry run's warnings acknowledged
+  (let [mid (id-of (req :post "/api/memos" {:title "packing list" :urgent true}))
+        env (json (req :get (str "/api/memos/" mid)))
+        href (str "/api/memos/" mid "/-/sign")
+        values (get-in env [:actions :sign :prefill_values])]
+    (testing "a plain :prefill rides the entry as prefill_values"
+      (is (= {:title "packing list"} values))
+      (is (= {:title "packing list"}
+             (get-in env [:actions :rename :prefill_values]))))
+    (testing "an action with no :edit carries none"
+      (is (nil? (get-in env [:actions :archive :prefill_values]))))
+    (testing "the empty body a swipe used to send is refused"
+      (is (= 422 (:status (req :post href {}
+                               {"waymark-acknowledge" "not-urgent"})))))
+    (testing "the dry run names the warning the card shows"
+      (let [dry (req :post (str href "?dry_run=1") values)]
+        (is (= ["not-urgent"]
+               (mapv :name (:warnings (json dry))))
+            (pr-str (json dry)))))
+    (testing "the prefill alone still meets the warning"
+      (is (= 409 (:status (req :post href values)))))
+    (testing "the prefill with the shown warning acknowledged commits"
+      (is (= 200 (:status (req :post href values
+                               {"waymark-acknowledge" "not-urgent"
+                                "idempotency-key" (str "deck/" (random-uuid))})))))))
 
 ;; ── 4. acting consumes the draft ────────────────────────────────────
 

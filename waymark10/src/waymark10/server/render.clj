@@ -430,10 +430,12 @@
       (seq (get-in defn' [:edit :prefill]))
       (assoc :prefill (mapv name (get-in defn' [:edit :prefill])))
       ;; the computed prefill: a door whose right answer is NOT the
-      ;; row's own value says so with :prefill-fn, and the values ride
-      ;; the entry, since the client's projection from data would
-      ;; offer the stale one. Doors without one render as before.
-      (get-in defn' [:edit :prefill-fn])
+      ;; row's own value says so with :prefill-fn. The values ride the
+      ;; entry for a plain :prefill too (ticket 14fcb46c): a deck swipe
+      ;; has no form, so it sends exactly these — what a person would
+      ;; see filled in. Doors that declare neither render as before.
+      (or (seq (get-in defn' [:edit :prefill]))
+          (get-in defn' [:edit :prefill-fn]))
       (assoc :prefill_values (prefill-values defn' row ctx))
       ;; the composition surface (phase 7): an :edit action with a
       ;; declared draft policy affords its draft sub-resource
