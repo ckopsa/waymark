@@ -435,7 +435,7 @@
   form), and a way back — reversible, idempotent, or confirm-gated.
 
   Reversibility is already law here, not opinion:
-  waymark10.checks/deck-gesture-problems refuses a declared view
+  waymark10.checks.views/deck-gesture-problems refuses a declared view
   whose gesture binds a non-reversible action. This policy states the
   duty in full anyway, because the same three questions are asked of
   a saved_view row at WRITE time by the same shared battery, and a
@@ -492,7 +492,7 @@
   a saved_view's chosen :card fields validated against the target
   kind's schema, refusing by name. That guard already exists and
   already refuses — waymark10.saved-view/composes-declared-primitives
-  runs waymark10.checks/view-problems at create AND revise, whose
+  runs waymark10.checks.views/view-problems at create AND revise, whose
   :card branch answers \":card names [:nope], not data field(s) of
   the schema\" and, for a prose field with no teaser flag, names that
   too. Nothing was added here; a test now pins it

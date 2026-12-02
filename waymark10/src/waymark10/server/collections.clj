@@ -52,7 +52,7 @@
     have no v10 counterpart yet — deferred with their machinery."
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
-            [waymark10.checks :as checks]
+            [waymark10.checks.views :as views]
             [waymark10.confirm :as confirm]
             [waymark10.machine :as machine]
             [waymark10.saved-view :as sv]
@@ -735,9 +735,9 @@
                     :left {:action (:left v)
                            :label (action-label rdef (:left v))}})
             ;; the countdown an irreversible gesture waits out before
-            ;; the client invokes it (checks/deck-gesture-problems)
-            (checks/commit-seconds v)
-            (assoc :commit {:after_seconds (checks/commit-seconds v)})
+            ;; the client invokes it (views/deck-gesture-problems)
+            (views/commit-seconds v)
+            (assoc :commit {:after_seconds (views/commit-seconds v)})
             (seq (:display v)) (assoc :display (:display v))))
         (:views rdef)))
 
@@ -755,7 +755,7 @@
   [rdef self-href row]
   (let [data (:data row)
         view (sv/view-of data)]
-    (if-some [ps (seq (checks/view-problems rdef view))]
+    (if-some [ps (seq (views/view-problems rdef view))]
       (do (binding [*out* *err*]
             (println "waymark10 saved view" (:id row) "skipped for"
                      (name (:kind rdef)) "-" (first ps)))

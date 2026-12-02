@@ -1452,15 +1452,6 @@
                   "(fn [engine body ctx] answer) is what POST /api/"
                   "{plural}/-/" (name dname) " answers with"))))))
 
-;; the view battery lives in waymark10.checks.views (ns-size); these
-;; names stay here for the callers that read them off checks
-(def where-field? views/where-field?)
-(def where-fields views/where-fields)
-(def view-where-problems views/view-where-problems)
-(def commit-seconds views/commit-seconds)
-(def deck-gesture-problems views/deck-gesture-problems)
-(def view-problems views/view-problems)
-
 (defn- check-views
   "The declared :views battery: names are unique snake tokens, and
   each view passes the shared view-problems core (kind token, :where
@@ -1482,7 +1473,7 @@
                            (pr-str vname))))
       (when (and (:display v) (not (map? (:display v))))
         (err r :views (str "view " vname " :display is a map")))
-      (when-some [p (first (view-problems r v))]
+      (when-some [p (first (views/view-problems r v))]
         (err r :views (str "view " vname " " p))))))
 
 (defn- check-measure-shape

@@ -48,7 +48,7 @@
   slot create/revise, the same style as saved_view's
   composes-declared-primitives: the ctx :rdef-of registry consult
   resolves :target to a real kind, the shared
-  waymark10.checks/view-where-problems battery judges :where against
+  waymark10.checks.views/view-where-problems battery judges :where against
   that kind's OWN filter grammar, and a :view reference must resolve —
   a declared view token, or a saved_view row that is active and aims
   at the same kind (read through ctx :read, the write's own
@@ -68,6 +68,7 @@
   copy passes the same create gate, so a stale slot cannot propagate."
   (:require [clojure.string :as str]
             [waymark10.checks :as checks]
+            [waymark10.checks.views :as views]
             [waymark10.guards :as g]
             [waymark10.measures :as measures]
             [waymark10.resource :refer [defresource defhandler]]
@@ -257,13 +258,13 @@
   rdef-of is the ctx :rdef-of consult, read' the ctx :read hook. An
   unknown target precedes all others — there is no law to judge the
   rest against. The :where battery is the SAME one saved_view and the
-  declaration-time [views] check run (checks/view-where-problems)."
+  declaration-time [views] check run (views/view-where-problems)."
   [rdef-of read' data]
   (if-some [trdef (when-not (str/blank? (str (:target data)))
                     (rdef-of (str (:target data))))]
     (-> []
         (into (when-some [w (sv/parse-where (:where data))]
-                (checks/view-where-problems trdef w)))
+                (views/view-where-problems trdef w)))
         (into (view-ref-problems rdef-of read' trdef (:view data)))
         (into (when-some [m (:measure data)] (measure-problems trdef m))))
     [(str "target " (pr-str (:target data))

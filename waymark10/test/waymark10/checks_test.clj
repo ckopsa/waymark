@@ -5,6 +5,7 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [waymark10.checks :as checks]
+            [waymark10.checks.views :as views]
             [waymark10.declare :as d]
             [waymark10.fixtures :as fx]
             [waymark10.guards :as g]
@@ -396,7 +397,7 @@
                     [(assoc triage-view :left :discard
                             :commit {:after-seconds 10})]))]
       (is (= {:after-seconds 10} (:commit (first (:views r)))))
-      (is (= 10 (checks/commit-seconds (first (:views r)))))))
+      (is (= 10 (views/commit-seconds (first (:views r)))))))
   (testing "irreversible with no countdown is still refused"
     (breaks :views (assoc with-discard :views
                           [(assoc triage-view :left :discard)])))
