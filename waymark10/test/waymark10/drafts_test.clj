@@ -109,10 +109,12 @@
   ([method uri] (req method uri nil nil))
   ([method uri body] (req method uri body nil))
   ([method uri body headers]
-   (*h* (cond-> {:request-method method
-                 :uri uri
-                 :headers (merge {"x-waymark-principal" "colton"} headers)}
-          body (assoc :body (wire/write-json body))))))
+   (let [[path query] (str/split uri #"\?" 2)]
+     (*h* (cond-> {:request-method method
+                   :uri path
+                   :headers (merge {"x-waymark-principal" "colton"} headers)}
+            query (assoc :query-string query)
+            body (assoc :body (wire/write-json body)))))))
 
 (def as-bob {"x-waymark-principal" "bob"})
 
@@ -223,7 +225,9 @@
   (let [mid (id-of (req :post "/api/memos" {:title "packing list" :urgent true}))
         env (json (req :get (str "/api/memos/" mid)))
         href (str "/api/memos/" mid "/-/sign")
-        values (get-in env [:actions :sign :prefill_values])]
+        values (get-in env [:actions :sign :prefill_values])
+        ;; the deck sends If-Match on a fenced door, as 133-deck.js does
+        fence {"if-match" (get-in env [:meta :etag])}]
     (testing "a plain :prefill rides the entry as prefill_values"
       (is (= {:title "packing list"} values))
       (is (= {:title "packing list"}
@@ -232,18 +236,19 @@
       (is (nil? (get-in env [:actions :archive :prefill_values]))))
     (testing "the empty body a swipe used to send is refused"
       (is (= 422 (:status (req :post href {}
-                               {"waymark-acknowledge" "not-urgent"})))))
+                               (assoc fence "waymark-acknowledge" "not-urgent"))))))
     (testing "the dry run names the warning the card shows"
-      (let [dry (req :post (str href "?dry_run=1") values)]
+      (let [dry (req :post (str href "?dry_run=1") values fence)]
         (is (= ["not-urgent"]
                (mapv :name (:warnings (json dry))))
             (pr-str (json dry)))))
     (testing "the prefill alone still meets the warning"
-      (is (= 409 (:status (req :post href values)))))
+      (is (= 409 (:status (req :post href values fence)))))
     (testing "the prefill with the shown warning acknowledged commits"
       (is (= 200 (:status (req :post href values
-                               {"waymark-acknowledge" "not-urgent"
-                                "idempotency-key" (str "deck/" (random-uuid))})))))))
+                               (assoc fence
+                                      "waymark-acknowledge" "not-urgent"
+                                      "idempotency-key" (str "deck/" (random-uuid))))))))))
 
 ;; ── 4. acting consumes the draft ────────────────────────────────────
 
