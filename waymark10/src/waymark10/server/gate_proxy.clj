@@ -1483,6 +1483,7 @@
                      {:server (:id row)
                       :tool tname
                       :entry entry
+                      :schema schema
                       :input (or args {})
                       :forward (forward-args row schema
                                              (with-allow args (:allow verdict)))

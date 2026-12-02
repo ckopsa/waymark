@@ -68,6 +68,7 @@
             [waymark10.server.delegation :as delegation]
             [waymark10.server.grants :as grants]
             [waymark10.server.held-calls.nobody :as nobody]
+            [waymark10.server.held-preview :as preview]
             ;; the notice_rule walls, split out for size
             [waymark10.server.held-calls.notice-rule-guards
              :refer [ref-named address-path address-names-a-member
@@ -492,6 +493,12 @@
 (defhandler record-refusal [row inp ctx]
   (assoc-in (stamp-decider row ctx) [:data :reason] (:reason inp)))
 
+(defhandler record-swipe-refusal [row _inp ctx]
+  ;; the deck's left swipe collects no words (ticket f442815b), so the
+  ;; caller reads the engine's sentence in their place
+  (assoc-in (stamp-decider row ctx) [:data :reason]
+            "Refused from the deck, without a sentence. Ask again only if the person asks you to."))
+
 (defhandler record-answer [row inp _ctx]
   (update row :data assoc
           :answer (:answer inp)
@@ -909,6 +916,7 @@
    ;; and the engine lands, fails or expires it
    :left-by [{:in #{:held} :by :person :via :allow :to :allowed}
              {:in #{:held} :by :person :via :refuse :to :refused}
+             {:in #{:held} :by :person :via :refuse_swipe :to :refused}
              {:in #{:allowed} :by :engine :via :wait :to :allowed_waiting}
              {:in #{:allowed :allowed_waiting} :by :engine :via :land :to :done}
              {:in #{:allowed :allowed_waiting} :by :engine :via :fail :to :failed}
@@ -1002,6 +1010,11 @@
              :x-display {:label "What it would do"
                          :help "The fields the powers entry marks as shown, on one line. It is the person's whole reading of the call."}}
      [:maybe [:string {:max 140}]]]
+    ;; the tool's preview hook, read at the mint (ticket f442815b)
+    [:preview {:optional true
+               :x-display {:label "Preview"
+                           :help "What the tool's preview hook says the call will do, and its risk. No hook, or one that failed, reads medium with a warning."}}
+     preview/field]
     ;; WHAT A HELD EDIT WOULD CHANGE (ticket 5120da15): each field the
     ;; call names, as the row held it at the hold and as the call would
     ;; leave it, a list as its added and removed entries, so the person
@@ -1186,6 +1199,7 @@
              :x-display {:label "What it would do"
                          :help "The fields the powers entry marks as shown, on one line."}}
      [:maybe [:string {:max 140}]]]
+    [:preview {:optional true :x-display {:label "Preview"}} preview/field]
     [:changes {:optional true
                :x-display {:label "What changes"
                            :help "Each field a held edit would change, as the row stood at the hold."}}
@@ -1260,6 +1274,12 @@
                 :row #{:eq}}
    :sortable {:fields [:created_at] :default "-created_at"}
    :default-filters {:state "held"}
+   ;; THE SWIPE DECK (ticket f442815b): neither verdict undoes, so a
+   ;; swipe waits out the countdown, and each allow is one person's tap
+   :views [{:name :deck :kind :deck :where {:state "held"}
+            :right :allow :left :refuse_swipe :commit {:after-seconds 10}
+            :card [:tool :shown :why :caller :expires_at :preview]
+            :display {:label "Deck"}}]
    :create-guards [the-power-door-mints-it]
    :on-create born
    ;; an agent's own multi-choice hold (ticket 03e8ea09), beside the
@@ -1310,6 +1330,16 @@
               :one-way "The call never goes out, and the reason stays on the row for the caller to read. Asking differently is a new call."}
      :display {:label "Refuse" :style :danger :order 2
                :description "Stop this call, and say why in one sentence the caller reads"}}
+    ;; the deck's left swipe: a swipe collects a decision, never a form
+    ;; (usability gesture-duties), so this refuse takes no input
+    :refuse_swipe
+    {:from #{:held} :to :refused
+     :guards refuser-walls
+     :handler record-swipe-refusal
+     :safety {:idempotent true :reversible false :confirm false
+              :one-way "The call never goes out. Asking differently is a new call."}
+     :display {:label "Refuse" :style :danger :order 3
+               :description "Stop this call from the deck, with no sentence"}}
     ;; the two endings the ENGINE writes after a person's yes
     :land
     {:from #{:allowed :allowed_waiting} :to :done
@@ -1422,18 +1452,22 @@
   It is the ENGINE's write (`the-power-door-mints-it`), so the
   transition names the engine and the `caller` field names the
   caller. A hand at the wire cannot reach this door at all."
-  [eng {:keys [server tool input forward why caller sitting entry]}]
+  [eng {:keys [server tool input forward why caller sitting entry schema]}]
   (let [{why :text cut :cut} (kept-why why)
+        ;; no secret reaches the card: not the line, not the preview
+        input (or input {})
+        seen (preview/without-secrets schema input)
         nobody (nobody/sentence eng approver-role)
         row (:row (inv/create!
                    eng :held_call
                    (cond-> {:tool (str tool)
                             :why why
                             :caller (str caller)
-                            :input (or input {})
+                            :input input
                             :forward (or forward {})
-                            :shown (:text (capped (shown-text entry input why)
-                                                  140))}
+                            :shown (:text (capped (shown-text entry seen why)
+                                                  140))
+                            :preview (preview/preview tool seen)}
                      cut (assoc :why_cut true)
                      nobody (assoc :nobody_allows nobody)
                      (some-> server str not-empty) (assoc :server (str server))
