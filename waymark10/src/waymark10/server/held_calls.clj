@@ -493,6 +493,12 @@
 (defhandler record-refusal [row inp ctx]
   (assoc-in (stamp-decider row ctx) [:data :reason] (:reason inp)))
 
+(defhandler record-swipe-refusal [row _inp ctx]
+  ;; the deck's left swipe collects no words (ticket f442815b), so the
+  ;; caller reads the engine's sentence in their place
+  (assoc-in (stamp-decider row ctx) [:data :reason]
+            "Refused from the deck, without a sentence. Ask again only if the person asks you to."))
+
 (defhandler record-answer [row inp _ctx]
   (update row :data assoc
           :answer (:answer inp)
@@ -910,6 +916,7 @@
    ;; and the engine lands, fails or expires it
    :left-by [{:in #{:held} :by :person :via :allow :to :allowed}
              {:in #{:held} :by :person :via :refuse :to :refused}
+             {:in #{:held} :by :person :via :refuse_swipe :to :refused}
              {:in #{:allowed} :by :engine :via :wait :to :allowed_waiting}
              {:in #{:allowed :allowed_waiting} :by :engine :via :land :to :done}
              {:in #{:allowed :allowed_waiting} :by :engine :via :fail :to :failed}
@@ -1270,7 +1277,7 @@
    ;; THE SWIPE DECK (ticket f442815b): neither verdict undoes, so a
    ;; swipe waits out the countdown, and each allow is one person's tap
    :views [{:name :deck :kind :deck :where {:state "held"}
-            :right :allow :left :refuse :commit {:after-seconds 10}
+            :right :allow :left :refuse_swipe :commit {:after-seconds 10}
             :card [:tool :shown :why :caller :expires_at :preview]
             :display {:label "Deck"}}]
    :create-guards [the-power-door-mints-it]
@@ -1323,6 +1330,16 @@
               :one-way "The call never goes out, and the reason stays on the row for the caller to read. Asking differently is a new call."}
      :display {:label "Refuse" :style :danger :order 2
                :description "Stop this call, and say why in one sentence the caller reads"}}
+    ;; the deck's left swipe: a swipe collects a decision, never a form
+    ;; (usability gesture-duties), so this refuse takes no input
+    :refuse_swipe
+    {:from #{:held} :to :refused
+     :guards refuser-walls
+     :handler record-swipe-refusal
+     :safety {:idempotent true :reversible false :confirm false
+              :one-way "The call never goes out. Asking differently is a new call."}
+     :display {:label "Refuse" :style :danger :order 3
+               :description "Stop this call from the deck, with no sentence"}}
     ;; the two endings the ENGINE writes after a person's yes
     :land
     {:from #{:allowed :allowed_waiting} :to :done

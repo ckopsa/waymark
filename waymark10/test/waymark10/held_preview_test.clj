@@ -12,7 +12,8 @@
             [waymark10.server.held-calls :as held]
             [waymark10.server.held-preview :as preview]
             [waymark10.server.invoke :as inv]
-            [waymark10.server.store.memory :as memory]))
+            [waymark10.server.store.memory :as memory]
+            [waymark10.usability :as u]))
 
 (defn- fresh-engine []
   (engine/engine {:storage (memory/storage) :resources [caps/capability]}))
@@ -91,6 +92,9 @@
     (is (some? deck))
     (is (= [] (vec (views/view-problems rdef deck))))
     (is (= 10 (views/commit-seconds deck)))
-    (is (= [:allow :refuse] [(:right deck) (:left deck)]))
+    (is (= [:allow :refuse_swipe] [(:right deck) (:left deck)]))
+    (is (some? (get-in rdef [:actions :refuse_swipe])))
+    (is (= [] (filterv #(str/starts-with? % "[gesture-duties]")
+                       (u/warnings rdef))))
     (is (= {:state "held"} (:where deck)))
     (is (some #{:preview} (:card deck)))))
