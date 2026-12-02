@@ -401,8 +401,10 @@
     (let [ws (warns (-> compliant
                         (assoc-in [:actions :finish :input]
                                   [:map [:minutes [:int {:min 0}]]])
+                        ;; prefilled, so the views check lets the swipe
+                        ;; send it; the form still asks it, so it is recall
                         (assoc-in [:actions :finish :edit]
-                                  {:prefill []}))
+                                  {:prefill-fn (fn [_row _ctx] {:minutes 0})}))
                     "gesture-duties")]
       (is (= 1 (count ws)))
       (is (str/includes? (first ws) "whose demand is recall"))

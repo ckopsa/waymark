@@ -169,6 +169,7 @@ VIEW_RENDERERS.deck = function renderDeck(view, doc, hints, decl) {
     const card = buildCard(item);
     attachDrag(card, item);
     stack.append(card);
+    paintWarnings(item, card);
     for (const [side, btn] of [["left", btnLeft], ["right", btnRight]]) {
       const {reason} = gestureEntry(item, side);
       btn.disabled = !!reason;
@@ -274,7 +275,7 @@ VIEW_RENDERERS.deck = function renderDeck(view, doc, hints, decl) {
     const card = stack.querySelector(".deck-card.top");
     if (card) card.classList.add(side === "right" ? "fly-right" : "fly-left");
     if (waits(entry)) { setTimeout(() => wait(side, item, entry), 180); return; }
-    const res = await invokeBare(entry, item);
+    const res = await deckInvoke(entry, item, side);
     if (!res.ok) {
       /* the card returns to the stack, the problem speaks */
       busy = false;
@@ -335,7 +336,7 @@ VIEW_RENDERERS.deck = function renderDeck(view, doc, hints, decl) {
       pendingBar.style.display = "none";
       pendingBar.replaceChildren();
       if (go && document.contains(panel)) {
-        const res = await deckInvoke(entry, item);
+        const res = await deckInvoke(entry, item, side);
         if (res.ok) {
           maybeUndoToast(g.action || side, item, res.body || {});
           drainedHere++;
@@ -353,12 +354,51 @@ VIEW_RENDERERS.deck = function renderDeck(view, doc, hints, decl) {
     }
   }
   /* the item's own entry under the viewer's own grant; the key's deck/
-     prefix is what marks the commit as a swipe in the row's history */
-  function deckInvoke(entry, doc) {
+     prefix is what marks the commit as a swipe in the row's history.
+     The body is the door's declared prefill, what the form would show
+     filled in, and the swipe acknowledges exactly the warnings its
+     card showed — never one it did not (ticket 14fcb46c) */
+  function deckInvoke(entry, doc, side) {
     const h = {"Idempotency-Key": "deck/" + uuid()};
     if (entry.safety?.fence && doc.meta?.etag) h["If-Match"] = doc.meta.etag;
+    const ack = painted.get(doc.self + " " + side) || [];
+    if (ack.length) h["Waymark-Acknowledge"] = ack.join(",");
     return api(entry.href, {method: entry.method || "POST",
-                            body: JSON.stringify({}), headers: h});
+                            body: swipeBody(entry), headers: h});
+  }
+  function swipeBody(entry) {
+    return JSON.stringify(entry.prefill_values || {});
+  }
+
+  /* ── the card's warnings: what a dry run of each gesture names ───── */
+  const warned = new Map();   // self + side → the rehearsal's warnings
+  const painted = new Map();  // self + side → the names a card showed
+  async function rehearse(entry, doc) {
+    const sep = entry.href.includes("?") ? "&" : "?";
+    const h = {};
+    if (entry.safety?.fence && doc.meta?.etag) h["If-Match"] = doc.meta.etag;
+    const res = await api(entry.href + sep + "dry_run=1",
+      {method: entry.method || "POST", body: swipeBody(entry), headers: h});
+    return (res.body && res.body.warnings) || [];
+  }
+  function paintWarnings(item, card) {
+    for (const side of ["left", "right"]) {
+      const {entry} = gestureEntry(item, side);
+      if (!entry) continue;
+      const key = item.self + " " + side;
+      const paint = ws => {
+        if (!ws.length || !card.isConnected) return;
+        const label = (gestures[side] || {}).label || pretty(side);
+        for (const w of ws)
+          card.append(el("div", {class: "warnbox"},
+            el("b", {}, `${side === "left" ? "←" : "→"} ${label}: `),
+            w.reason || w.name));
+        painted.set(key, ws.map(w => w.name));
+      };
+      if (warned.has(key)) { paint(warned.get(key)); continue; }
+      rehearse(entry, item).catch(() => [])
+        .then(ws => { warned.set(key, ws); paint(ws); });
+    }
   }
 
   /* ── keyboard: the desktop's swipe ──────────────────────────────── */

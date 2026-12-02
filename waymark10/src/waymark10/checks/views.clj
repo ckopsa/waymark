@@ -119,6 +119,19 @@
         s (when (map? c) (:after-seconds c))]
     (when (and (pos-int? s) (<= s max-commit-seconds)) s)))
 
+(defn- uncovered-input
+  "The required input fields of action `a` that its :edit :prefill does
+  not name — what a swipe, which sends only the prefill, could never
+  fill (ticket 14fcb46c). A :prefill-fn's answer is the row's to give,
+  so a door that declares one is judged when the swipe lands, not here."
+  [a]
+  (when (and (:input a) (not (get-in a [:edit :prefill-fn])))
+    (let [covered (set (get-in a [:edit :prefill]))]
+      (sort (for [[k {:keys [optional]}] (schema/entry-map (:input a))
+                  :when (and (not optional)
+                             (not (contains? covered k)))]
+              k)))))
+
 (defn deck-gesture-problems
   "One bound gesture of a :deck view. The action exists, it is
   reversible (a swipe is a snap judgment — every gesture must have an
@@ -127,7 +140,8 @@
   without an Undo, so the undo is the wait), it departs from EVERY
   state the view's :where shows (no card the gesture refuses), and it
   lands OUTSIDE them (a triaged card leaves the deck — the queue
-  drains itself). Returns problem strings, empty when clean."
+  drains itself), and its :edit :prefill covers every required input
+  (a swipe has no form). Returns problem strings, empty when clean."
   [r side aname where-states commit]
   (if-not (keyword? aname)
     [(str side " must name an action, got " (pr-str aname))]
@@ -147,7 +161,12 @@
                                          (machine/expand-same [a]))]
                   [(str side " binds " aname ", which lands in "
                         inside " — still inside the deck's :where; a triaged card "
-                        "must leave the queue")])))
+                        "must leave the queue")]))
+          (into (when-some [uncovered (seq (uncovered-input a))]
+                  [(str side " binds " aname ", whose required input "
+                        (vec uncovered) " its :edit :prefill does not cover — "
+                        "a swipe sends only the declared prefill; prefill "
+                        "those fields or bind another action")])))
       [(str side " names " aname ", which is not a declared action")])))
 
 (defn view-problems
