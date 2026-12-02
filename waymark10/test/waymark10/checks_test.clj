@@ -477,7 +477,14 @@
     (testing "no prefill at all names every required field"
       (breaks :views (with-sign nil)))
     (testing "a prefill that covers the input passes"
-      (is (some? (load-quietly (with-sign {:prefill [:title :note]})))))))
+      (is (some? (load-quietly (with-sign {:prefill [:title :note]})))))
+    (testing "an optional input field needs no prefill"
+      ;; held_call's allow: `choice` is optional, its deck swipe sends none
+      (is (some? (load-quietly
+                  (assoc-in (with-sign {:prefill [:title]})
+                            [:actions :sign :input]
+                            [:map [:title [:string {:min 1 :max 100}]]
+                             [:note {:optional true} [:string {:max 100}]]])))))))
 
 (deftest a-view-card-names-schema-fields
   (breaks :views (with-views [(assoc triage-view :card [:title :priority])])))

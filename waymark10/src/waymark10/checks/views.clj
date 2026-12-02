@@ -127,8 +127,8 @@
   [a]
   (when (and (:input a) (not (get-in a [:edit :prefill-fn])))
     (let [covered (set (get-in a [:edit :prefill]))]
-      (sort (for [[k {:keys [properties]}] (schema/entry-map (:input a))
-                  :when (and (not (:optional properties))
+      (sort (for [[k {:keys [optional]}] (schema/entry-map (:input a))
+                  :when (and (not optional)
                              (not (contains? covered k)))]
               k)))))
 
