@@ -20,6 +20,7 @@
   v10 spelling yet; each check arrives with its feature."
   (:require [clojure.string :as str]
             [waymark10.checks :as checks]
+            [waymark10.checks.views :as views]
             [waymark10.expr :as expr]
             [waymark10.makes :as makes]
             [waymark10.measures :as measures]
@@ -841,7 +842,7 @@
   reason: the sweep reads through :find. Then [measure-shape] again:
   each :among value a plain filter key carries is one the :of kind
   admits — a state name, a value its field's schema admits — by the
-  battery a view's :where meets (checks/view-where-problems); a
+  battery a view's :where meets (views/view-where-problems); a
   suffixed key (placed_at_gte, state_ne) is judged against its base
   field as the collection door reads it: _after/_before on an instant
   bound, a negative duration on an instant's range, _contains any text."
@@ -876,16 +877,16 @@
                (str label " reads " (name of) " by " (name f) ", a field " (name of)
                     " does not declare :filterable — the sweep reads through :find")))
         (when target
-          (doseq [problem (checks/view-where-problems
+          (doseq [problem (views/view-where-problems
                            target
                            (into (sorted-map)
                                  (for [[k vs] (measures/parse-among (:among m))
-                                       :when (checks/where-field? target k)]
+                                       :when (views/where-field? target k)]
                                    [k (str/join "," vs)])))]
             (err kind :measure-shape
                  (str label " :among " (str/replace-first problem #"^:where " ""))))
           (doseq [[k vs] (measures/parse-among (:among m))
-                  :when (not (checks/where-field? target k))
+                  :when (not (views/where-field? target k))
                   :let [n (name k)
                         [sfx f] (some (fn [sfx]
                                         (when (str/ends-with? n sfx)

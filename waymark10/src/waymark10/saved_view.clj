@@ -10,7 +10,7 @@
   A saved view composes ONLY declared primitives — the target kind's
   filterable fields, its schema fields, its reversible actions — never
   new logic. The law that holds that line is the SAME battery the
-  declaration-time check runs (waymark10.checks/view-problems), called
+  declaration-time check runs (waymark10.checks.views/view-problems), called
   here at write time through the ctx :rdef-of registry consult: create
   and revise refuse a view the target's own declaration would refuse.
   The collection surface (waymark10.server.collections) merges ACTIVE
@@ -47,7 +47,7 @@
   :clone forks a copy through the ctx :create door — the copy passes
   the same create gate, so a stale view cannot propagate."
   (:require [clojure.string :as str]
-            [waymark10.checks :as checks]
+            [waymark10.checks.views :as views]
             [waymark10.guards :as g]
             [waymark10.resource :refer [defresource defhandler]]
             [waymark10.types :as t])
@@ -88,7 +88,7 @@
 
 (defn view-of
   "One saved_view row's data as the declared-view shape
-  waymark10.checks/view-problems judges: {:kind :where :card :right
+  waymark10.checks.views/view-problems judges: {:kind :where :card :right
   :left}, keys absent when the row leaves them blank."
   [data]
   (let [blank->nil #(when-not (str/blank? (str %)) %)]
@@ -106,7 +106,7 @@
   [rdef-of data]
   (if-some [trdef (when-not (str/blank? (str (:target data)))
                     (rdef-of (str (:target data))))]
-    (checks/view-problems trdef (view-of data))
+    (views/view-problems trdef (view-of data))
     [(str "target " (pr-str (:target data))
           " names no kind this engine serves")]))
 

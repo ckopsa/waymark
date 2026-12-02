@@ -408,9 +408,10 @@
     ;; the call sites still funnel through the one function, so the
     ;; card surface and the deck's swipe get the stack without either
     ;; knowing it exists (the feed's chips and the day's Go were two
-    ;; more until the feed screen was retired, 2026-09)
-    (is (= 3 (count (re-seq #"maybeUndoToast\(" page)))
-        "one definition and the two taps that reach it")
+    ;; more until the feed screen was retired, 2026-09). The deck has
+    ;; two: the bare swipe, and the swipe whose countdown ran out.
+    (is (= 4 (count (re-seq #"maybeUndoToast\(" page)))
+        "one definition and the three taps that reach it")
     ;; A REFUSAL IS NEWS AND AN EXPIRY IS NOT: an entry the person
     ;; never touched leaves when its door does; one they tapped and the
     ;; house refused keeps its place and shows the wall's own sentence

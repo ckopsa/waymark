@@ -13,7 +13,7 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [next.jdbc :as jdbc]
-            [waymark10.checks :as checks]
+            [waymark10.checks.views :as views]
             [waymark10.resource :as r]
             [waymark10.saved-view :as sv]
             [waymark10.server.engine :as engine]
@@ -71,46 +71,46 @@
              :right :approve :left :flag :card [:title]})
 
 (deftest view-problems-accepts-what-the-declaration-accepts
-  (is (= [] (checks/view-problems ticket triage)))
-  (is (= [] (checks/view-problems ticket {:kind :feed
+  (is (= [] (views/view-problems ticket triage)))
+  (is (= [] (views/view-problems ticket {:kind :feed
                                           :where {:state "pending"}}))))
 
 (deftest view-problems-names-every-declared-rule
   (testing "an unknown view kind"
     (is (some #(str/includes? % ":kind is :deck or :feed")
-              (checks/view-problems ticket {:kind :grid}))))
+              (views/view-problems ticket {:kind :grid}))))
   (testing "a where naming a non-filterable field"
     (is (some #(str/includes? % ":where names :title")
-              (checks/view-problems ticket {:kind :feed
+              (views/view-problems ticket {:kind :feed
                                             :where {:title "x"}}))))
   (testing "a where value that is not a state"
     (is (some #(str/includes? % "is not a state")
-              (checks/view-problems ticket (assoc triage :where
+              (views/view-problems ticket (assoc triage :where
                                                   {:state "nonexistent"})))))
   (testing "a card field the schema does not declare"
     (is (some #(str/includes? % ":card names")
-              (checks/view-problems ticket (assoc triage
+              (views/view-problems ticket (assoc triage
                                                   :card [:title :priority])))))
   (testing "a gesture naming no declared action"
     (is (some #(str/includes? % "not a declared action")
-              (checks/view-problems ticket (assoc triage :right :bless)))))
+              (views/view-problems ticket (assoc triage :right :bless)))))
   (testing "a non-reversible gesture"
     (is (some #(str/includes? % "not reversible")
-              (checks/view-problems ticket (assoc triage :left :discard)))))
+              (views/view-problems ticket (assoc triage :left :discard)))))
   (testing "a deck that does not drain (gesture lands inside the where)"
     (is (some #(str/includes? % "lands in")
-              (checks/view-problems ticket (assoc triage :where
+              (views/view-problems ticket (assoc triage :where
                                                   {:state "pending,flagged"})))))
   (testing "a deck with no where at all"
     (is (some #(str/includes? % "is a :deck with no :where")
-              (checks/view-problems ticket (dissoc triage :where)))))
+              (views/view-problems ticket (dissoc triage :where)))))
   (testing "a deck whose where skips :state"
     (is (some #(str/includes? % "must constrain :state")
-              (checks/view-problems ticket (assoc triage :where
+              (views/view-problems ticket (assoc triage :where
                                                   {:title "x"})))))
   (testing "a feed refuses gestures"
     (is (some #(str/includes? % "takes no :right gesture")
-              (checks/view-problems ticket {:kind :feed :right :approve})))))
+              (views/view-problems ticket {:kind :feed :right :approve})))))
 
 ;; ── the saved_view field fold, unit ─────────────────────────────────
 

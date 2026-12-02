@@ -4,7 +4,7 @@
   out of waymark10.server.router, which may not grow
   (ci/ns-size-grandfather.edn), when the entry learned what the kind
   is for (ticket a1f19281)."
-  (:require [waymark10.checks :as checks]
+  (:require [waymark10.checks.views :as views]
             [waymark10.declaration :as declaration]
             [waymark10.measures :as measures]
             [waymark10.resource :as res]
@@ -44,7 +44,7 @@
            ;; would accept
            :views (mapv (comp name :name)
                         (:views r))
-           :filters (checks/where-fields r)
+           :filters (views/where-fields r)
            ;; nav tier on the wire at last —
            ;; the generic UI's client-side
            ;; ENGINE_KINDS set retires

@@ -14,6 +14,15 @@
    line), so commits ride the bare-invocation path with the undo
    toast — never a confirm dialog.
 
+   The one exception: a view that declares a countdown (decl.commit,
+   {after_seconds n}) may bind an irreversible action. Its swipe takes
+   the card off the deck and invokes NOTHING until n seconds pass
+   without an Undo; the pending commit lives only in this page, so a
+   reload, a close or leaving the screen drops it and the card is back
+   on the next read. A confirm action's sentence shows on the card,
+   and the waited-out swipe is the acknowledgement. Each commit is the
+   item's own entry, one card at a time, under a deck/ key.
+
    The queue drains itself: a committed card's action moves the row
    out of the view's :where filter, so removal is local; a small
    lookahead buffer refills through the envelope's own next link, and
@@ -28,6 +37,7 @@ VIEW_RENDERERS.deck = function renderDeck(view, doc, hints, decl) {
   const gestures = decl.gestures || {};
   const viewLabel = decl.display?.label || title(decl.name);
   const LOOKAHEAD = 3;
+  const countdown = Number(decl.commit?.after_seconds) || 0;
 
   /* the deck's slice: the view's :where params applied ON TOP of
      whatever the hash already carries (the advertised where wins;
@@ -81,9 +91,12 @@ VIEW_RENDERERS.deck = function renderDeck(view, doc, hints, decl) {
       queue.push(queue.shift());
       renderStack();
     }}, "later ↓");
+  /* the countdown toast of a waiting irreversible swipe (see commit) */
+  const pendingBar = el("div", {class: "deck-pending", role: "status",
+                                style: "display:none"});
   panel.append(countLine, stack,
     el("div", {class: "deck-controls"}, btnLeft, btnLater, btnRight),
-    reasonLine);
+    pendingBar, reasonLine);
   view.append(panel);
   /* the deck manages its own drain — a foreign transition must not
      re-render() mid-swipe, so the live-refetch scope watches nothing */
@@ -181,6 +194,18 @@ VIEW_RENDERERS.deck = function renderDeck(view, doc, hints, decl) {
         el("td", {class: "k", title: f}, fieldLabel(hints, f)),
         el("td", {}, fieldCell(hints, f, (item.fields || {})[f]))));
     card.append(kv);
+    /* what a waiting or confirm-gated gesture will do, said up front */
+    for (const side of ["left", "right"]) {
+      const {entry} = gestureEntry(item, side);
+      if (!entry || !(waits(entry) || entry.safety?.confirm)) continue;
+      const label = (gestures[side] || {}).label || pretty(side);
+      card.append(el("div", {class: "consequence"},
+        el("b", {}, `${side === "left" ? "←" : "→"} ${label}: `),
+        entry.safety?.confirm
+          ? entry.display?.description || "This action requires confirmation."
+          : "This cannot be undone.",
+        waits(entry) ? ` Commits ${countdown}s after the swipe.` : ""));
+    }
     card.append(el("div", {class: "metaline"},
       el("span", {class: "statechip"}, humanize(item.state))));
     return card;
@@ -248,14 +273,13 @@ VIEW_RENDERERS.deck = function renderDeck(view, doc, hints, decl) {
     busy = true;
     const card = stack.querySelector(".deck-card.top");
     if (card) card.classList.add(side === "right" ? "fly-right" : "fly-left");
+    if (waits(entry)) { setTimeout(() => wait(side, item, entry), 180); return; }
     const res = await invokeBare(entry, item);
     if (!res.ok) {
       /* the card returns to the stack, the problem speaks */
       busy = false;
       if (card) card.classList.remove("fly-right", "fly-left");
-      const p = res.body || {};
-      toast(`${g.label || pretty(g.action || side)} — ` +
-            (p.detail || p.title || `HTTP ${res.status}`));
+      refused(g, side, res);
       return;
     }
     maybeUndoToast(g.action || side, item, res.body || {});
@@ -266,6 +290,75 @@ VIEW_RENDERERS.deck = function renderDeck(view, doc, hints, decl) {
       renderStack();
       refill();
     }, 180);
+  }
+  function refused(g, side, res) {
+    const p = res.body || {};
+    toast(`${g.label || pretty(g.action || side)} — ` +
+          (p.detail || p.title || `HTTP ${res.status}`));
+  }
+
+  /* ── the countdown: an irreversible swipe waits out decl.commit ─── */
+  function waits(entry) {
+    return countdown > 0 &&
+      (!entry.safety?.reversible || !!entry.safety?.confirm);
+  }
+  let pending = null;     // {timer} of the one swipe waiting, or null
+  function wait(side, item, entry) {
+    const g = gestures[side] || {};
+    const label = g.label || pretty(g.action || side);
+    queue.shift();
+    renderStack();
+    btnLeft.disabled = btnRight.disabled = btnLater.disabled = true;
+    let left = countdown;
+    const say = el("span", {});
+    const paint = () => { say.textContent = `${label} in ${left}s — `; };
+    const undo = el("button", {class: "deck-btn deck-undo",
+      onclick: () => settle(false)}, "Undo");
+    pendingBar.replaceChildren(say, undo);
+    pendingBar.style.display = "";
+    paint();
+    undo.focus();
+    const timer = setInterval(() => {
+      /* off this screen the page no longer owns the swipe: drop it */
+      if (!document.contains(panel)) return settle(false);
+      left--;
+      if (left > 0) paint(); else settle(true);
+    }, 1000);
+    const onHide = () => settle(false);
+    window.addEventListener("pagehide", onHide);
+    pending = {timer};
+    async function settle(go) {
+      if (!pending) return;
+      clearInterval(timer);
+      window.removeEventListener("pagehide", onHide);
+      pending = null;
+      pendingBar.style.display = "none";
+      pendingBar.replaceChildren();
+      if (go && document.contains(panel)) {
+        const res = await deckInvoke(entry, item);
+        if (res.ok) {
+          maybeUndoToast(g.action || side, item, res.body || {});
+          drainedHere++;
+          busy = false;
+          renderStack();
+          refill();
+          return;
+        }
+        refused(g, side, res);
+      }
+      /* undone, dropped or refused: nothing was written, the card is back */
+      queue.unshift(item);
+      busy = false;
+      renderStack();
+    }
+  }
+  /* the item's own entry under the viewer's own grant; the key's deck/
+     prefix is what marks the commit as a swipe in the row's history */
+  function deckInvoke(entry, doc) {
+    const h = {"Idempotency-Key": "deck/" + uuid()};
+    if (entry.safety?.fence && doc.meta?.etag) h["If-Match"] = doc.meta.etag;
+    return api(entry.href, {method: entry.method || "POST",
+                            body: JSON.stringify({}), headers: h});
   }
 
   /* ── keyboard: the desktop's swipe ──────────────────────────────── */

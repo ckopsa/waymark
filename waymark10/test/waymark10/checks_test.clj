@@ -5,6 +5,7 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [waymark10.checks :as checks]
+            [waymark10.checks.views :as views]
             [waymark10.declare :as d]
             [waymark10.fixtures :as fx]
             [waymark10.guards :as g]
@@ -382,6 +383,42 @@
                                   :confirm false
                                   :one-way "Discarding is acknowledged."}})
               (assoc :views [(assoc triage-view :left :discard)]))))
+
+(def ^:private with-discard
+  (assoc-in deck-base [:actions :discard]
+            {:from #{:pending} :to :flagged
+             :safety {:idempotent true :reversible false :confirm false
+                      :one-way "Discarding is acknowledged."}}))
+
+(deftest an-irreversible-deck-gesture-passes-with-a-countdown
+  (testing "irreversible plus a countdown loads, and the view keeps it"
+    (let [r (load-quietly
+             (assoc with-discard :views
+                    [(assoc triage-view :left :discard
+                            :commit {:after-seconds 10})]))]
+      (is (= {:after-seconds 10} (:commit (first (:views r)))))
+      (is (= 10 (views/commit-seconds (first (:views r)))))))
+  (testing "irreversible with no countdown is still refused"
+    (breaks :views (assoc with-discard :views
+                          [(assoc triage-view :left :discard)])))
+  (testing "reversible gestures are unchanged, countdown or not"
+    (is (some? (load-quietly deck-base)))
+    (is (some? (load-quietly
+                (with-views [(assoc triage-view
+                                    :commit {:after-seconds 5})]))))))
+
+(deftest a-deck-countdown-must-be-spelled-right
+  (doseq [bad [{:after-seconds 0} {:after-seconds 61}
+               {:after-seconds "10"} {:seconds 10} 10]]
+    (testing (pr-str bad)
+      (breaks :views (assoc with-discard :views
+                            [(assoc triage-view :left :discard
+                                    :commit bad)]))))
+  (testing "a feed takes no countdown"
+    (breaks :views (with-views [triage-view
+                                {:name :review :kind :feed
+                                 :where {:state "pending"}
+                                 :commit {:after-seconds 10}}]))))
 
 (deftest a-deck-requires-a-where
   (breaks :views (with-views [(dissoc triage-view :where)])))
