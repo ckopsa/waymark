@@ -468,7 +468,7 @@
   other surfaces get: a typo'd view key refuses at the def site instead
   of advertising nothing. The semantic rules (deck gestures name
   reversible actions, the queue drains itself) live in checks.clj."
-  [:name :kind :where :right :left :card :display])
+  [:name :kind :where :right :left :card :display :commit])
 
 (def ^:private view-schema
   (into [:map {:closed true}]

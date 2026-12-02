@@ -1547,22 +1547,35 @@
                      (str/split (str v) #",")))))
           (sort-by key where))))
 
+(def ^:private max-commit-seconds 60)
+
+(defn commit-seconds
+  "A :deck view's declared countdown — {:commit {:after-seconds n}} —
+  as n, or nil when the view declares none or spells it wrong."
+  [v]
+  (let [c (:commit v)
+        s (when (map? c) (:after-seconds c))]
+    (when (and (pos-int? s) (<= s max-commit-seconds)) s)))
+
 (defn deck-gesture-problems
   "One bound gesture of a :deck view. The action exists, it is
   reversible (a swipe is a snap judgment — every gesture must have an
-  honest undo), it departs from EVERY state the view's :where shows
-  (no card the gesture refuses), and it lands OUTSIDE them (a triaged
-  card leaves the deck — the queue drains itself). Returns problem
-  strings, empty when clean."
-  [r side aname where-states]
+  honest undo) unless the view declares a countdown (:commit
+  {:after-seconds n}: the swipe only commits when n seconds pass
+  without an Undo, so the undo is the wait), it departs from EVERY
+  state the view's :where shows (no card the gesture refuses), and it
+  lands OUTSIDE them (a triaged card leaves the deck — the queue
+  drains itself). Returns problem strings, empty when clean."
+  [r side aname where-states commit]
   (if-not (keyword? aname)
     [(str side " must name an action, got " (pr-str aname))]
     (if-some [a (get (:actions r) aname)]
       (-> []
-          (into (when-not (get-in a [:safety :reversible])
+          (into (when-not (or (get-in a [:safety :reversible]) commit)
                   [(str side " binds " aname ", which is not "
                         "reversible — a swipe is a snap judgment; declare the "
-                        "action's honest reverse (:undo)")]))
+                        "action's honest reverse (:undo), or a countdown "
+                        "(:commit {:after-seconds n}) the swipe waits out")]))
           (into (let [froms (into #{} (map name) (:from a))]
                   (when-some [uncovered (seq (sort (remove froms where-states)))]
                     [(str side " binds " aname ", which does not "
@@ -1641,9 +1654,19 @@
                                 [(str "is a :deck and declares no " side
                                       " — both gestures are required")]
                                 (deck-gesture-problems r side (get v side)
-                                                       where-states)))
+                                                       where-states
+                                                       (commit-seconds v))))
                             [:right :left]))))
-              nil))))
+              nil))
+      (into (when (contains? v :commit)
+              (cond
+                (not= :deck (:kind v))
+                [":commit is a :deck's countdown — only a deck's gestures wait"]
+
+                (not (commit-seconds v))
+                [(str ":commit is {:after-seconds n}, n a whole number of "
+                      "seconds from 1 to " max-commit-seconds
+                      ", got " (pr-str (:commit v)))])))))
 
 (defn- check-views
   "The declared :views battery: names are unique snake tokens, and

@@ -734,6 +734,10 @@
                             :label (action-label rdef (:right v))}
                     :left {:action (:left v)
                            :label (action-label rdef (:left v))}})
+            ;; the countdown an irreversible gesture waits out before
+            ;; the client invokes it (checks/deck-gesture-problems)
+            (checks/commit-seconds v)
+            (assoc :commit {:after_seconds (checks/commit-seconds v)})
             (seq (:display v)) (assoc :display (:display v))))
         (:views rdef)))
 
