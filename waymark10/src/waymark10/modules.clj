@@ -172,6 +172,7 @@
             [waymark10.server.presence :as presence]
             [waymark10.server.retention :as retention]
             [waymark10.server.roles :as roles]
+            [waymark10.server.relays :as relays]
             [waymark10.server.runner-links :as runner-links]
             [waymark10.server.seats :as seats]
             [waymark10.server.seats.model :as seat-model]
@@ -277,6 +278,11 @@
              ;; behind every link of one provider, and its cap
              {:kind :runner_provider :enroll :always
               :kinds (fn [_] [runner-links/runner-provider])}
+             ;; the relay (relay epic 3636bb58, piece 1): a machine
+             ;; known by its public key, which carries door calls to an
+             ;; mcp_server the engine cannot reach — core's beside it
+             {:kind :relay :enroll :always
+              :kinds (fn [_] [relays/relay])}
              ;; the domain (epic aff24e84, piece 1): the seat — core's
              ;; own — carries a typed ref to it, so it is core's too
              {:kind :domain :enroll :always

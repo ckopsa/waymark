@@ -96,6 +96,9 @@
            ;; provider, a fire URL and a held token, which no
            ;; application's vocabulary names either
            :runner_link :runner_provider
+           ;; …and the relay (relay epic 3636bb58, piece 1), beside
+           ;; the mcp_server it carries door calls to
+           :relay
            ;; …and the domain (epic aff24e84, piece 1), which the seat
            ;; carries a typed ref to
            :domain
@@ -166,7 +169,7 @@
     (is (= #{:definition :member :role :grant :approval_request :job
              :seat :model :sitting :lease :schedule :mcp_server :held_call :notifier
              :notice_rule :transcript :transcript_entry :sitting_call
-             :runner_link :runner_provider
+             :runner_link :runner_provider :relay
              :domain
              :judgment :verdict :invitation :walk :walk_frame :scheduled_action
              :walkthrough :quest :secret

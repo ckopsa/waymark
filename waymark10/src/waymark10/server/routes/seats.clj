@@ -78,6 +78,7 @@
             [waymark10.server.listen :as listen]
             [waymark10.server.problems :as p]
             [waymark10.server.router :as router]
+            [waymark10.server.routes.relays :as relay-routes]
             [waymark10.server.routes.runner-links :as runner-link-routes]
             [waymark10.server.transcripts :as transcripts]
             [waymark10.server.watches :as watches]
@@ -1499,7 +1500,10 @@
                  ;; a pull runner link's two doors (pull-mode epic
                  ;; 54360702, piece 1b), keyed by their own header as
                  ;; the sittings doors above are
-                 (runner-link-routes/static eng))})
+                 (runner-link-routes/static eng)
+                 ;; a relay's routes (docs/spec-relay.md), keyed by its
+                 ;; signature alone
+                 (relay-routes/static eng))})
 
 ;; ── what discover shows a sitter (R-7.4, R-12.3) ────────────────────
 
