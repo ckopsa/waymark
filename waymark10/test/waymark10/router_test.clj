@@ -141,7 +141,7 @@
             "posting"
             ;; docs/spec-quests.md: a goal a person accepted, and its plan
             "quest"
-            "role" "runner_link" "runner_provider"
+            "relay" "role" "runner_link" "runner_provider"
             "schedule"
             ;; docs/spec-scheduled-actions.md R-1: a call stored for a time
             "scheduled_action" "seat"

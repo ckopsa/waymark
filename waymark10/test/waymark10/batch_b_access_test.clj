@@ -434,6 +434,8 @@
                    ;; ticket 9602aac5: and the runner links and accounts
                    ;; it owns, by :owner
                    "runner_link" "runner_provider"
+                   ;; relay epic 3636bb58: and the relays it made, by :owner
+                   "relay"
                    ;; docs/spec-watch.md: and its own watches, by :for
                    "watch"}
                  (set (:kinds b))))))

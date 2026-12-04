@@ -80,22 +80,50 @@
 
 (def ^:private plain-name #"[a-z0-9]+(?:_[a-z0-9]+)*")
 
+(defn- plain-name? [inp]
+  (let [nm (:name inp)]
+    (or (nil? nm) (and (string? nm) (some? (re-matches plain-name nm))))))
+
+(defn- ed25519-key? [inp]
+  (or (nil? (:public_key inp)) (some? (public-key (:public_key inp)))))
+
+(def ^:private plain-name-explain
+  "A relay's name is lowercase letters, digits and single underscores, at most 40, such as home_lab.")
+
+(def ^:private ed25519-explain
+  "A relay's public key is an Ed25519 public key, as base64 of its 32 raw bytes; this one does not decode to one.")
+
+;; Each law twice, as runner_link writes its own: once on create and
+;; once on restate, so the remedy names the door the caller is at.
 (g/defguard a-relay-name-is-plain
   {:judges [:name]
-   :explain "A relay's name is lowercase letters, digits and single underscores, at most 40, such as home_lab."
-   :open "Give the relay a name spelled that way."}
+   :explain plain-name-explain
+   :remedies [:relay/create]}
   [_row inp _ctx]
-  (let [nm (:name inp)]
-    (if (or (nil? nm) (and (string? nm) (re-matches plain-name nm)))
-      (t/allow) (t/deny))))
+  (if (plain-name? inp) (t/allow) (t/deny)))
+
+(g/defguard a-restated-relay-name-is-plain
+  {:name :a-relay-name-is-plain
+   :judges [:name]
+   :explain plain-name-explain
+   :remedies [:relay/restate]}
+  [_row inp _ctx]
+  (if (plain-name? inp) (t/allow) (t/deny)))
 
 (g/defguard a-relay-key-is-ed25519
   {:judges [:public_key]
-   :explain "A relay's public key is an Ed25519 public key, as base64 of its 32 raw bytes; this one does not decode to one."
-   :open "Paste the relay's Ed25519 public key as base64 of its 32 raw bytes."}
+   :explain ed25519-explain
+   :remedies [:relay/create]}
   [_row inp _ctx]
-  (if (or (nil? (:public_key inp)) (some? (public-key (:public_key inp))))
-    (t/allow) (t/deny)))
+  (if (ed25519-key? inp) (t/allow) (t/deny)))
+
+(g/defguard a-restated-relay-key-is-ed25519
+  {:name :a-relay-key-is-ed25519
+   :judges [:public_key]
+   :explain ed25519-explain
+   :remedies [:relay/restate]}
+  [_row inp _ctx]
+  (if (ed25519-key? inp) (t/allow) (t/deny)))
 
 ;; ── the row ────────────────────────────────────────────────────────────
 
@@ -158,6 +186,7 @@
 
 (def ^:private note-field
   [:note {:optional true
+          :examples ["Runs on the home lab's server, beside its Gitea."]
           :x-display
           {:widget "prose"
            :label "Note"
@@ -227,7 +256,7 @@
              (optional public-key-field)
              note-field]
      :record true
-     :guards [a-relay-name-is-plain a-relay-key-is-ed25519]
+     :guards [a-restated-relay-name-is-plain a-restated-relay-key-is-ed25519]
      :edit {:prefill [:name :public_key :note] :fence true}
      :safety {:idempotent true :reversible false :confirm false
               :one-way "The relay holds what this restate says; a new public key replaces the old one, and a request signed by the old key is refused."}

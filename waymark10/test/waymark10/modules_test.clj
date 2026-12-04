@@ -344,6 +344,9 @@
                ;; 54360702, piece 1b): its fires, and one fire's answer
                "/api/-/runner-links/:id/fires"
                "/api/-/runner-links/:id/fires/:fire"
+               ;; …and a relay's signed hello (relay epic 3636bb58,
+               ;; piece 1): the check its later routes share
+               "/api/-/relays/:id/hello"
                ;; the dashboard slot's measure (dashboard measures
                ;; 1/3): one slot's number over its time window
                "/api/dashboard_slots/:id/-/measure"
