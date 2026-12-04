@@ -1500,10 +1500,11 @@
                  ;; a pull runner link's two doors (pull-mode epic
                  ;; 54360702, piece 1b), keyed by their own header as
                  ;; the sittings doors above are
-                 (runner-link-routes/static eng)
-                 ;; a relay's routes (docs/spec-relay.md), keyed by its
-                 ;; signature alone
-                 (relay-routes/static eng))})
+                 (concat
+                  (runner-link-routes/static eng)
+                  ;; a relay's routes (docs/spec-relay.md), keyed by its
+                  ;; signature alone
+                  (relay-routes/static eng)))})
 
 ;; ── what discover shows a sitter (R-7.4, R-12.3) ────────────────────
 
