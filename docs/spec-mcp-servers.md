@@ -289,6 +289,22 @@ dark after three deaths in one cadence window. Each client has its own
 lock and its own timeout, so one hung server does not stop another's
 calls.
 
+A relay row (transport `relay`, docs/spec-relay.md §4) holds the third
+client, `relay-client`, built for each call. It puts the call on its
+relay's queue and waits for the answer the relay posts, up to the call's
+bound. It refuses at once with `unreachable`, and queues nothing, when
+the relay's `seen_at` is more than a minute old or empty. It sends the
+caller headers' values as data on the call, never as headers.
+
+A RELAY ROW DOES NOT GO DARK. Its client's `dead?` answers false,
+always. A relay that is away is the relay's state, read from its own
+`seen_at`, and not the server's: darkening the row would ask a person to
+mark it live for a machine that only needs to reconnect, and the
+re-probe has no wire of its own to probe it on. So `call!` never
+darkens a relay row, and `probe-dark!`, `revive!` and the discover
+sweeper pass it by. A person's restore still puts it dark, and their
+`mark_live` brings it back.
+
 A dark row answers every power with a 503 that names `mark_live` as the
 remedy. The http client reads `auth_env` at call time. The engine never
 writes the value to a row, a log, a transition or an answer. A value

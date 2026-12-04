@@ -1,5 +1,5 @@
 (ns waymark10.server.mcp-client
-  "The two MCP clients an `mcp_server` row can hold (docs/spec-mcp-
+  "The three MCP clients an `mcp_server` row can hold (docs/spec-mcp-
   servers.md R-3), and nothing about rows or grants.
 
   A client is one function, (fn [method params]) → the JSON-RPC
@@ -37,6 +37,11 @@
   The process's stderr is discarded and its environment is never
   printed.
 
+  THE RELAY CLIENT puts the call on a relay's queue and waits for the
+  answer the relay posts (`relay-client`, docs/spec-relay.md §4). It
+  never marks a row dark: a relay that is away is the relay's, read
+  from its `seen_at`, and not the server's.
+
   `with-timeout` bounds any client that has no timeout of its own
   (the in-process fake the tests register): the call runs on a
   future, and the caller gets `unreachable` when the future has not
@@ -44,6 +49,8 @@
   for the calls made inside its binding, on every client at once."
   (:require [clojure.string :as str]
             [waymark10.server.problems :as p]
+            [waymark10.server.relay-calls :as relay-calls]
+            [waymark10.time :refer [instant-of]]
             [waymark10.wire :as wire])
   (:import (java.io BufferedReader BufferedWriter InputStreamReader
                     OutputStreamWriter)
@@ -52,7 +59,7 @@
            (java.net.http HttpClient HttpRequest HttpRequest$BodyPublishers
                           HttpRequest$Builder HttpResponse$BodyHandlers)
            (java.nio.charset StandardCharsets)
-           (java.time Duration)
+           (java.time Duration Instant)
            (java.util.concurrent TimeUnit)))
 
 (set! *warn-on-reflection* true)
@@ -504,3 +511,65 @@
              ::dead? (fn []
                        (or @timed-out
                            (if inner-dead? (boolean (inner-dead?)) true)))))))
+
+;; ── through a relay ─────────────────────────────────────────────────────
+
+(def relay-away-seconds
+  "How long ago a relay may have been seen before a call through it
+  refuses at once."
+  60)
+
+(defn relay-client
+  "A JSON-RPC caller through relay `relay` (docs/spec-relay.md §4):
+  (fn [method params]) → the :result the relay posted. `relay-fn` reads
+  the relay's row afresh on every call, and `now-fn` the engine's
+  clock. A relay that is retired, has never connected, or was last
+  seen more than `relay-away-seconds` ago refuses at once with
+  `unreachable`, and nothing is queued. Otherwise the call goes on the
+  relay's queue with the server's name, the method, the params and
+  `caller-fn`'s caller, and waits for the answer up to the call's
+  bound; a bound that runs out is `unreachable`, and so is an error
+  the relay posts, carrying its sentence (`said`).
+
+  `::dead?` answers false, always, and every refusal says so
+  (`judged`): away is the relay's, not a state of the server's row."
+  [{:keys [relay server relay-fn now-fn caller-fn timeout-ms]
+    :or {timeout-ms 30000}}]
+  (with-meta
+    (fn rpc [method params]
+      (let [row (relay-fn)
+            nm (or (some-> (get-in row [:data :name]) str not-empty) (str relay))
+            refuse! (fn refuse!
+                      ([detail] (refuse! detail nil))
+                      ([detail words]
+                       (throw (judged (unreachable detail words) false))))
+            ^Instant now (or (instant-of (when now-fn (now-fn))) (Instant/now))
+            ^Instant seen (instant-of (get-in row [:data :seen_at]))]
+        (cond
+          (nil? row) (refuse! (str "relay " nm " is not known to this engine."))
+          (not= "live" (some-> (:state row) name)) (refuse! (str "relay " nm " is retired."))
+          (nil? seen) (refuse! (str "relay " nm " has never connected."))
+          (.isBefore seen (.minusSeconds now (long relay-away-seconds)))
+          (refuse! (str "relay " nm " is away, last seen " seen "."))
+          :else nil)
+        (let [bound (timeout-of timeout-ms)
+              {:keys [id answer]} (relay-calls/offer! relay
+                                                      {:server server
+                                                       :method method
+                                                       :params params
+                                                       :caller (when caller-fn (caller-fn))})
+              out (deref answer bound ::timeout)]
+          (cond
+            (identical? ::timeout out)
+            (do (relay-calls/forget! id)
+                (refuse! (str method " did not come back through relay " nm
+                              " in " bound " ms.")))
+
+            (contains? out :error)
+            (let [s (str (:error out))]
+              (refuse! (str "relay " nm " answered with an error.")
+                       {:sentence (subs s 0 (min (count s) (long sentence-limit)))
+                        :context (str "relay " nm ", server " server)}))
+
+            :else (:result out)))))
+    {::dead? (constantly false)}))

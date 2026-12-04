@@ -42,6 +42,15 @@
   power door resolves every name through it before it judges the
   grant. A token that admits two tools resolves to neither.
 
+  A RELAY ROW (relay epic 3636bb58, piece 2) is reached through a
+  `relay` row: transport `relay`, its `relay` named, and no url,
+  command, args, auth_env or headers, because the relay's own config
+  holds how the server starts and what it holds. Its tools are what
+  the relay last published (`relay-calls/published`): discover,
+  restate and mark_live read nothing over the wire. Its calls go
+  through the third client (`client/relay-client`), which never darkens
+  the row; the sweeper and the re-probe pass it by.
+
   ONE CLIENT PER ROW (R-3). `client-for` keeps one client per row id
   in a registry, keyed by the row's transport fields, so a restate
   that moves the url builds a new client and closes the old one.
@@ -109,6 +118,8 @@
             [waymark10.server.mcp-client :as client]
             [waymark10.server.members :as members]
             [waymark10.server.problems :as p]
+            [waymark10.server.relay-calls :as relay-calls]
+            [waymark10.server.relays :as relays]
             [waymark10.server.secrets :as secrets]
             [waymark10.server.store :as store]
             [waymark10.types :as t]
@@ -293,10 +304,31 @@
       (locking lock (client method params))
       (client method params))))
 
+(defn relay?
+  "Is the row reached through a relay?"
+  [row]
+  (= "relay" (str (get-in row [:data :transport]))))
+
+(defn- relay-client-of
+  "The relay row's client, built for one call: it reads the relay's row
+  afresh, so whether the relay is away is judged at the call."
+  [eng row]
+  (let [d (:data row)
+        send-caller? (not (false? (:send_caller d)))]
+    (client/relay-client
+     {:relay (str (:relay d))
+      :server (str (:name d))
+      :relay-fn #(relays/relay-row eng (:relay d))
+      :now-fn #((:now-fn eng))
+      :caller-fn #(when (and send-caller? *caller*) (caller-headers *caller*))
+      :timeout-ms (long (or (:call-timeout-ms (seam-of eng)) 30000))})))
+
 (defn- fatal?
-  "Did the row's client call the failure `e` fatal?"
+  "Did the row's client call the failure `e` fatal? Never on a relay
+  row."
   [seam row e]
-  (client/dead? (:client (client-for seam row)) e))
+  (and (not (relay? row))
+       (client/dead? (:client (client-for seam row)) e)))
 
 ;; ── the rows ────────────────────────────────────────────────────────
 
@@ -679,7 +711,7 @@
 (defn tools-hash [tools]
   (wire/sha256-hex (wire/write-json tools)))
 
-(defn- mirror-entry [tool]
+(defn mirror-entry [tool]
   (cond-> {:name (str (:name tool))
            :description (str (or (:description tool) ""))
            :input_schema (or (:inputSchema tool) {:type "object" :properties {}})}
@@ -688,11 +720,19 @@
 
 (defn fetch-tools!
   "tools/list on the row's client → {:tools […] :hash s}, the tools
-  sorted by name. Throws the client's problem."
+  sorted by name. Throws the client's problem. A relay row reads
+  nothing over the wire: it answers what its relay last published, or
+  the mirror the row already holds."
   [seam row]
-  (let [answer (wire! seam row "tools/list" {})
-        tools (->> (:tools answer) (map mirror-entry) (sort-by :name) vec)]
-    {:tools tools :hash (tools-hash tools)}))
+  (if (relay? row)
+    (let [d (:data row)
+          tools (vec (or (relay-calls/published (:relay d) (:name d))
+                         (:tools d)
+                         []))]
+      {:tools tools :hash (tools-hash tools)})
+    (let [answer (wire! seam row "tools/list" {})
+          tools (->> (:tools answer) (map mirror-entry) (sort-by :name) vec)]
+      {:tools tools :hash (tools-hash tools)})))
 
 (defn- mirror [row {:keys [tools hash]} now]
   (update row :data assoc
@@ -771,7 +811,8 @@
   threw, and nil when there was no probe to make or `mark_live` did
   not land."
   [eng row]
-  (when (and (= :dark (:state row)) (not (person-darkened? row)))
+  (when (and (= :dark (:state row)) (not (person-darkened? row))
+             (not (relay? row)))
     (let [seam (seam-of eng)
           refusal (try
                     (fetch-tools! seam row)
@@ -880,8 +921,11 @@
       (try
         (secrets/scrub (binding [client/*call-timeout-ms* (call-bound row bare)
                                  *secret-headers* headers]
-                         (wire! seam row "tools/call"
-                                {:name bare :arguments args}))
+                         (if (relay? row)
+                           ((relay-client-of eng row) "tools/call"
+                            {:name bare :arguments args})
+                           (wire! seam row "tools/call"
+                                  {:name bare :arguments args})))
                        values)
         (catch Exception e
           (let [e' (secrets/scrub-error e values)]
@@ -1009,10 +1053,11 @@
     (t/deny)
     (t/allow)))
 
-(defn- address-fits? [transport url command]
+(defn- address-fits? [transport url command relay]
   (case (str transport)
     "http" (not (str/blank? (str url)))
     "stdio" (not (str/blank? (str command)))
+    "relay" (not (str/blank? (str relay)))
     false))
 
 ;; The pair (url, command) is judged against the transport, which no
@@ -1020,10 +1065,10 @@
 ;; transport and the restate guard judges the pair against the row.
 (g/defguard transport-has-its-address
   {:judges [:transport]
-   :open "Each transport has one address field: url for http, command for stdio."
-   :explain "An http server names its url and a stdio server names its command. Give the field the transport needs."}
+   :open "Each transport has one address field: url for http, command for stdio, relay for relay."
+   :explain "An http server names its url, a stdio server names its command and a relay server names its relay. Give the field the transport needs."}
   [_row inp _ctx]
-  (if (address-fits? (:transport inp) (:url inp) (:command inp))
+  (if (address-fits? (:transport inp) (:url inp) (:command inp) (:relay inp))
     (t/allow)
     (t/deny)))
 
@@ -1034,9 +1079,26 @@
   (let [d (:data row)
         url (if (contains? inp :url) (:url inp) (:url d))
         command (if (contains? inp :command) (:command inp) (:command d))]
-    (if (address-fits? (:transport d) url command)
+    (if (address-fits? (:transport d) url command (:relay d))
       (t/allow)
       (t/deny))))
+
+(def ^:private relay-held-fields
+  "What a relay row never carries: how its server starts and what
+  credentials it holds live in the relay's own config."
+  [:url :command :args :auth_env :headers])
+
+(defn- carried? [v]
+  (if (coll? v) (boolean (seq v)) (not (str/blank? (str v)))))
+
+(g/defguard a-relay-row-holds-no-address
+  {:open "A server reached through a relay names its relay and nothing else about how it is reached."
+   :explain "A server reached through a relay carries no url, command, args, auth_env or headers: the relay starts the server and holds its credentials, and the engine never does. Leave those fields empty."}
+  [row inp _ctx]
+  (if (and (= "relay" (str (or (:transport inp) (get-in row [:data :transport]))))
+           (some #(carried? (get inp %)) relay-held-fields))
+    (t/deny)
+    (t/allow)))
 
 (g/defguard passthrough-is-the-gates
   {:judges [:passthrough]
@@ -1322,8 +1384,14 @@
     [:string {:min 1 :max 40}]]
    [:transport {:x-display {:label "Transport"
                             :choices {"http" "HTTP — the engine posts to the server's url"
-                                      "stdio" "stdio — the engine starts the command and holds its pipes"}}}
-    [:enum "http" "stdio"]]
+                                      "stdio" "stdio — the engine starts the command and holds its pipes"
+                                      "relay" "relay — a relay beside the server takes its calls and answers them"}}}
+    [:enum "http" "stdio" "relay"]]
+   [:relay {:optional true
+            :kind :relay
+            :x-display {:label "Relay"
+                        :help "The relay this server is reached through, for the relay transport. The relay starts the server and holds its credentials; the row holds neither."}}
+    [:maybe :waymark/ref]]
    [:url {:optional true :examples ["http://192.168.1.40:8100/mcp/"]
           :x-display {:raw true
                       :label "URL"
@@ -1475,6 +1543,7 @@
    :create-guards [a-person-or-the-engine
                    one-server-spelling
                    transport-has-its-address
+                   a-relay-row-holds-no-address
                    auth-env-is-a-name
                    passthrough-is-the-gates]
    :on-create born
@@ -1484,7 +1553,8 @@
      :input restate-input
      :guards [a-person-or-the-engine
               auth-env-is-a-name
-              address-fits-the-transport]
+              address-fits-the-transport
+              a-relay-row-holds-no-address]
      :record true
      :edit {:prefill [:url :command :args :auth_env :headers :powers :note]}
      :safety {:idempotent true :reversible false :confirm false
@@ -1557,7 +1627,7 @@
   marks the row dark."
   [eng]
   (doseq [row (rows eng)
-          :when (= :live (:state row))]
+          :when (and (= :live (:state row)) (not (relay? row)))]
     (let [seam (seam-of eng)]
       (try
         (let [{:keys [hash]} (fetch-tools! seam row)]
@@ -1601,7 +1671,8 @@
   ([eng] (probe-dark! eng (System/currentTimeMillis)))
   ([eng now-ms]
    (let [now-ms (long now-ms)
-         dark (filterv #(and (= :dark (:state %)) (not (person-darkened? %)))
+         dark (filterv #(and (= :dark (:state %)) (not (person-darkened? %))
+                             (not (relay? %)))
                        (rows eng))
          back (volatile! [])]
      (swap! probes select-keys (map #(str (:id %)) dark))
