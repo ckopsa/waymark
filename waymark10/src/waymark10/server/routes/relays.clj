@@ -1,8 +1,11 @@
 (ns waymark10.server.routes.relays
-  "The routes a relay stands on (relay epic 3636bb58, piece 1;
-  docs/spec-relay.md). Piece 1 has one, to prove the check:
+  "The routes a relay stands on (relay epic 3636bb58, pieces 1 and 2;
+  docs/spec-relay.md):
 
-      GET /api/-/relays/{id}/hello
+      GET  /api/-/relays/{id}/hello           the check, proved
+      PUT  /api/-/relays/{id}/servers         the servers it serves
+      GET  /api/-/relays/{id}/calls?wait=n    its long poll
+      POST /api/-/relays/{id}/calls/{call}    one call's answer
 
   THE CREDENTIAL IS A SIGNATURE, and nothing else. Two headers,
   `Waymark-Relay-Timestamp` and `Waymark-Relay-Signature`, never an
@@ -13,10 +16,14 @@
 
   Nothing here logs the signature or echoes it."
   (:require [clojure.string :as str]
+            [waymark10.server.invoke :as inv]
+            [waymark10.server.mcp-servers :as servers]
             [waymark10.server.problems :as p]
+            [waymark10.server.relay-calls :as relay-calls]
             [waymark10.server.relays :as relays]
             [waymark10.server.router :as router]
-            [waymark10.time :refer [instant-of]])
+            [waymark10.time :refer [instant-of]]
+            [waymark10.wire :as wire])
   (:import (java.io InputStream)
            (java.nio.charset StandardCharsets)
            (java.time Instant)))
@@ -99,7 +106,134 @@
         (router/json-response 200 {:relay (get-in row [:data :name])
                                    :seen_at (get-in row [:data :seen_at])})))))
 
+;; ── the servers it serves ───────────────────────────────────────────────
+
+(defn- json-of
+  "The body as JSON, or nil when it is not."
+  [^bytes body]
+  (try (wire/read-json (String. body StandardCharsets/UTF_8))
+       (catch Exception _ nil)))
+
+(defn- invalid! [why]
+  (throw (p/problem :invalid 422 "Invalid body" {:detail why})))
+
+(defn- problem-sentence [e]
+  (str (or (:detail (ex-data e)) (ex-message e))))
+
+(defn- publish-one!
+  "One entry of a publish, judged against the row of its name: created,
+  mirrored, unchanged or refused, as {:name :outcome} with a `why` on a
+  refusal. The engine hashes the mirrored list itself, so a relay's
+  `tools_hash` is read by nobody."
+  [eng relay-row {:keys [name tools]}]
+  (let [relay-id (str (:id relay-row))
+        relay-name (get-in relay-row [:data :name])
+        nm (str name)
+        mirrored (->> tools (map servers/mirror-entry) (sort-by :name) vec)
+        hash (servers/tools-hash mirrored)
+        row (servers/row-by-name eng nm)
+        d (:data row)
+        refused (fn [why] {:name nm :outcome "refused" :why why})]
+    (cond
+      (nil? row)
+      (try
+        (relay-calls/publish! relay-id nm mirrored)
+        (inv/create! eng :mcp_server
+                     {:name nm :transport "relay" :relay relay-id :powers []
+                      :note (str "Published by the relay " relay-name
+                                 ". No power reaches its tools until a person maps one.")}
+                     {:principal servers/engine-actor})
+        {:name nm :outcome "created"}
+        (catch Exception e
+          (relay-calls/publish! relay-id nm nil)
+          (refused (str "The engine did not create a server named " nm ": "
+                        (problem-sentence e)))))
+
+      (not (and (servers/relay? row) (= relay-id (str (:relay d)))))
+      (refused (str "The name " nm " is held by another server row, which this"
+                    " relay does not serve; nothing was changed."))
+
+      (= :retired (:state row))
+      (refused (str "The server " nm " is retired; a person restores it before"
+                    " this relay may publish it again."))
+
+      :else
+      (do (relay-calls/publish! relay-id nm mirrored)
+          (if (and (= :live (:state row)) (not= hash (:tools_hash d)))
+            (do (inv/invoke! eng :mcp_server (str (:id row)) :discover
+                             {:seen_hash hash} {:principal servers/engine-actor})
+                {:name nm :outcome "mirrored"})
+            {:name nm :outcome "unchanged"})))))
+
+(defn- servers-put
+  "PUT /api/-/relays/{id}/servers — the whole set of servers this relay
+  serves, each {name, tools, tools_hash}; the answer names each one's
+  outcome (`publish-one!`)."
+  [eng]
+  (fn [{{:keys [id]} :path-params :as req}]
+    (let [{:keys [row body]} (authenticate! eng req id)
+          entries (:servers (json-of body))]
+      (relays/seen! eng id (now-of eng))
+      (when-not (and (sequential? entries)
+                     (every? #(and (map? %) (string? (:name %))
+                                   (sequential? (or (:tools %) [])))
+                             entries))
+        (invalid! "Send {\"servers\": [{\"name\", \"tools\", \"tools_hash\"}]}: each server's name and what it answers to tools/list."))
+      (router/json-response 200 {:servers (mapv #(publish-one! eng row %) entries)}))))
+
+;; ── the calls it carries ────────────────────────────────────────────────
+
+(def max-wait-seconds
+  "The longest a relay's long poll waits for a call."
+  30)
+
+(defn- wait-of
+  "The poll's `wait`, in seconds, from 0 to `max-wait-seconds`; the
+  longest when it names none."
+  [req]
+  (let [s (or (get-in req [:query-params "wait"])
+              (second (re-find #"(?:^|&)wait=(\d+)" (str (:query-string req)))))]
+    (-> (or (some-> s str str/trim parse-long) max-wait-seconds)
+        (max 0)
+        (min (long max-wait-seconds)))))
+
+(defn- calls-get
+  "GET /api/-/relays/{id}/calls?wait=n — the calls waiting on this
+  relay, as soon as one waits, or an empty list when the wait ends.
+  It stamps `seen_at` as it starts and as it answers."
+  [eng]
+  (fn [{{:keys [id]} :path-params :as req}]
+    (authenticate! eng req id)
+    (relays/seen! eng id (now-of eng))
+    (let [calls (relay-calls/take! id (* 1000 (long (wait-of req))))]
+      (relays/seen! eng id (now-of eng))
+      (router/json-response 200 {:calls calls}))))
+
+(defn- call-post
+  "POST /api/-/relays/{id}/calls/{call} — {result} or {error:
+  {message}}, handed to the caller that waits. The first answer wins; a
+  second, or one for a call nobody waits on, is a 200 that lands
+  nothing."
+  [eng]
+  (fn [{{:keys [id call]} :path-params :as req}]
+    (let [{:keys [body]} (authenticate! eng req id)
+          doc (json-of body)
+          answer (cond
+                   (and (map? doc) (map? (:error doc)))
+                   {:error (str (or (get-in doc [:error :message])
+                                    "the server answered an error"))}
+                   (and (map? doc) (contains? doc :result))
+                   {:result (:result doc)})]
+      (relays/seen! eng id (now-of eng))
+      (when-not answer
+        (invalid! "Send {\"result\": ...} or {\"error\": {\"message\": ...}}."))
+      (router/json-response 200 {:id (str call)
+                                 :landed (relay-calls/answer! id call answer)}))))
+
 (defn static
   "The relay's routes, for a module's `:static` bucket."
   [eng]
-  [["/api/-/relays/:id/hello" {:get (hello-get eng)}]])
+  [["/api/-/relays/:id/hello" {:get (hello-get eng)}]
+   ["/api/-/relays/:id/servers" {:put (servers-put eng)}]
+   ["/api/-/relays/:id/calls" {:get (calls-get eng)}]
+   ["/api/-/relays/:id/calls/:call" {:post (call-post eng)}]])

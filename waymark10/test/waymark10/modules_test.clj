@@ -347,6 +347,11 @@
                ;; …and a relay's signed hello (relay epic 3636bb58,
                ;; piece 1): the check its later routes share
                "/api/-/relays/:id/hello"
+               ;; …and its wire (piece 2): the servers it publishes,
+               ;; its long poll, and one call's answer
+               "/api/-/relays/:id/servers"
+               "/api/-/relays/:id/calls"
+               "/api/-/relays/:id/calls/:call"
                ;; the dashboard slot's measure (dashboard measures
                ;; 1/3): one slot's number over its time window
                "/api/dashboard_slots/:id/-/measure"
