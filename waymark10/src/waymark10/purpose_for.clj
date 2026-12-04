@@ -38,6 +38,8 @@
    :runner_link {:for :engine
                  :for-note "An owner registers it; the engine fires seats through it."}
    :runner_provider {:for :engine}
+   :relay {:for :engine
+           :for-note "An owner registers it; the engine accepts the requests its key signs."}
    :subscription {:for :engine
                   :for-note "Set by a person or an agent; the engine sends the log or wakes a seat through it."}
    :lease {:for :engine

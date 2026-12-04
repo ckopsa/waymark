@@ -805,6 +805,14 @@
                                                 (str (:uri req))))))
               (handler req)
 
+              ;; a relay's routes (docs/spec-relay.md,
+              ;; routes/relays.clj): a relay holds no bearer, and its
+              ;; Ed25519 signature over the request is the whole
+              ;; credential, judged behind the door, which answers 401
+              ;; itself. Any method: piece 2 adds the posts.
+              (some? (re-matches #"/api/-/relays/[^/]+/.+" (str (:uri req))))
+              (handler req)
+
               ;; the MCP door on the same token (ticket 9ef6e515): a run
               ;; a localfire starts from a pulled fire holds no bearer,
               ;; and the door itself judges the token in constant time,

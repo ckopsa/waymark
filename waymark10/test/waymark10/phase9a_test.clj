@@ -373,7 +373,7 @@
         ;; …and watch (docs/spec-watch.md): its own watches, by :for
         (is (= ["approval_request"
                 "grant" "held_call" "invitation" "job" "plan" "quest"
-                "runner_link" "runner_provider"
+                "relay" "runner_link" "runner_provider"
                 "scheduled_action" "sitting" "verdict" "walk" "walkthrough"
                 "watch"]
                (:kinds b)))))

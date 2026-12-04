@@ -2295,6 +2295,14 @@
                                              :fire_url "https://api.example.test/v1/routines/trig_01/fire"
                                              :fire_token "sk-routine-first-token-0123456789"}
                                             {:principal person})))}
+   ;; its owner's doors are restate and retire (relay epic 3636bb58)
+   :relay {:make (fn [eng _c _worn]
+                   (let [enc (.getEncoded (.getPublic (.generateKeyPair (java.security.KeyPairGenerator/getInstance "Ed25519"))))]
+                     (:row (inv/create! eng :relay
+                                        {:name "my_relay"
+                                         :public_key (.encodeToString (java.util.Base64/getEncoder)
+                                                                      (java.util.Arrays/copyOfRange enc (- (alength enc) 32) (alength enc)))}
+                                        {:principal person}))))}
    :walk {:make (fn [eng _c _worn]
                   (:row (inv/create! eng :walk
                                      {:followed "colton" :title "My own walk"}
