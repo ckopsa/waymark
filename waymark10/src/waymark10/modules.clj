@@ -173,6 +173,7 @@
             [waymark10.server.retention :as retention]
             [waymark10.server.roles :as roles]
             [waymark10.server.peers :as peers]
+            [waymark10.server.peering.remote :as peer-remote]
             [waymark10.server.relays :as relays]
             [waymark10.server.runner-links :as runner-links]
             [waymark10.server.seats :as seats]
@@ -907,7 +908,12 @@
    {:module :peers
     :routes peer-routes/routes
     :enrols [{:kind :peer :enroll :always
-              :kinds (fn [_] [peers/peer])}]}
+              :kinds (fn [_] [peers/peer])}]
+    ;; the surface it serves, reckoned at boot and each minute (§ 4)
+    :hooks [{:hook :peer-surface
+             :elected :peer-surface
+             :start (fn [eng _] (peer-remote/start! eng))
+             :stop peer-remote/stop!}]}
 
    {:module :openapi :routes openapi-routes/routes :pack packs/openapi}
    {:module :ui :routes ui-routes/routes :pack packs/ui}

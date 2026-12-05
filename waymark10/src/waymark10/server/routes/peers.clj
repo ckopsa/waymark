@@ -4,6 +4,7 @@
       POST /api/-/peers/{id}/pair     the other engine's key, for this row's code
       GET  /api/-/peers/{id}/hello    the check, proved
       PUT  /api/-/peers/{id}/key      the other engine's new key, after a rotate
+      PUT  /api/-/peers/{id}/surface  the other engine's surface (§ 4)
 
   THE CREDENTIAL IS A SIGNATURE, the relay's (R-2.1): `hello` and `key`
   are judged by `relay-routes/verify!` over the row's
@@ -17,6 +18,8 @@
   says it. Nothing here logs a signature or echoes it."
   (:require [clojure.string :as str]
             [waymark10.server.invoke :as inv]
+            [waymark10.server.peer-surface :as peer-surface]
+            [waymark10.server.peering.remote :as remote]
             [waymark10.server.peers :as peers]
             [waymark10.server.problems :as p]
             [waymark10.server.relays :as relays]
@@ -74,7 +77,8 @@
         (router/json-response 200 {:peer (get-in row [:data :name])
                                    :seen_at (get-in row [:data :seen_at])
                                    :protocol 1
-                                   :clock (str (now-of eng))})))))
+                                   :clock (str (now-of eng))
+                                   :dark (remote/dark-tools eng)})))))
 
 (defn- same? [a b]
   (MessageDigest/isEqual (.getBytes (str a) StandardCharsets/UTF_8)
@@ -129,10 +133,24 @@
                    {:principal peers/engine-actor})
       (router/json-response 200 {:peer (get-in (peers/peer-row eng id) [:data :name]) :rotated true}))))
 
+(defn- surface-put
+  "PUT /api/-/peers/{id}/surface — the other engine's publication
+  (R-4.1): {peer, outcome mirrored|unchanged}, the 422 of R-4.3 or the
+  429 of R-4.13."
+  [eng]
+  (fn [{{:keys [id]} :path-params :as req}]
+    (let [{:keys [row body]} (authenticate! eng req id)
+          doc (json-of body)]
+      (when-not (map? doc)
+        (invalid! "Send the publication: {\"protocol\", \"waymark\", \"discovery\", \"powers\", \"hash\"}."))
+      (peers/seen! eng id (now-of eng))
+      (router/json-response 200 (peer-surface/publish! eng row doc (now-of eng))))))
+
 (defn routes
   "The peer's routes, for the module's `:static` bucket."
   [eng]
   {:module :peers
    :static [["/api/-/peers/:id/pair" {:post (pair-post eng)}]
             ["/api/-/peers/:id/hello" {:get (hello-get eng)}]
-            ["/api/-/peers/:id/key" {:put (key-put eng)}]]})
+            ["/api/-/peers/:id/key" {:put (key-put eng)}]
+            ["/api/-/peers/:id/surface" {:put (surface-put eng)}]]})

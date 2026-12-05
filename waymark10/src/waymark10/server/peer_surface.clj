@@ -1,0 +1,270 @@
+(ns waymark10.server.peer-surface
+  "The surface another engine publishes here (docs/spec-peering.md § 4,
+  piece 4), and its merge into this engine's discovery.
+
+  THE LOCAL ENGINE HASHES (R-4.9). The canonical JSON of a publication,
+  sorted keys and no spaces, without what changes with time: the
+  discovery's `expires_at` and `surfaces`, each `seen_at`, `checked_at`
+  and `expires_at` at any depth, each power's `state` and `available`,
+  and `hash` itself. The serving engine's hash is advisory.
+
+  ONE CHANGED SURFACE IS ONE LOGGED MOVE (R-4.10, R-4.11). The same hash
+  writes nothing and logs nothing; a new one is the engine door
+  `publish` on the peer row. At most one changed publication a minute
+  and 60 a day for each peer (R-4.13): a faster one is a 429 with
+  Retry-After, and the 61st of a day writes `refused`. A refused
+  publication (R-4.3) keeps the surface the row has.
+
+  THE MERGE (R-4.4 to R-4.7). `merged` adds each mounted peer's kinds to
+  the well-known document under `{peer}~`, as the caller's grant admits
+  them; router.clj calls it one time, in `well-known`. A dark power is
+  kept in memory from `hello` (R-4.12), never in the publication."
+  (:require [clojure.string :as str]
+            [waymark10.server.invoke :as inv]
+            [waymark10.server.peers :as peers]
+            [waymark10.server.problems :as p]
+            [waymark10.server.store :as store]
+            [waymark10.time :refer [instant-of]]
+            [waymark10.wire :as wire])
+  (:import (java.nio.charset StandardCharsets)
+           (java.security MessageDigest)
+           (java.time Duration Instant)))
+
+(set! *warn-on-reflection* true)
+
+(defn- text [k] (if (keyword? k) (subs (str k) 1) (str k)))
+
+;; ── the hash ───────────────────────────────────────────────────────────
+
+(defn- canonical
+  "`v` with each map's keys as strings, sorted."
+  [v]
+  (cond
+    (map? v) (into (sorted-map) (map (fn [[k x]] [(text k) (canonical x)])) v)
+    (sequential? v) (mapv canonical v)
+    :else v))
+
+(def ^:private timely
+  "The keys that change with time, left out at any depth."
+  #{"seen_at" "checked_at" "expires_at"})
+
+(defn- timeless [v]
+  (cond
+    (map? v) (into (sorted-map) (keep (fn [[k x]] (when-not (timely k) [k (timeless x)]))) v)
+    (sequential? v) (mapv timeless v)
+    :else v))
+
+(defn- unlit
+  "The powers document without the liveness of each power."
+  [powers]
+  (reduce (fn [pw sect]
+            (cond-> pw
+              (map? (get pw sect))
+              (update sect update-vals #(if (map? %) (dissoc % "state" "available") %))))
+          powers ["links" "actions"]))
+
+(defn- sha256 ^String [^String s]
+  (let [bs (.digest (MessageDigest/getInstance "SHA-256") (.getBytes s StandardCharsets/UTF_8))]
+    (apply str (map #(format "%02x" (bit-and (long %) 0xff)) bs))))
+
+(defn hash-of
+  "R-4.9: the sha256 of publication `pub`'s canonical JSON, without what
+  changes with time."
+  [pub]
+  (let [c (canonical pub)]
+    (sha256 (wire/write-json
+             (timeless (cond-> (dissoc c "hash")
+                         (map? (get c "discovery")) (update "discovery" dissoc "expires_at" "surfaces")
+                         (map? (get c "powers")) (update "powers" unlit)))))))
+
+;; ── the publication ───────────────────────────────────────────────────
+
+(defn- names-of
+  "Each kind, domain, power token and tool a publication names."
+  [{:keys [discovery powers]}]
+  (concat (map text (:kinds discovery))
+          (map text (keys (:resources discovery)))
+          (map text (:domains discovery))
+          (for [sect [:links :actions "links" "actions"]
+                [tool e] (get powers sect)
+                n (cons tool (when (map? e) (cons (:token e) (map :capability (:powers e)))))
+                :when (some? n)]
+            (text n))))
+
+(defn refusal
+  "R-4.3: the one sentence a publication is refused with, or nil."
+  [pub]
+  (cond
+    (not= 1 (:protocol pub))
+    "This engine speaks protocol 1 with its peers, and the publication names another."
+
+    (not= "10" (str (:waymark pub)))
+    "This engine is waymark 10, and the publication names another."
+
+    (some #(str/includes? % "~") (names-of pub))
+    "A kind, domain, power token or tool of the publication contains ~, which names a peer's kinds on this engine."))
+
+(defn- refused!
+  "Write `sentence` to peer `id`'s `refused`: a maintenance write, as
+  `seen_at`'s is."
+  [eng id sentence]
+  (let [st (:storage eng)]
+    (store/with-tx st
+      (fn [tx]
+        (when-some [row (store/load-row st tx :peer (str id) {:for-update true})]
+          (when-not (= sentence (get-in row [:data :refused]))
+            (store/maintain! :stamp st tx :peer (str id)
+                             (assoc (:data row) :refused sentence)
+                             (:next-flip-at row))))))))
+
+(def per-day
+  "How many changed publications one peer makes in a day (R-4.13)."
+  60)
+
+(def every-seconds
+  "How many seconds apart two changed publications of one peer are."
+  60)
+
+(defonce ^:private taken
+  ;; peer id → the instants of its changed publications taken, oldest first
+  (atom {}))
+
+(defn- slow! [secs why]
+  (throw (p/problem :rate-limited 429 "Too many publications"
+                    {:detail why
+                     :waymark10/headers {"Retry-After" (str (max 1 (long secs)))}})))
+
+(defn- take-one!
+  "Take one changed publication of peer `id` at `now`, or throw the 429
+  of R-4.13."
+  [eng id ^Instant now]
+  (let [day-ago (.minusSeconds now 86400)
+        recent (filterv #(.isAfter ^Instant % day-ago) (get @taken (str id)))
+        ^Instant last (peek recent)]
+    (cond
+      (and last (.isAfter last (.minusSeconds now (long every-seconds))))
+      (slow! (- (long every-seconds) (.getSeconds (Duration/between last now)))
+             "This peer published a changed surface less than a minute ago; send the latest one after Retry-After.")
+
+      (>= (count recent) (long per-day))
+      (let [why "This peer published 60 changed surfaces within a day; the last good one is kept."]
+        (refused! eng id why)
+        (slow! (.getSeconds (Duration/between now (.plusSeconds ^Instant (first recent) 86400))) why))
+
+      :else
+      (swap! taken assoc (str id) (conj recent now)))))
+
+(defn publish!
+  "The judgment of PUT /api/-/peers/{id}/surface (R-4.1, R-4.3, R-4.10,
+  R-4.11, R-4.13): publication `pub` from peer `row` at `now` → {:peer
+  :outcome}. Throws the 422 or the 429."
+  [eng row pub now]
+  (let [id (str (:id row))
+        now (or (instant-of now) (Instant/now))
+        answer (fn [outcome] {:peer (get-in row [:data :name]) :outcome outcome})]
+    (when-some [why (refusal pub)]
+      (refused! eng id why)
+      (throw (p/problem :invalid 422 "Publication refused" {:detail why})))
+    (let [h (hash-of pub)]
+      (if (= h (get-in row [:data :surface_hash]))
+        (answer "unchanged")
+        (do (take-one! eng id now)
+            (inv/invoke! eng :peer id :publish
+                         {:surface (wire/write-json pub) :surface_hash h}
+                         {:principal peers/engine-actor})
+            (answer "mirrored"))))))
+
+;; ── dark doors ────────────────────────────────────────────────────────
+
+(defn dark-of
+  "The tools peer `id` last said are dark (R-4.12), from memory."
+  [id]
+  (get @peers/dark (str id) #{}))
+
+(defn lit
+  "Power `entry` of `tool` from peer `row`, as this engine lists it: a
+  dark one with available false and its reason (R-4.12)."
+  [row tool entry]
+  (if (contains? (dark-of (:id row)) (text tool))
+    (assoc entry :available false
+           :reason (str "The server of this power on " (get-in row [:data :name]) " is dark."))
+    entry))
+
+;; ── the merge ─────────────────────────────────────────────────────────
+
+(defn- now-of ^Instant [eng]
+  (or (some-> (:now-fn eng) (#(%)) instant-of) (Instant/now)))
+
+(defn- mounted
+  "Each peer that mounts here and holds a surface, as [row publication].
+  A peer that never published, or is retired, lists nothing (R-4.7)."
+  [eng]
+  (if-not (contains? (inv/resources eng) :peer)
+    []
+    (let [st (:storage eng)]
+      (vec (for [row (vec (store/with-tx st #(store/query-rows st % :peer {} {:limit 500})))
+                 :when (contains? #{"live" "paused"} (some-> (:state row) name))
+                 :when (true? (get-in row [:data :mount]))
+                 :let [s (some-> (get-in row [:data :surface]) str not-empty)
+                       pub (when s (try (wire/read-json s) (catch Exception _ nil)))]
+                 :when (map? pub)]
+             [row pub])))))
+
+(defn- via
+  "R-6.1, R-6.2: an href under /api/, through the peer; any other, nil."
+  [peer href]
+  (when (and (string? href) (str/starts-with? href "/api/"))
+    (str "/api/-/via/" peer "/" (subs href 5))))
+
+(defn- remote-names
+  "`v` with each href through the peer, and each `kind` the peer serves
+  with its prefix, at any depth (§ 6). Prose stays as written."
+  [v peer served]
+  (cond
+    (map? v)
+    (into {} (keep (fn [[k x]]
+                     (case (text k)
+                       "href" (when-some [h (via peer x)] [k h])
+                       "kind" [k (if (contains? served (text x)) (str peer "~" (text x)) x)]
+                       [k (remote-names x peer served)])))
+          v)
+    (sequential? v) (mapv #(remote-names % peer served) v)
+    :else v))
+
+(defn- admits? [vis k]
+  (or (nil? vis) (:vocabulary-open? vis) (boolean ((:kind? vis) k))))
+
+(defn- with-peer
+  "`doc` with the kinds of one peer that `vis` admits (R-4.4, R-4.5)."
+  [doc vis now [row pub]]
+  (let [pn (str (get-in row [:data :name]))
+        pre #(str pn "~" (text %))
+        disc (:discovery pub)
+        served (set (map text (:kinds disc)))
+        ks (filterv #(admits? vis (keyword (pre %))) (sort served))
+        own (set ks)
+        link {:name pn
+              :state (if (= "connected" (peers/link-of row now)) "connected" "away")
+              :seen_at (get-in row [:data :seen_at])}
+        entry (fn [k]
+                (let [e (remote-names (get-in disc [:resources (keyword k)]) pn served)]
+                  (cond-> (assoc e :peer link)
+                    (:domain e) (update :domain pre))))]
+    (if (empty? ks)
+      doc
+      (cond-> (-> doc
+                  (update :kinds #(vec (sort (into (vec %) (map pre) ks))))
+                  (update :resources #(into (or % (sorted-map)) (map (juxt pre entry)) ks)))
+        (seq (:domains disc))
+        (update :domains #(vec (sort (distinct (into (vec %) (map pre) (:domains disc))))))
+
+        (some own (map text (:decisions disc)))
+        (update :decisions #(vec (sort (into (vec %) (comp (map text) (filter own) (map pre))
+                                             (:decisions disc)))))))))
+
+(defn merged
+  "R-4.5: the well-known document `doc`, as `vis` reads it, with the
+  kinds of each peer that publishes here. router.clj's one call."
+  [eng vis doc]
+  (let [now (now-of eng)]
+    (reduce #(with-peer %1 vis now %2) doc (mounted eng))))

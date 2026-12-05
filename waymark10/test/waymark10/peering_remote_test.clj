@@ -1,0 +1,177 @@
+(ns waymark10.peering-remote-test
+  "The surface (docs/spec-peering.md § 4, piece 4): two engines in one
+  JVM, paired as peers_test pairs them. The laptop serves its tickets
+  to the hosted engine, whose discovery lists laptop~ticket; a power
+  that goes dark ten times makes no publication and no log entry; a
+  changed surface is one logged move."
+  (:require [clojure.test :refer [deftest is testing]]
+            [waymark10.resource :as r]
+            [waymark10.server.engine :as engine]
+            [waymark10.server.invoke :as inv]
+            [waymark10.server.peer-surface :as surface]
+            [waymark10.server.peering.remote :as remote]
+            [waymark10.server.peers :as peers]
+            [waymark10.server.store.memory :as memory]
+            [waymark10.test.db]
+            [waymark10.types :as t]
+            [waymark10.wire :as wire])
+  (:import (java.time Instant)))
+
+(def ^:private colton (t/principal {:id "colton" :display "Colton"}))
+
+(def ^:private sam (t/principal {:id "sam" :display "Sam"}))
+
+(def ^:private scope [{:kind "ticket" :actions []}])
+
+(def ^:private ticket
+  (r/resource
+   {:kind :ticket
+    :plural "tickets"
+    :states [:open :closed]
+    :initial :open
+    :terminal #{:closed}
+    :summary "{data.title} · {state}"
+    :schema [:map [:title [:string {:min 1 :max 60}]]]
+    :filterable {:state #{:eq :in}}
+    :actions
+    {:close {:from #{:open} :to :closed
+             :safety {:idempotent true :reversible false :confirm false
+                      :one-way "Closing is acknowledged."}
+             :display {:label "Close" :order 1 :description "Close this ticket"}}}}))
+
+(def ^:private counter (atom 0))
+
+(defn- engine-at
+  "A fresh engine with tickets, reachable from the other at its own url."
+  []
+  (let [url (str "http://localhost:" (+ 7300 (swap! counter inc)))
+        eng (engine/engine {:storage (memory/storage) :resources [ticket]})]
+    (swap! peers/handlers assoc url (engine/handler eng))
+    {:eng eng :url url}))
+
+(defn- holding!
+  "Give `p` a live grant of `scope` on `eng`: the owner's bound (R-10.8)."
+  [eng p scope]
+  (let [g (:row (inv/create! eng :grant {:audience (:id p) :scope scope} {:principal sam}))]
+    (inv/invoke! eng :grant (str (:id g)) :accept {} {:principal p})))
+
+(defn- served-pair
+  "The two steps of R-1.32, and the laptop's person approves its serve
+  part. → {:hosted :laptop :hid :lid}."
+  []
+  (let [{hosted :eng hosted-url :url} (engine-at)
+        {laptop :eng} (engine-at)
+        h (:row (inv/create! hosted :peer {:name "laptop" :mount true :serve false}
+                             {:principal colton}))
+        _ (holding! laptop colton scope)
+        l (:row (inv/create! laptop :peer {:name "hosted" :url hosted-url
+                                           :pairing_code (get-in h [:data :pairing_code])
+                                           :mount false :serve true :serve_scope scope}
+                             {:principal colton}))
+        lid (str (:id l))]
+    (inv/invoke! laptop :peer lid :approve {} {:principal colton})
+    {:hosted hosted :laptop laptop :hid (str (:id h)) :lid lid}))
+
+(defn- discovery-of [eng]
+  (some-> ((engine/handler eng) {:request-method :get
+                                 :uri "/api/.well-known/waymark"
+                                 :headers {"x-waymark-principal" "colton"}})
+          :body wire/read-json))
+
+(defn- refusal [thunk]
+  (try (thunk) nil
+       (catch clojure.lang.ExceptionInfo e (ex-data e))))
+
+(defn- publication
+  "A publication whose powers are `tools`, each in `state`, with times
+  that change on each call."
+  [tools state]
+  {:protocol 1
+   :waymark "10"
+   :discovery {:waymark "10"
+               :kinds ["ticket"]
+               :resources {:ticket {:href "/api/tickets" :actions ["close"]}}
+               :expires_at (str (Instant/now))}
+   :powers {:links (into {} (map (fn [tool]
+                                   [tool {:token "mail.read"
+                                          :state state
+                                          :available (= "serving" state)
+                                          :checked_at (str (Instant/now))}]))
+                         tools)
+            :actions {}}})
+
+(defn- publish-moves
+  "How many `publish` moves `thunk` makes."
+  [thunk]
+  (let [n (atom 0)
+        invoke inv/invoke!]
+    (with-redefs [inv/invoke! (fn [& args]
+                                (when (= :publish (nth args 3 nil)) (swap! n inc))
+                                (apply invoke args))]
+      (thunk))
+    @n))
+
+(deftest the-local-discovery-lists-the-remote-kinds
+  (let [{:keys [hosted laptop lid]} (served-pair)]
+    (testing "the laptop publishes what peer:<id> may read (R-4.1, R-4.2)"
+      (let [{:keys [status body]} (remote/publish! laptop lid)]
+        (is (= 200 status) (pr-str body))
+        (is (= "mirrored" (:outcome body)))
+        (is (= "laptop" (:peer body)))))
+    (testing "an unchanged surface is not sent again"
+      (is (nil? (remote/publish! laptop lid))))
+    (testing "sent again, the same surface is unchanged (R-4.10)"
+      (is (= "unchanged" (get-in (remote/publish! laptop lid true) [:body :outcome]))))
+    (testing "the hosted engine's discovery lists laptop~ticket (R-4.5)"
+      (let [doc (discovery-of hosted)
+            e (get-in doc [:resources (keyword "laptop~ticket")])]
+        (is (some #{"laptop~ticket"} (:kinds doc)) (pr-str (:kinds doc)))
+        (is (some #{"ticket"} (:kinds doc)) "its own kinds stay")
+        (is (= "/api/-/via/laptop/tickets" (:href e)))
+        (is (= "laptop" (get-in e [:peer :name])))
+        (is (= "connected" (get-in e [:peer :state])))))
+    (testing "hello names the dark doors, kept in memory (R-4.12)"
+      (let [{:keys [status body]} (peers/hello! laptop lid)]
+        (is (= 200 status) (pr-str body))
+        (is (= [] (:dark body)))
+        (is (= #{} (surface/dark-of lid)))))))
+
+(deftest a-power-that-goes-dark-ten-times-makes-no-publication
+  (let [{:keys [hosted hid]} (served-pair)
+        row #(peers/peer-row hosted hid)
+        t0 (Instant/now)
+        first-answer (surface/publish! hosted (row) (publication ["mail__read"] "serving") t0)
+        hash0 (get-in (row) [:data :surface_hash])
+        moves (publish-moves
+               #(doseq [i (range 10)]
+                  (is (= "unchanged"
+                         (:outcome (surface/publish! hosted (row)
+                                                     (publication ["mail__read"] (if (even? i) "dark" "serving"))
+                                                     (.plusSeconds t0 (* 61 (inc i)))))))))]
+    (is (= "mirrored" (:outcome first-answer)))
+    (is (string? hash0))
+    (is (zero? moves) "no publication, so no log entry")
+    (is (= hash0 (get-in (row) [:data :surface_hash])))))
+
+(deftest a-changed-surface-is-one-logged-move
+  (let [{:keys [hosted hid]} (served-pair)
+        row #(peers/peer-row hosted hid)
+        t0 (Instant/now)
+        two (publication ["mail__read" "mail__send"] "serving")]
+    (surface/publish! hosted (row) (publication ["mail__read"] "serving") t0)
+    (testing "a new surface within the minute is a 429 with Retry-After (R-4.13)"
+      (let [e (refusal #(surface/publish! hosted (row) two (.plusSeconds t0 10)))]
+        (is (= 429 (:status e)) (pr-str e))
+        (is (some? (get-in e [:waymark10/headers "Retry-After"])))))
+    (testing "after the minute it is one logged move (R-4.11)"
+      (let [moves (publish-moves
+                   #(is (= "mirrored" (:outcome (surface/publish! hosted (row) two (.plusSeconds t0 61))))))]
+        (is (= 1 moves))
+        (is (some? (get-in (row) [:data :surface_at])))))
+    (testing "a publication that names ~ is refused, and the surface stays (R-4.3)"
+      (let [before (get-in (row) [:data :surface_hash])
+            e (refusal #(surface/publish! hosted (row) (publication ["far~mail"] "serving")
+                                          (.plusSeconds t0 200)))]
+        (is (= 422 (:status e)) (pr-str e))
+        (is (= before (get-in (row) [:data :surface_hash])))
+        (is (some? (get-in (row) [:data :refused])))))))
