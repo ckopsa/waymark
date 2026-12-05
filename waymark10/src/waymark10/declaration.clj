@@ -165,6 +165,9 @@
    ;; the roll-back door and its derived :touches — a spelling, never
    ;; a mechanism, resolved ahead of :decision and :flow
    :process
+   ;; an outside principal's approval lifecycle (docs/spec-peering.md
+   ;; § 1.3): one key a server namespace expands (expand-keys below)
+   :outside-principal
    ;; who sees their OWN rows of this kind with no grant at all
    ;; (spec-decision-kind seam 2): the negotiation courtesy that used
    ;; to be a literal set of kind names in grants.clj, relocated to
@@ -574,3 +577,39 @@
                   :message (me/error-message e)}
                  action-keys "action"))))
   a)
+
+;; ── the keys a server namespace expands (spec-peering R-1.17d) ──────
+
+(def ^:private key-homes
+  "Each declaration key a namespace outside this layer expands, and that
+  namespace. The expander registers itself when it loads, so neither
+  this namespace nor waymark10.resource requires a server namespace."
+  {:outside-principal "waymark10.server.outside-principal"})
+
+(defonce ^:private key-expanders (atom {}))
+
+(defn register-key!
+  "Register `expand`, a fn of the authored map, as the expansion of the
+  declaration key `k`. Its namespace calls it when it loads."
+  [k expand]
+  (when-not (contains? key-homes k)
+    (throw (t/definition-error
+            (str "register-key!: " (pr-str k) " is no key a namespace expands; they are "
+                 (vec (sort (keys key-homes)))))))
+  (swap! key-expanders assoc k expand)
+  k)
+
+(defn expand-keys
+  "The authored map with each registered key expanded: normalize-resource
+  runs it at the step it expands :decision. A key whose expander is not
+  loaded refuses, naming the namespace to require."
+  [rmap]
+  (reduce-kv (fn [r k home]
+               (cond
+                 (not (contains? r k)) r
+                 (get @key-expanders k) ((get @key-expanders k) r)
+                 :else (throw (t/definition-error
+                               (str (some-> (:kind r) name) " " k ": require " home
+                                    " before this kind")
+                               {:check :declaration :path [k]}))))
+             rmap key-homes))
