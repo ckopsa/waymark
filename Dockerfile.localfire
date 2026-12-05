@@ -46,9 +46,12 @@ WORKDIR /app/localfire
 
 # Dependency layer: deps.edn first, so a source-only change never
 # re-downloads the world.
+# mcpclient is a :local/root of localfire/deps.edn, at ../mcpclient.
+COPY --chown=localfire:localfire mcpclient/deps.edn /app/mcpclient/deps.edn
 COPY --chown=localfire:localfire localfire/deps.edn deps.edn
 RUN HOME=/app clojure -P -M:serve
 
+COPY --chown=localfire:localfire mcpclient/src/ /app/mcpclient/src/
 COPY --chown=localfire:localfire localfire/src/ src/
 
 # The seat place, baked in: the image moves with every change to seat/,
