@@ -198,31 +198,47 @@
                               (remove (fn [e] (some #(grants/entry-within-surface? e %) surfaces))))
                      scope))))
 
+(defn- member-id
+  "The id of the member row the person `p` is: the row of their id, or
+  the row a binding stamped with it as `subject` — grants/member-audience's
+  answer, read through the ctx's hooks. It differs from the principal id
+  for a person bound by subject. nil for an agent, a system actor and
+  anyone without a member row."
+  [p ctx]
+  (when-not (contains? #{:agent :system} (:type p))
+    (when-some [pid (some-> (:id p) str not-empty)]
+      (some-> (or (when-some [rd (:read ctx)] (rd :member pid))
+                  (when-some [fd (:find ctx)]
+                    (first (fd :member {:subject pid} {:limit 1}))))
+              :id str not-empty))))
+
 (defn- live-scopes
-  "The scopes of the live grants `audience` holds: accepted, and not
-  past their end. nil for a probe ctx with no :find hook: decline to
-  guess."
-  [audience ctx]
+  "The scopes of the live grants addressed to any of `audiences`:
+  accepted, and not past their end. nil for a probe ctx with no :find
+  hook: decline to guess."
+  [audiences ctx]
   (when (:find ctx)
     (let [now (:now ctx)]
       (into []
-            (comp (filter (fn [g]
+            (comp (mapcat #((:find ctx) :grant {:audience %} {:limit 100}))
+                  (filter (fn [g]
                             (and (= :accepted (some-> (:state g) keyword))
                                  (let [exp (get-in g [:data :expires_at])]
                                    (or (nil? exp) (neg? (compare now exp)))))))
                   (map #(vec (get-in % [:data :scope]))))
-            ((:find ctx) :grant {:audience audience} {:limit 100})))))
+            audiences))))
 
 (defn- serve-bound
-  "The scopes that bound a serve scope `me` approves (R-10.8): those of
-  the live grants `me` holds; and for a PERSON who holds none, the one
+  "The scopes that bound a serve scope the approver approves (R-10.8):
+  those of the live grants addressed to any of `audiences` (their
+  principal id and their member id); and for a PERSON who holds none, the one
   scope their roles give them (`roles/role-scope-in`), so an owner who
   sees every kind by role serves what they see. No grant never means
   every kind by itself: a member whose role sees only tickets serves
   only tickets. Any other principal with no live grant holds nothing,
   as before. nil for a probe ctx with no :find hook."
-  [me ctx]
-  (when-some [held (live-scopes me ctx)]
+  [audiences ctx]
+  (when-some [held (live-scopes audiences ctx)]
     (if (and (empty? held) (a-person? ctx))
       (if-some [role (roles/role-scope-in ctx (:principal ctx))]
         [role]
@@ -309,7 +325,10 @@
                                     (if (= me (str (get-in row [:data :created_by])))
                                       (t/deny {:evidence {:four-eyes true}})
                                       (t/allow))
-                                    (if-some [held (serve-bound me ctx)]
+                                    ;; a person bound by subject holds their
+                                    ;; standing grant on their member id
+                                    (if-some [held (serve-bound (distinct (keep identity [me (member-id (:principal ctx) ctx)]))
+                                                                ctx)]
                                       (if-some [beyond (scope-beyond (get-in row [:data field]) held)]
                                         (t/deny {:evidence {:beyond (mapv :kind beyond)}})
                                         (t/allow))
