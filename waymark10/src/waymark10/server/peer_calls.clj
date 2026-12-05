@@ -1,0 +1,366 @@
+(ns waymark10.server.peer-calls
+  "The link between two paired engines (docs/spec-peering.md § 2, piece
+  5a): the forward, its limits and its problems on the engine that
+  mounts; the run of one call through this engine's own router on the
+  engine that serves.
+
+  TWO MODES, ONE ANSWER (R-2.13). The mounting engine forwards DIRECTLY,
+  signed, to the other engine's `/forward` when its row has the other's
+  `url` (R-2.12). Otherwise it puts the call on the peer's queue —
+  `relay_calls.clj` with no change, keyed by the peer id (R-2.8) — where
+  the serving engine's long poll takes it (R-2.4) and its answer lands,
+  the first one winning (R-2.5).
+
+  NOTHING ELSE CROSSES. Headers pass by the allow lists of R-2.6, in
+  each direction and on each side: a credential or a session never
+  does. The serving engine runs a call AS peer:<id> WITH THE SERVE
+  GRANT, at most 8 at a time (R-2.7), and refuses it for a row that is
+  not live or wears no approved serve grant.
+
+  IN MEMORY, as the relay's calls are: a forward does not outlive the
+  caller that waits on it."
+  (:require [clojure.string :as str]
+            [waymark10.server.grants :as grants]
+            [waymark10.server.outside-principal :as op]
+            [waymark10.server.peers :as peers]
+            [waymark10.server.problems :as p]
+            [waymark10.server.relay-calls :as relay-calls]
+            [waymark10.server.secrets :as secrets]
+            [waymark10.time :refer [instant-of]]
+            [waymark10.wire :as wire])
+  (:import (java.io InputStream)
+           (java.nio.charset StandardCharsets)
+           (java.time Instant)
+           (java.util.concurrent Semaphore)))
+
+(set! *warn-on-reflection* true)
+
+;; ── the limits (R-2.7, R-2.9, R-2.10) ──────────────────────────────────
+
+(def ^:dynamic *answer-ms*
+  "How long the mounting engine waits for an answer."
+  30000)
+
+(def ^:dynamic *max-waiting*
+  "How many forwards may wait on one peer at the same time."
+  256)
+
+(def max-request-bytes
+  "The largest request body the mounting engine forwards."
+  (* 1024 1024))
+
+(def max-answer-bytes
+  "The largest answer body the serving engine sends."
+  (* 4 1024 1024))
+
+(def running-at-once
+  "How many calls of one peer the serving engine runs at the same time."
+  8)
+
+(def away-seconds
+  "How long since the other engine was heard before it is away."
+  60)
+
+;; ── the headers (R-2.6) ────────────────────────────────────────────────
+
+(def to-serving
+  "The headers that cross to the serving engine."
+  #{"content-type" "accept" "if-match" "if-none-match" "idempotency-key"
+    "waymark-acknowledge" "waymark-confirm" "prefer"})
+
+(def back
+  "The headers that cross back, beside every `waymark-*` one."
+  #{"content-type" "etag" "location" "link" "retry-after"})
+
+(def never
+  "The headers that never cross: credentials and sessions."
+  #{"authorization" "cookie" "set-cookie" "x-waymark-grant" "x-waymark-as"})
+
+(defn- crossing [allowed? headers]
+  (into {}
+        (keep (fn [[k v]]
+                (let [n (str/lower-case (if (keyword? k) (name k) (str k)))]
+                  (when (and (some? v) (not (never n)) (allowed? n))
+                    [n (str v)]))))
+        headers))
+
+(defn headers-to-serving
+  "`headers` as they may cross to the serving engine, names in lower case."
+  [headers]
+  (crossing to-serving headers))
+
+(defn headers-back
+  "`headers` as they may cross back to the mounting engine."
+  [headers]
+  (crossing #(or (contains? back %) (str/starts-with? % "waymark-")) headers))
+
+;; ── the pieces ─────────────────────────────────────────────────────────
+
+(defn- text-of ^String [b]
+  (cond
+    (nil? b) nil
+    (string? b) b
+    (bytes? b) (String. ^bytes b StandardCharsets/UTF_8)
+    (instance? InputStream b) (slurp b :encoding "UTF-8")
+    :else (str b)))
+
+(defn- size-of ^long [^String s]
+  (if s (alength (.getBytes s StandardCharsets/UTF_8)) 0))
+
+(defn- now-of ^Instant [eng]
+  (or (some-> (:now-fn eng) (apply []) instant-of) (Instant/now)))
+
+(defn- peer-name [row]
+  (get-in row [:data :name]))
+
+(defn- answer-of
+  "A problem as the answer a forward gives."
+  [e]
+  (let [{:keys [status headers body]} (p/->response e)]
+    {:status status :headers (headers-back headers) :body body}))
+
+(defn- problem [type status title data]
+  (answer-of (p/problem type status title data)))
+
+(defn- away [row]
+  (problem :peer-away 503 "The peer is away"
+           {:detail (str "The engine of peer " (peer-name row)
+                         " was not heard from in the last minute, so the call was not sent.")
+            :peer (peer-name row)
+            :seen_at (get-in row [:data :seen_at])}))
+
+(defn- timed-out [row]
+  (problem :peer-timeout 504 "The peer did not answer"
+           {:detail (str "The engine of peer " (peer-name row) " gave no answer in "
+                         (quot (long *answer-ms*) 1000) " seconds, and the call is forgotten.")
+            :peer (peer-name row)}))
+
+(defn- busy [row]
+  (problem :peer-busy 503 "The peer is busy"
+           {:detail (str *max-waiting* " calls wait on peer " (peer-name row)
+                         " already; send this one again in 5 seconds.")
+            :peer (peer-name row)
+            :waymark10/headers {"Retry-After" "5"}}))
+
+(defn away?
+  "Was the other engine of `row` not heard from in the last minute, or
+  never (R-2.10)?"
+  [row ^Instant now]
+  (let [seen (instant-of (get-in row [:data :seen_at]))]
+    (or (nil? seen) (.isBefore ^Instant seen (.minusSeconds now (long away-seconds))))))
+
+(defn- direct? [row]
+  (not (str/blank? (str (get-in row [:data :url])))))
+
+(defn- own-key [eng row]
+  (some->> (get-in row [:data :own_key]) str not-empty (secrets/value-of eng) :value peers/private-key))
+
+;; ── the mounting engine ────────────────────────────────────────────────
+
+(defonce ^:private waiting
+  ;; peer id → how many forwards wait on it now (R-2.9)
+  (atom {}))
+
+(defn- take-place! [id]
+  (let [k (str id)
+        most (long *max-waiting*)
+        [before _] (swap-vals! waiting
+                               (fn [m]
+                                 (if (< (long (get m k 0)) most)
+                                   (update m k (fnil inc 0))
+                                   m)))]
+    (< (long (get before k 0)) most)))
+
+(defn- leave-place! [id]
+  (swap! waiting update (str id) (fnil dec 1))
+  nil)
+
+(defn call-of
+  "`request` as the call of R-2.4, without its id: the headers that may
+  cross, the body as a string or nil."
+  [{:keys [method path query headers body caller]}]
+  (cond-> {:type "request"
+           :method (str/upper-case (name method))
+           :path (str path)
+           :query (some-> query str not-empty)
+           :headers (headers-to-serving headers)
+           :body (text-of body)}
+    caller (assoc :caller caller)))
+
+(defn- landed
+  "The answer of R-2.5, read: the headers that may cross back."
+  [answer]
+  (if (and (map? answer) (integer? (:status answer)))
+    {:status (long (:status answer))
+     :headers (headers-back (:headers answer))
+     :body (text-of (:body answer))}
+    (problem :peer-bad-answer 502 "The peer's answer does not read"
+             {:detail "The other engine's answer is not {status, headers, body}."})))
+
+(defn- json-of [s]
+  (try (wire/read-json (str s)) (catch Exception _ nil)))
+
+(defn- direct!
+  "The call, signed, to the other engine's /forward (R-2.12)."
+  [eng row call]
+  (let [d (:data row)
+        k (own-key eng row)]
+    (if-not (and k (:remote_id d))
+      (away row)
+      (let [f (future (peers/send! (str (:url d)) :post
+                                   (str "/api/-/peers/" (:remote_id d) "/forward")
+                                   k (wire/write-json call)))
+            resp (deref f *answer-ms* ::late)]
+        (cond
+          (= ::late resp) (do (future-cancel f) (timed-out row))
+          (zero? (long (or (:status resp) 0))) (away row)
+          (peers/ok? resp) (do (peers/seen! eng (:id row) (now-of eng))
+                               (landed (json-of (:body resp))))
+          ;; the serving engine refused the request itself: its 401 or
+          ;; its 422, as it said it
+          :else {:status (:status resp)
+                 :headers (headers-back (:headers resp))
+                 :body (text-of (:body resp))})))))
+
+(defn- poll!
+  "The call on the peer's queue, for the serving engine's long poll
+  (R-2.4); its first answer, or the timeout."
+  [row call]
+  (let [{cid :id answer :answer} (relay-calls/offer! (:id row) call)
+        got (deref answer *answer-ms* ::late)]
+    (if (= ::late got)
+      (do (relay-calls/forget! cid) (timed-out row))
+      (landed got))))
+
+(defn forward!
+  "Forward `request` — {:method :path :query :headers :body :caller}, the
+  path the serving engine's own — to peer `id`, and give its answer:
+  {:status :headers :body}, the body a string or nil. Direct when the
+  row has the other engine's url, through the long poll when it does not
+  (R-2.13); the two answer alike.
+
+  IT JUDGES THE LINK, AND ONLY THE LINK: that the row is live, the size
+  of the body (413 over 1 MiB), whether the other engine is away (503
+  `peer-away`), how many calls wait (503 `peer-busy`), the 30 seconds
+  (504 `peer-timeout`), and which headers cross. It does NOT judge the
+  caller — who may forward, or what they may read or do there: the
+  mount and the local grant judge that before this is called, and the
+  serving engine judges the call under its own law, as peer:<id> with
+  the serve grant. Every answer it gives is a value; it throws nothing."
+  [eng id request]
+  (let [row (peers/peer-row eng id)
+        st (some-> (:state row) name)
+        call (call-of request)
+        size (size-of (:body call))]
+    (cond
+      (nil? row) (answer-of (p/not-found :peer (str id)))
+
+      (not= "live" st)
+      (problem :peer-not-live 409 "The peer is not live"
+               {:detail (str "Peer " (peer-name row) " is " st ", so no call is forwarded to it.")
+                :peer (peer-name row)})
+
+      (> size (long max-request-bytes))
+      (problem :peer-request-too-large 413 "The request is too large"
+               {:detail "A request forwarded to a peer carries at most 1 MiB of body."
+                :size size :limit max-request-bytes})
+
+      (and (not (direct? row)) (away? row (now-of eng))) (away row)
+
+      (not (take-place! id)) (busy row)
+
+      :else
+      (try
+        (if (direct? row) (direct! eng row call) (poll! row call))
+        (finally (leave-place! id))))))
+
+;; ── the serving engine ─────────────────────────────────────────────────
+
+(defonce ^:private slots
+  ;; peer id → the Semaphore of the calls this engine runs for it (R-2.7)
+  (atom {}))
+
+(defn- slots-of ^Semaphore [id]
+  (let [k (str id)]
+    (or (get @slots k)
+        (get (swap! slots (fn [m] (if (contains? m k) m (assoc m k (Semaphore. (int running-at-once) true)))))
+             k))))
+
+(defn serve-visibility
+  "What peer `row` may do here: its serve grant's visibility, or nil when
+  it may do nothing — the row is not live, its serve part is off, or its
+  serve grant is not active."
+  [eng row]
+  (when (and (= "live" (some-> (:state row) name)) (true? (get-in row [:data :serve])))
+    (when-some [gid (some-> (get-in row [:data :serve_grant]) str not-empty)]
+      (when (= :active (:standing (grants/grant-standing eng gid)))
+        (grants/visibility eng gid (op/principal peers/principal-prefix row))))))
+
+(defonce ^:private handlers
+  ;; identity hash of an engine → [the engine, its ring handler]
+  (atom {}))
+
+(defn- handler-of
+  "The engine's own ring handler, made once. Resolved at run time: the
+  engine namespace reaches this one through its modules."
+  [eng]
+  (let [k (System/identityHashCode eng)
+        [e h] (get @handlers k)]
+    (if (identical? e eng)
+      h
+      (let [h ((requiring-resolve 'waymark10.server.engine/handler) eng)]
+        (swap! handlers assoc k [eng h])
+        h))))
+
+(defn- run-locally
+  "`call` through this engine's router, in memory, as peer:<id> with
+  `vis` → the answer of R-2.5."
+  [eng row vis call]
+  (let [[uri q] (str/split (str (:path call)) #"\?" 2)
+        query (or (some-> (:query call) str not-empty) q)
+        resp ((handler-of eng)
+              (cond-> {:request-method (keyword (str/lower-case (str (:method call))))
+                       :uri uri
+                       :headers (headers-to-serving (:headers call))
+                       :waymark10/peer-call {:principal (op/principal peers/principal-prefix row)
+                                             :visibility vis}}
+                query (assoc :query-string query)
+                (some? (:body call)) (assoc :body (text-of (:body call)))))]
+    {:status (:status resp)
+     :headers (headers-back (:headers resp))
+     :body (text-of (:body resp))}))
+
+(defn serve!
+  "Run `call`, which peer `id` sent, through this engine's own router as
+  peer:<id> with its serve grant (R-2.7) → the answer of R-2.5. A row
+  that is not live, or wears no approved serve grant, gets a 403 and
+  nothing runs. At most 8 calls of one peer run at the same time; the
+  others wait here. An answer body over 4 MiB is not sent: a 502
+  `peer-answer-too-large` with its size is."
+  [eng id call]
+  (let [row (peers/peer-row eng id)
+        vis (when row (serve-visibility eng row))
+        st (some-> (:state row) name)]
+    (if-not vis
+      (problem :peer-not-served 403 "This engine does not serve the peer"
+               {:detail (cond
+                          (nil? row) "No peer has this id."
+                          (not= "live" st) (str "This peer is " st ", so this engine runs no call for it.")
+                          :else "This peer has no approved serve grant, so this engine runs no call for it.")
+                :peer (peer-name row)})
+      (let [sem (slots-of id)]
+        (.acquire sem)
+        (try
+          (let [answer (run-locally eng row vis call)
+                size (size-of (:body answer))]
+            (if (> size (long max-answer-bytes))
+              (problem :peer-answer-too-large 502 "The answer is too large"
+                       {:detail "An answer sent to a peer carries at most 4 MiB of body."
+                        :size size :limit max-answer-bytes})
+              answer))
+          (catch Exception e
+            (if (p/problem? e)
+              (answer-of e)
+              (problem :peer-call-failed 502 "The call failed here"
+                       {:detail (str "The call failed on this engine: " (or (ex-message e) (str e)))})))
+          (finally (.release sem)))))))

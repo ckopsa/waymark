@@ -2408,13 +2408,21 @@
   403 suspended) project like any problem."
   [handler eng]
   (fn [req]
-    (let [principal (or (oidc/resolve-principal (:oidc eng) (:headers req))
+    ;; a peer's call, run in memory by peer-calls/serve! (R-2.7): its
+    ;; principal and its serve grant's visibility ride the request map,
+    ;; which no socket can write, and no header, session or member
+    ;; gate is read for it
+    (let [inside (:waymark10/peer-call req)
+          principal (or (:principal inside)
+                        (oidc/resolve-principal (:oidc eng) (:headers req))
                         (oidc-rp/resolve-session (:oidc eng) req)
                         (solo-admits eng (dev-principal (:headers req))))
           ;; batch B (flagged): a presented invite token rides into the
           ;; gate — first authenticated sight binds an invited member
-          principal (members/gate! eng principal
-                                   (get-in req [:headers "x-waymark-invite"]))
+          principal (if inside
+                      principal
+                      (members/gate! eng principal
+                                     (get-in req [:headers "x-waymark-invite"])))
           ;; the seat's view is the connector's alone: a delegate that
           ;; presents a seat's grant here is refused by name, before
           ;; anything is resolved or stamped for the seat
@@ -2423,7 +2431,9 @@
                        (grants/seat-grant-of-another?
                         eng (get-in req [:headers "x-waymark-grant"]) principal))
               (throw (seat-door-is-the-connector)))
-          vis (if-some [gid (or (get-in req [:headers "x-waymark-grant"])
+          vis (if inside
+                (:visibility inside)
+                (if-some [gid (or (get-in req [:headers "x-waymark-grant"])
                                 ;; the guest door's worn scope rides
                                 ;; the session (oidc-rp); the header,
                                 ;; deliberately presented, still wins
@@ -2443,7 +2453,7 @@
                 ;; which is also why the delegate's worn grant
                 ;; (spec-connector-door § 3) is read INSIDE it and
                 ;; not here.
-                (grants/unscoped-visibility eng principal))]
+                (grants/unscoped-visibility eng principal)))]
       ;; the seat's walls, decided by the resolve and WRITTEN here
       ;; (R-7.7): the first request behind a wall raises the halt, the
       ;; first one past it lifts the halt. A seat grant that met
