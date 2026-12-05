@@ -1123,16 +1123,17 @@
 (defn- hint-scan
   "Every matching event after `cursor`, to the log's end or
   `inbox-pages` pages. → [how many, the newest `hint-tail` of them, the
-  last event read]."
+  last event read, whether the log's end was read]."
   [eng match? cursor]
   (loop [cursor cursor pages 1 n 0 tail []]
     (let [rows (log-after eng cursor)
           hits (filterv match? rows)
           n (+ n (count hits))
           tail (vec (take-last hint-tail (into tail hits)))
-          cursor (if-some [r (last rows)] (:id r) cursor)]
-      (if (or (< (count rows) inbox-page) (>= pages inbox-pages))
-        [n tail cursor]
+          cursor (if-some [r (last rows)] (:id r) cursor)
+          end? (< (count rows) inbox-page)]
+      (if (or end? (>= pages inbox-pages))
+        [n tail cursor end?]
         (recur cursor (inc pages) n tail)))))
 
 (defn- hint-clip [s]
@@ -1161,7 +1162,7 @@
   (let [subs (when seat (inbox-subscriptions eng seat))
         from (when (seq subs) (or (:seen prior) (start)))]
     (when from
-      (let [[n tail seen] (hint-scan eng (inbox-match eng seat sitting subs) from)
+      (let [[n tail seen end?] (hint-scan eng (inbox-match eng seat sitting subs) from)
             cue-of (cue-match eng subs)
             cued (some (fn [t] (when-some [c (cue-of t)] [t c])) (rseq tail))
             top (cond
@@ -1176,7 +1177,8 @@
                        :from (if (pos? (long (or (:new prior) 0))) (:from prior) from)
                        :hinted (if grown? total hinted)})
         (when grown?
-          {:new total :top top :pull inbox-path})))))
+          (cond-> {:new total :top top :pull inbox-path}
+            (not end?) (assoc :at_least true)))))))
 
 (defn inbox-hint
   "The hint a sitter's answers carry of what piled up in its seat's
@@ -1185,6 +1187,12 @@
   pull, the newest of them a cue matches (else the newest) with its
   kind, id, summary and cue, and the door that pulls the rest. Never
   the list, so its size is fixed.
+
+  `new` is the count from the last pull through what the hint has read.
+  A read stops at `inbox-pages` pages, so when the last one did not
+  reach the log's end the hint carries `at_least: true`: more may wait
+  than `new` says. Each read adds to the count it kept, so between two
+  pulls `new` only grows (ticket 869cb8bb).
 
   It answers only when `new` has grown past what this sitting was last
   hinted: nothing new is no hint. The inbox is the door's own
@@ -1209,19 +1217,33 @@
   "The most events one `waymark_inbox` answer carries."
   50)
 
+(def ^:private pull-pages-max
+  "The most pages one `waymark_inbox` answer reads while it has found
+  no event (ticket 869cb8bb): a pull far behind the log reads on past
+  `inbox-pages` to its first event or the log's end, and stops here so
+  one call never holds the whole log. 250 pages is 50,000 events."
+  250)
+
 (defn- pull-scan
-  "Every matching event after `cursor`, to the log's end or
-  `inbox-pages` pages. → [events, the last event read, whether the
-  log's end was read]."
+  "Every matching event after `cursor`, to the log's end, or to
+  `inbox-pages` pages once one matched, or to `pull-pages-max` pages
+  while none did. → [events, the last event read, whether the log's end
+  was read]."
   [eng match? cursor]
   (loop [cursor cursor pages 1 hits []]
     (let [rows (log-after eng cursor)
           hits (into hits (filter match?) rows)
           cursor (if-some [r (last rows)] (:id r) cursor)
           end? (< (count rows) inbox-page)]
-      (if (or end? (>= pages inbox-pages))
+      (if (or end? (>= pages (if (seq hits) inbox-pages pull-pages-max)))
         [hits cursor end?]
         (recur cursor (inc pages) hits)))))
+
+(def ^:private pull-read-limit
+  "What `read_limit` says: the pull found no event before its limit of
+  work, and the log goes on."
+  (str "This read reached its limit of work before an event of this inbox "
+       "or the log's end. The next call goes on from `after`."))
 
 (defn- pull-start
   "Where a pull with no `after` begins: where the hint's count began
@@ -1252,7 +1274,10 @@
     (cond-> {:events (mapv #(inbox-line eng cue-of %) shown)
              :after (long cursor)
              :more (boolean more?)}
-      more? (assoc :remaining left))))
+      ;; the count is known only when the read reached the log's end
+      (and end? (pos? left)) (assoc :remaining left)
+      (and (not end?) (pos? left)) (assoc :remaining_at_least left)
+      (and (not end?) (empty? hits)) (assoc :read_limit pull-read-limit))))
 
 (defn inbox-pull
   "What `waymark_inbox` answers for an open sitting (ticket 2a2efae1),
@@ -1260,8 +1285,13 @@
   the seat's inbox names, oldest first, as the inbox door's lines
   (`inbox-match`, `cue-match`, `inbox-line`): after `after`, or after
   the last pull (`pull-start`). At most `limit`, never past
-  `inbox-pull-max`; `more` says when more wait and `remaining` how many
-  this read found. `after` is the cursor the next call goes on from.
+  `inbox-pull-max`; `after` is the cursor the next call goes on from.
+  `more` false means the read reached the log's end: no event waits.
+  `remaining` is how many wait past this answer, there only when the
+  read reached the end and so knows; `remaining_at_least` is a floor
+  when it did not. A read that finds no event reads on to
+  `pull-pages-max` pages; stopping there it carries `read_limit`, so
+  `events: []` with `more: true` never stands alone (ticket 869cb8bb).
   It never waits, and the pull begins the hint's count again
   (`hint-pulled!`)."
   [eng sitting-id {:keys [after limit]}]
@@ -1279,13 +1309,15 @@
   delegate under its grant has pulled before."
   (* 24 60 60 1000))
 
-(defonce ^:private
-  ^{:doc "\"<grant id> <delegate id>\" → the event a chat of that delegate
-  under that grant last pulled through. This process's memory, as
-  `hint-cursors` is: a restart forgets it, and past `hint-sittings-max`
-  entries the table starts over."}
-  chat-reads
-  (atom {}))
+(defn- chat-cursor
+  "The store cursor (`store/cursor-get`, `store/cursor-set!`, the table
+  the webhook deliverer keeps its place in) under which the event a
+  chat of `delegate` under `grant` last pulled through is kept, so a
+  restart does not lose it (ticket 869cb8bb). One row per grant and
+  delegate; the engine never drops it, and a revoked grant's row is
+  read by no one."
+  [grant delegate]
+  (str "chat-inbox:" grant " " delegate))
 
 (defn- chat-id
   "Where a chat's cursor lives in `hint-cursors`: one per connector
@@ -1323,7 +1355,8 @@
   delegate under the same grant pulled through, else `chat-lookback-ms`
   back on the engine's clock."
   [eng {:keys [grant delegate]}]
-  (or (get @chat-reads (str grant " " delegate))
+  (or (let [st (:storage eng)]
+        (store/with-tx st #(store/cursor-get st % (chat-cursor grant delegate))))
       (let [now (or (some-> (:now-fn eng) (#(%)) at-ms) (System/currentTimeMillis))]
         (log-since eng (- (long now) (long chat-lookback-ms))))
       (inbox-unsettled!)))
@@ -1349,10 +1382,9 @@
   delegate's next new chat begins there."
   [eng {:keys [seat-id session grant delegate] :as chat} {:keys [after limit]}]
   (when-some [seat (some->> seat-id str not-empty (seat-row eng))]
-    (let [out (pull-read eng (chat-id session) seat chat #(chat-start eng chat) after limit)]
-      (swap! chat-reads
-             (fn [m] (assoc (if (>= (count m) hint-sittings-max) {} m)
-                            (str grant " " delegate) (:after out))))
+    (let [out (pull-read eng (chat-id session) seat chat #(chat-start eng chat) after limit)
+          st (:storage eng)]
+      (store/with-tx st #(store/cursor-set! st % (chat-cursor grant delegate) (:after out)))
       out)))
 
 (defn- sitting-inbox
