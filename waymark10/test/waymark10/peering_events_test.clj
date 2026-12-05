@@ -6,7 +6,8 @@
   in-process http-kit receiver plays its endpoint. In direct mode the
   hosted engine long-polls the laptop's frames; in poll mode the laptop
   posts them."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
             [org.httpkit.server :as http]
             [waymark10.resource :as r]
             [waymark10.server.engine :as engine]
@@ -37,8 +38,10 @@
     :initial :open
     :terminal #{:closed}
     :summary "{data.title} · {state}"
-    :schema [:map [:title [:string {:min 1 :max 60}]]]
-    :filterable {:state #{:eq :in}}
+    :schema [:map [:title [:string {:min 1 :max 60}]]
+             [:team {:optional true} [:maybe [:string {:max 20}]]]
+             [:shade {:optional true} [:maybe [:string {:max 20}]]]]
+    :filterable {:state #{:eq :in} :team #{:eq} :shade #{:eq}}
     :actions
     {:close {:from #{:open} :to :closed
              :safety {:idempotent true :reversible false :confirm false
@@ -63,9 +66,11 @@
 
 (defn- paired
   "The hosted engine with peer `laptop`, which Colton owns and to which
-  the laptop serves `ticket`; direct when `direct?`."
-  [direct?]
-  (let [{hosted :eng hosted-url :url} (engine-at)
+  the laptop serves `ticket` under `serve-scope` (`scope` when none is
+  given); direct when `direct?`."
+  [direct? & [serve-scope]]
+  (let [serve-scope (or serve-scope scope)
+        {hosted :eng hosted-url :url} (engine-at)
         {laptop :eng laptop-url :url} (engine-at)
         h (:row (inv/create! hosted :peer (cond-> {:name "laptop" :mount true :serve false}
                                             direct? (assoc :url laptop-url))
@@ -73,7 +78,7 @@
         _ (grant! laptop colton scope)
         l (:row (inv/create! laptop :peer {:name "hosted" :url hosted-url
                                            :pairing_code (get-in h [:data :pairing_code])
-                                           :mount false :serve true :serve_scope scope}
+                                           :mount false :serve true :serve_scope serve-scope}
                              {:principal colton}))
         lid (str (:id l))
         tk (:row (inv/create! laptop :ticket {:title "Fix the gate"} {:principal colton}))]
@@ -209,6 +214,137 @@
         (testing "the newest 10 000 are replayed, a batch at a time"
           (is (= 100 (count more)))
           (is (every? #(= "create" (:action %)) more) (pr-str (first more))))))))
+
+;; ── filter, domains and skip_actors on a remote kind (§ 14.1) ─────────
+
+(defn- subscribe-with! [eng url extra]
+  (:row (inv/create! eng :subscription (merge {:url url :kinds ["laptop~ticket"] :actions ["close"]} extra)
+                     {:principal colton})))
+
+(defn- ticket! [laptop data]
+  (str (:id (:row (inv/create! laptop :ticket data {:principal colton})))))
+
+(defn- link!
+  "Carry the listen set to the laptop and its refusals back, and read
+  past the laptop's log as it stands, in either mode."
+  [{:keys [hosted laptop hid lid]} direct?]
+  (if direct?
+    (do (remote/send-listen! hosted hid true)
+        (remote/pull-once! hosted hid 0))
+    (do (remote/push-once! laptop lid true)
+        (remote/push-once! laptop lid true))))
+
+(defn- pending
+  "The frames the laptop would send the hosted engine now."
+  [{:keys [hosted laptop hid lid]} direct?]
+  (let [[row vis] (serving laptop lid)]
+    (:frames (peer-events/frames-after laptop row vis
+                                       (when direct? (peer-events/cursor-of hosted hid))
+                                       (Instant/now)))))
+
+(defn- carry!
+  "Move the frames waiting on the laptop to the hosted engine."
+  [{:keys [hosted laptop hid lid]} direct?]
+  (if direct?
+    (remote/pull-once! hosted hid 0)
+    (remote/push-once! laptop lid true)))
+
+(defn- subscription-of [eng sub]
+  (store/with-tx (:storage eng) #(store/load-row (:storage eng) % :subscription (str (:id sub)) {})))
+
+(defn- mode [direct?] (if direct? "direct mode" "poll mode"))
+
+(deftest a-filter-is-judged-where-the-change-happens
+  (doseq [direct? [true false]]
+    (testing (mode direct?)
+      (let [{:keys [hosted laptop] :as m} (paired direct?)
+            rcv (receiver!)]
+        (try
+          (subscribe-with! hosted (:url rcv) {:filter {:team "red"}})
+          (testing "the filter rides the listen set, in an entry of its own (R-14.4a)"
+            (is (= [{:kind "ticket" :actions ["close"] :filter [{"team" "red"}]}]
+                   (peer-events/listen-set hosted "laptop"))))
+          (link! m direct?)
+          (let [blue (ticket! laptop {:title "Blue" :team "blue"})
+                red (ticket! laptop {:title "Red" :team "red"})]
+            (close! laptop blue)
+            (close! laptop red)
+            (testing "no frame crosses for a row the filter does not match"
+              (is (= [red] (mapv :id (pending m direct?)))))
+            (carry! m direct?)
+            (testing "the subscription wakes on the row that matches, and on no other"
+              (is (= [red] (mapv :id (bodies rcv))))))
+          (finally (http/server-stop! (:server rcv))))))))
+
+(deftest a-filter-on-a-field-the-serve-grant-hides-is-refused
+  (doseq [direct? [true false]]
+    (testing (mode direct?)
+      (let [hides [{:kind "ticket" :actions ["close"] :fields {:mode "deny" :names ["shade"]}}]
+            {:keys [hosted laptop lid] :as m} (paired direct? hides)
+            rcv (receiver!)]
+        (try
+          (let [peek (subscribe-with! hosted (:url rcv) {:filter {:shade "x"}})
+                red (subscribe-with! hosted (:url rcv) {:filter {:team "red"}})]
+            (link! m direct?)
+            (testing "the laptop refuses the entry that names a hidden field, and keeps the other"
+              (let [kept (str (get-in (peers/peer-row laptop lid) [:data :listen]))]
+                (is (str/includes? kept "team") kept)
+                (is (not (str/includes? kept "shade")) kept)))
+            (testing "the hosted engine shows the refusal on that subscription, and on no other"
+              (is (some? (get-in (subscription-of hosted peek) [:data :listen_refused])))
+              (is (nil? (get-in (subscription-of hosted red) [:data :listen_refused]))))
+            (let [tid (ticket! laptop {:title "Red" :team "red" :shade "x"})]
+              (close! laptop tid)
+              (carry! m direct?)
+              (testing "the other entry of the set still works"
+                (is (= [tid] (mapv :id (bodies rcv)))))))
+          (finally (http/server-stop! (:server rcv))))))))
+
+(deftest a-subscription-with-domains-wakes-on-a-remote-kind
+  (doseq [direct? [true false]]
+    (testing (mode direct?)
+      (let [{:keys [hosted laptop tid] :as m} (paired direct?)
+            rcv (receiver!)]
+        (try
+          (subscribe-with! hosted (:url rcv) {:domains ["household"]})
+          (link! m direct?)
+          (close! laptop tid)
+          (carry! m direct?)
+          (is (= [tid] (mapv :id (bodies rcv))))
+          (finally (http/server-stop! (:server rcv))))))))
+
+(deftest skip-actors-is-judged-on-the-peer-caller
+  (doseq [direct? [true false]]
+    (testing (mode direct?)
+      (let [{:keys [hosted laptop lid] :as m} (paired direct?)
+            rcv (receiver!)
+            seat "a7006f1e-175b-4b82-9d78-afc71af2d55b"]
+        (try
+          (subscribe-with! hosted (:url rcv) {:skip_actors [(str "seat:" seat)]})
+          (link! m direct?)
+          (let [mine (ticket! laptop {:title "Mine"})
+                theirs (ticket! laptop {:title "Theirs"})
+                a (peer-calls/serve! laptop lid {:type "request" :method "POST"
+                                                 :path (str "/api/tickets/" mine "/-/close")
+                                                 :headers {"content-type" "application/json"}
+                                                 :body "{}"
+                                                 :caller {:principal "claude" :seat seat}})]
+            (is (<= 200 (long (:status a)) 299) (pr-str a))
+            (close! laptop theirs)
+            (let [frames (pending m direct?)
+                  json (wire/write-json frames)]
+              (testing "the move through the peer carries its local caller (R-14.4c)"
+                (is (= [mine theirs] (mapv :id frames)) (pr-str frames))
+                (is (= {:principal "claude" :seat seat} (:peer_caller (first frames))) (pr-str frames))
+                (is (nil? (:peer_caller (second frames))) (pr-str frames)))
+              (testing "no frame names an actor of the laptop"
+                (is (not-any? :actor frames))
+                (is (not (str/includes? json "colton")) json)
+                (is (not (str/includes? json (str "peer:" lid))) json)))
+            (carry! m direct?)
+            (testing "the seat does not wake on its own move, and wakes on the laptop person's"
+              (is (= [theirs] (mapv :id (bodies rcv))))))
+          (finally (http/server-stop! (:server rcv))))))))
 
 ;; ── the listen set, reckoned on a change (R-14.2, R-14.3) ──────────────
 

@@ -13,6 +13,15 @@
   transition crosses only when its kind and action are in the set and
   the serve grant reads its row. It never sends the full stream.
 
+  THE FIELDS THAT READ A ROW OR AN ACTOR (§ 14.1). A `filter` is judged
+  by the serving engine, on the row as it stands, and a frame names in
+  `filters` each filtered entry it matched; an entry it cannot judge is
+  refused when it takes the set (`listen!`), and the local engine shows
+  the refusal on the subscription (`refused!`). `domains` pass: a remote
+  kind keeps no domain here. `skip_actors` are judged on the frame's
+  `peer_caller`, the local caller of a move that came through this peer;
+  a frame names no actor of the serving engine.
+
   THE FRAME (R-14.5) is one transition, at most 512 bytes; its `wake`
   holds only the fields a contributor named, at most 8 and 256 bytes.
 
@@ -36,6 +45,8 @@
   (:require [clojure.string :as str]
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs]
+            [waymark10.server.collections :as collections]
+            [waymark10.server.invoke :as inv]
             [waymark10.server.listen :as listen]
             [waymark10.server.members :as members]
             [waymark10.server.peer-attempts :as attempts]
@@ -100,7 +111,7 @@
 ;; ── the contributors (R-14.1, R-14.2) ──────────────────────────────────
 
 (defonce ^:private contributors
-  ;; name → {:entries (fn [eng]) :wake! (fn [eng heard]) :kinds #{…}
+  ;; name → {:entries (fn [eng]) :wake! (fn [eng heard]) :refused! (fn [eng peer refused]) :kinds #{…}
   ;;         :catch-up true}
   (atom {}))
 
@@ -110,8 +121,10 @@
   row fields its wake reads. `wake!`, (fn [eng heard]), runs one frame:
   `heard` is {:peer :t}, `t` a transition whose kind is the remote
   kind's full name, or {:peer :gap} for a gap mark, whose `kinds` are
-  full names. `kinds` is the set of local kinds whose rows hold its
-  entries: a change on one of them reckons the listen set again
+  full names. `refused!`, (fn [eng peer refused]), when given, is handed
+  the entries the serving engine of peer `peer` refused (`refused!`).
+  `kinds` is the set of local kinds whose rows hold its entries: a
+  change on one of them reckons the listen set again
   (peering.remote/start-listener!). With `catch-up` true, the wake of
   a gap runs the catch-up first (R-14.9, `catch-up`), and the gap it
   hears carries `found`, {full kind [id …]}. A name registered again
@@ -135,33 +148,70 @@
              :when (map? e)]
          e)))
 
+(defn filter-maps
+  "A listener's `filter` in the one spelling both engines read (§ 14.1):
+  a list of maps, each field name to its value as text, sorted; nil when
+  it narrows nothing. One map reads as a list of one, and an empty map
+  narrows nothing."
+  [f]
+  (let [one (fn [m]
+              (when (and (map? m) (seq m))
+                (into (sorted-map)
+                      (map (fn [[k v]] [(text k) (if (coll? v) (mapv text v) (text v))]))
+                      m)))]
+    (cond (map? f) (some-> (one f) vector)
+          (sequential? f) (not-empty (vec (keep one f))))))
+
+(defn filter-key
+  "The name a frame gives the filter `fs`, a `filter-maps` list, when the
+  moved row matches it (§ 14.1)."
+  [fs]
+  (subs (str (attempts/sha256 (wire/write-json fs))) 0 16))
+
 (defn listen-set
   "What this engine listens for on peer `peer` (R-14.1): one {kind
   actions fields} for each of its kinds that a contributor's entry names
   as `<peer>~<kind>`, sorted by kind. `actions` is \"*\" when an entry
-  names no action; `fields` is left out when none is named. At most 500
-  entries."
+  names no action; `fields` is left out when none is named. An entry
+  with a `filter` is not merged with the others: it stands as one {kind
+  actions filter fields} of its own, after the merged one of its kind,
+  for the serving engine to judge (§ 14.1). At most 500 entries."
   [eng peer]
   (let [prefix (str peer "~")
+        kinds-of (fn [e]
+                   (keep (fn [full]
+                           (when (and (str/starts-with? full prefix) (< (count prefix) (count full)))
+                             (subs full (count prefix))))
+                         (listed (:kinds e))))
+        es (entries-of eng)
         merged (reduce
                 (fn [m e]
                   (let [acts (listed (:actions e))
                         fields (listed (:fields e))]
-                    (reduce (fn [m full]
-                              (if (and (str/starts-with? full prefix) (< (count prefix) (count full)))
-                                (update m (subs full (count prefix))
-                                        (fn [{a :actions f :fields}]
-                                          {:actions (if (or (= :all a) (empty? acts))
-                                                      :all
-                                                      (into (or a (sorted-set)) acts))
-                                           :fields (into (or f (sorted-set)) fields)}))
-                                m))
-                            m (listed (:kinds e)))))
-                (sorted-map) (entries-of eng))]
-    (->> merged
-         (map (fn [[k {a :actions f :fields}]]
-                (cond-> {:kind k :actions (if (= :all a) "*" (vec a))}
-                  (seq f) (assoc :fields (vec (take wake-fields f))))))
+                    (reduce (fn [m k]
+                              (update m k
+                                      (fn [{a :actions f :fields}]
+                                        {:actions (if (or (= :all a) (empty? acts))
+                                                    :all
+                                                    (into (or a (sorted-set)) acts))
+                                         :fields (into (or f (sorted-set)) fields)})))
+                            m (kinds-of e))))
+                (sorted-map) (remove #(filter-maps (:filter %)) es))
+        filtered (distinct
+                  (for [e es
+                        :let [fs (filter-maps (:filter e))]
+                        :when fs
+                        k (kinds-of e)
+                        :let [acts (vec (sort (distinct (listed (:actions e)))))
+                              fields (vec (take wake-fields (sort (distinct (listed (:fields e))))))]]
+                    (cond-> {:kind k :actions (if (empty? acts) "*" acts) :filter fs}
+                      (seq fields) (assoc :fields fields))))]
+    (->> (concat (map (fn [[k {a :actions f :fields}]]
+                        (cond-> {:kind k :actions (if (= :all a) "*" (vec a))}
+                          (seq f) (assoc :fields (vec (take wake-fields f)))))
+                      merged)
+                 (sort-by #(filter-key (:filter %)) filtered))
+         (sort-by :kind)
          (take max-entries)
          vec)))
 
@@ -170,29 +220,38 @@
   [entries]
   (attempts/sha256 (wire/write-json entries)))
 
-(defn caller-addresses
-  "The addresses the caller of remote transition `t` answers to: the
-  principal of its `peer_caller`, and `seat:<id>` of its seat. Empty
-  when the move did not come through this peer (ticket 444b3564)."
-  [t]
-  (let [{:keys [principal seat]} (:peer-caller t)
-        seat (some-> seat text not-empty)]
-    (cond-> #{}
-      (some-> principal text not-empty) (conj (text principal))
-      seat (conj (if (members/seat-id seat) seat (str "seat:" seat))))))
+(defn- caller-addresses
+  "The addresses the local caller a frame names in `peer_caller` answers
+  to: its principal, and `seat:<id>` for its seat."
+  [pc]
+  (when (map? pc)
+    (let [v #(some-> (or (get pc %) (get pc (name %))) text str/trim not-empty)
+          p (v :principal)
+          seat (v :seat)]
+      (cond-> #{}
+        p (conj p)
+        seat (conj (str "seat:" (or (members/seat-id seat) seat)))))))
 
 (defn hears?
   "Does listener `entry` hear the remote transition `t`? It must name
-  `t`'s kind; then its kinds, actions, from, to and ids are judged, and
-  its skipped actors on the frame's `peer_caller` (ticket 444b3564): a
-  caller of this engine who moved the row through the peer. Its filter
-  and domains are not judged here: they read a row this engine does not
-  hold."
+  `t`'s kind; then its kinds, actions, from, to and ids are judged here,
+  and the three fields that read a row or an actor as § 14.1 says. Its
+  `filter` was judged by the serving engine on the row as it stands, so
+  it is heard when `t`'s `filters` name it. Its `domains` pass: a domain
+  is a row of this engine, and a remote kind keeps none here, as a local
+  kind that keeps no domain passes (audience/in-domains?). Its
+  `skip_actors` are judged on `t`'s `peer-caller`, the local caller of a
+  move that came through this peer; any other move names no actor here."
   [entry t]
   (boolean
    (and (some #(= (:kind t) %) (listed (:kinds entry)))
         (listen/matches? nil (select-keys entry [:kinds :actions :from :to :ids]) t)
-        (not (some (set (listed (:skip_actors entry))) (caller-addresses t))))))
+        (if-some [fs (filter-maps (:filter entry))]
+          (boolean (some #{(filter-key fs)} (listed (:filters t))))
+          true)
+        (let [skip (set (listed (:skip_actors entry)))]
+          (or (empty? skip)
+              (not (some skip (caller-addresses (:peer-caller t)))))))))
 
 (defn hears-any?
   "Does listener `entry` hear `heard`: the transition of {:t}, or a kind
@@ -211,40 +270,99 @@
   (when (map? e)
     (when-some [k (some-> (:kind e) text str/trim not-empty)]
       (let [a (:actions e)
-            acts (vec (distinct (listed a)))]
-        {:kind k
-         :actions (if (or (= "*" a) (empty? acts)) "*" acts)
-         :fields (vec (take wake-fields (distinct (listed (:fields e)))))}))))
+            acts (vec (distinct (listed a)))
+            fs (filter-maps (:filter e))]
+        (cond-> {:kind k
+                 :actions (if (or (= "*" a) (empty? acts)) "*" acts)
+                 :fields (vec (take wake-fields (distinct (listed (:fields e)))))}
+          fs (assoc :filter fs))))))
+
+(defn- plain?
+  "Does the serve grant `vis` let the peer filter on field `f` of `kind`:
+  visible, and not hashed (grants/plain-field?)."
+  [vis kind f]
+  (let [field? (:field? vis)
+        hashed? (:hashed? vis)]
+    (and (or (nil? field?) (boolean (field? kind f)))
+         (not (and hashed? (hashed? kind f))))))
+
+(defn- refusal-of
+  "Why this engine cannot judge the filter `fs` of a listen entry on
+  `kind` for the peer whose serve grant is `vis` (§ 14.1), or nil when it
+  can: a field the kind does not declare filterable, or one the grant
+  does not let the peer read plain, in the words a collection query
+  refuses either with (grants/check-query!)."
+  [eng vis kind fs]
+  (if-some [rdef (get (inv/resources eng) (keyword kind))]
+    (if-some [problems (collections/filter-problems rdef fs)]
+      (str/join " " (for [[f says] problems s (listed says)] (str (text f) ": " s)))
+      (let [hidden (when vis
+                     (distinct
+                      (for [fm fs
+                            c (:conds (collections/parse-query rdef (collections/filter-params fm)
+                                                               {:defaults? false}))
+                            :let [f (if (= :data (:target c)) (:field c) (:target c))]
+                            :when (and f (not (#{:id :state} f)) (not (plain? vis (:kind rdef) f)))]
+                        (text f))))]
+        (when (seq hidden)
+          (str "Unknown parameter(s): " (str/join ", " hidden)))))
+    (str "This engine serves no kind " (pr-str kind) ".")))
 
 (defn listen!
   "Keep the listen set `entries`, sent with `hash`, on peer `id` (R-14.4):
-  engine-written, not logged, and only when the hash changed → {:entries
-  :hash}."
-  [eng id entries hash]
-  (let [entries (vec (keep clean-entry entries))
-        h (or (some-> hash text str/trim not-empty) (hash-of entries))
-        st (:storage eng)]
-    (store/with-tx st
-      (fn [tx]
-        (when-some [row (store/load-row st tx :peer (str id) {:for-update true})]
-          (when-not (= h (get-in row [:data :listen_hash]))
-            (store/maintain! :cache st tx :peer (str id)
-                             (assoc (:data row) :listen (wire/write-json entries) :listen_hash h)
-                             (:next-flip-at row))))))
-    {:entries (count entries) :hash h}))
+  engine-written, not logged, and only when the hash changed. Each entry
+  with a `filter` is judged first (§ 14.1): one this engine cannot judge
+  for `vis`, the peer's serve grant, is not kept, and comes back in
+  `refused` as {kind key why}; the peer row keeps that list as well, for
+  poll mode to post. Without `vis` only the declaration is judged. →
+  {:entries :hash :refused}."
+  ([eng id entries hash] (listen! eng id entries hash nil))
+  ([eng id entries hash vis]
+   (let [judged (mapv (fn [e] [e (some->> (:filter e) (refusal-of eng vis (:kind e)))])
+                      (keep clean-entry entries))
+         refused (vec (for [[e why] judged :when why]
+                        {:kind (:kind e) :key (filter-key (:filter e)) :why why}))
+         entries (vec (for [[e why] judged :when (nil? why)] e))
+         h (or (some-> hash text str/trim not-empty) (hash-of entries))
+         st (:storage eng)]
+     (store/with-tx st
+       (fn [tx]
+         (when-some [row (store/load-row st tx :peer (str id) {:for-update true})]
+           (when-not (= h (get-in row [:data :listen_hash]))
+             (store/maintain! :cache st tx :peer (str id)
+                              (assoc (:data row) :listen (wire/write-json entries) :listen_hash h
+                                     :listen_refused (when (seq refused) (wire/write-json refused)))
+                              (:next-flip-at row))))))
+     {:entries (count entries) :hash h :refused refused})))
+
+(defn refused-of
+  "The entries of its listen set this engine refused peer `row` (§ 14.1),
+  as `listen!` answered them; [] when none."
+  [row]
+  (let [doc (some-> (get-in row [:data :listen_refused]) str not-empty
+                    (#(try (wire/read-json %) (catch Exception _ nil))))]
+    (if (sequential? doc) (vec doc) [])))
 
 (defn- listening
-  "The listen set peer `row` keeps, as kind → {:actions #{…} or :all,
-  :fields […]}."
+  "The listen set peer `row` keeps, as kind → {:actions #{…}, :all or
+  nil, :fields […], :filtered [{:actions :filter :key}]}: `actions` from
+  its entries with no filter, and one `filtered` for each with one."
   [row]
   (let [doc (some-> (get-in row [:data :listen]) str not-empty
                     (#(try (wire/read-json %) (catch Exception _ nil))))]
-    (into {}
-          (keep (fn [e]
-                  (when-some [c (clean-entry e)]
-                    [(:kind c) {:actions (if (= "*" (:actions c)) :all (set (:actions c)))
-                                :fields (:fields c)}])))
-          (when (sequential? doc) doc))))
+    (reduce (fn [m e]
+              (if-some [c (clean-entry e)]
+                (let [acts (if (= "*" (:actions c)) :all (set (:actions c)))]
+                  (update m (:kind c)
+                          (fn [w]
+                            (let [w (update (or w {}) :fields #(vec (distinct (concat % (:fields c)))))]
+                              (if-some [fs (:filter c)]
+                                (update w :filtered (fnil conj []) {:actions acts :filter fs :key (filter-key fs)})
+                                (assoc w :actions (if (or (= :all (:actions w)) (= :all acts))
+                                                    :all
+                                                    (into (or (:actions w) #{}) acts))))))))
+                m))
+            {} (when (sequential? doc) doc))))
 
 (defn acknowledge!
   "Keep `cursor` as the last seq peer `id` acknowledged (R-14.7):
@@ -287,54 +405,75 @@
       (when (and (seq w) (<= (bytes-of w) (long wake-bytes)))
         w))))
 
-(defn- caller-of
-  "R-9.2: the caller `t` was moved for when it came through peer `row`
-  (its actor is peer:<id>), as the log keeps `peer_caller`, without this
-  engine's own name for the other engine; else nil. A move that did not
-  come through this peer names no actor of this engine (ticket 444b3564)."
-  [row t]
+(defn- peer-caller-of
+  "The local caller a move through peer `me` (its principal, peer:<id>)
+  carried, as a frame names it (R-9.2): {principal seat}, the other
+  engine's own words. nil for any other move: a frame names no actor of
+  this engine (§ 14.1)."
+  [me t]
   (let [a (:actor t)
         at (fn [m k] (or (get m k) (get m (name k))))
-        pc (when (map? a) (at a :peer_caller))]
-    (when (and (map? pc) (= (str "peer:" (:id row)) (str (at a :id))))
-      (not-empty (into {}
-                       (keep (fn [k] (when-some [v (some-> (at pc k) text not-empty)] [k v])))
-                       [:principal :seat :acts_for :sitting])))))
+        pc (when (and (map? a) (= me (some-> (at a :id) text))) (at a :peer_caller))]
+    (when (map? pc)
+      (not-empty
+       (into {}
+             (keep (fn [k] (when-some [v (some-> (at pc k) text not-empty)] [k v])))
+             [:principal :seat :acts_for :sitting])))))
+
+(defn- matched-filters
+  "The keys of the entries of `filtered` that hear action `act` and whose
+  filter the row `id` of `kind`, as it stands, matches (§ 14.1); nil when
+  none does."
+  [eng filtered kind id act]
+  (let [fw (filter #(or (= :all (:actions %)) (contains? (:actions %) act)) filtered)]
+    (when (seq fw)
+      (when-some [rdef (get (inv/resources eng) (keyword kind))]
+        (when-some [row (let [st (:storage eng)]
+                          (store/with-tx st #(store/load-row st % (keyword kind) id {})))]
+          (not-empty
+           (vec (distinct (keep #(when (collections/row-matches? rdef row (:filter %)) (:key %)) fw)))))))))
 
 (defn- frame-of
   "Transition `t` as the frame of R-14.5 when the listen set `idx` names
   its kind and action and `vis`, the serve grant, reads its row; else
-  nil. With `wake?` its wake fields are read. A move that came through
-  peer `row` carries its `peer_caller`."
-  [eng row vis idx t wake?]
+  nil. An entry with a filter names it only when the row, as it stands,
+  matches, and the frame's `filters` name each such entry (§ 14.1). A
+  move through peer `me` carries its `peer_caller`. With `wake?` its
+  wake fields are read."
+  [eng vis idx me t wake?]
   (let [kind (text (:kind t))
         id (text (:resource-id t))
+        act (text (:action t))
         want (get idx kind)]
     (when (and want id vis
-               (or (= :all (:actions want)) (contains? (:actions want) (text (:action t))))
                ((:kind? vis) (keyword kind))
                ((:row? vis) (keyword kind) id))
-      (let [f (cond-> {:seq (:id t) :kind kind :id id :action (text (:action t))
-                       :from (text (:from-state t)) :to (text (:to-state t))
-                       :at (some-> (instant-of (:at t)) str)}
-                (some? (:version t)) (assoc :version (text (:version t)))
-                (some? (caller-of row t)) (assoc :peer_caller (caller-of row t)))
-            w (when wake? (wake-of eng vis kind id (:fields want)))
-            f (cond-> f w (assoc :wake w))]
-        (if (<= (bytes-of f) (long frame-bytes)) f (dissoc f :wake))))))
+      (let [plain (let [a (:actions want)] (or (= :all a) (and (set? a) (contains? a act))))
+            hits (matched-filters eng (:filtered want) kind id act)]
+        (when (or plain hits)
+          (let [pc (peer-caller-of me t)
+                f (cond-> {:seq (:id t) :kind kind :id id :action act
+                           :from (text (:from-state t)) :to (text (:to-state t))
+                           :at (some-> (instant-of (:at t)) str)}
+                    (some? (:version t)) (assoc :version (text (:version t)))
+                    hits (assoc :filters hits)
+                    pc (assoc :peer_caller pc))
+                w (when wake? (wake-of eng vis kind id (:fields want)))
+                f (cond-> f w (assoc :wake w))]
+            (if (<= (bytes-of f) (long frame-bytes)) f (dissoc f :wake))))))))
 
 (defn- replay-floor
   "The newest seq after `start` whose transition crosses, as `vis` reads
   it through the listen set `idx`, but lies past the newest 10 000 that
   cross (R-14.8); nil when no more than 10 000 cross. The log is read
   only when it holds more than 10 000 transitions after `start`."
-  [eng vis idx start]
+  [eng vis idx me start]
   (when (< (long replay-frames) (- (long (head eng)) (long start)))
     (let [st (:storage eng)
           kept (java.util.ArrayDeque.)]
       (loop [c start]
         (let [batch (store/with-tx st #(store/transitions st % {:since c} {:limit 200 :settled true}))]
-          (doseq [t batch :when (frame-of eng nil vis idx t false)]
+          (doseq [t batch :when (frame-of eng vis idx me t false)]
             (.addLast kept (:id t))
             (when (< (inc (long replay-frames)) (.size kept))
               (.removeFirst kept)))
@@ -356,9 +495,11 @@
   [eng row vis after ^Instant now]
   (let [st (:storage eng)
         idx (listening row)
+        ;; the principal the peer acts as here: peers/principal-prefix and its id
+        me (str "peer:" (:id row))
         cutoff (.minusSeconds now (* 3600 (long replay-hours)))
         start (or (seq-of after) (seq-of (get-in row [:data :cursor])))
-        floor (when (and start vis (seq idx)) (replay-floor eng vis idx start))]
+        floor (when (and start vis (seq idx)) (replay-floor eng vis idx me start))]
     (if (or (nil? start) (nil? vis) (empty? idx))
       {:frames [] :cursor (head eng)}
       (loop [cursor start out [] gap nil]
@@ -371,13 +512,13 @@
                             (if (or (and at (.isBefore at cutoff))
                                     (and floor (<= (long (:id t)) (long floor))))
                               [(:id t) out
-                               (if-some [f (frame-of eng row vis idx t false)]
+                               (if-some [f (frame-of eng vis idx me t false)]
                                  (-> (or gap {:from c :kinds (sorted-set)})
                                      (assoc :to (:id t))
                                      (update :kinds conj (:kind f)))
                                  gap)
                                false]
-                              (if-some [f (frame-of eng row vis idx t true)]
+                              (if-some [f (frame-of eng vis idx me t true)]
                                 [(:id t) (conj out f) gap false]
                                 [(:id t) out gap false])))))
                       [cursor out gap false] batch)]
@@ -535,8 +676,21 @@
                  :action (text (:action f)) :from-state (text (:from f)) :to-state (text (:to f))
                  :at (text (:at f))}
           (:version f) (assoc :version (text (:version f)))
-          (map? (:wake f)) (assoc :wake (:wake f))
-          (map? (:peer_caller f)) (assoc :peer-caller (:peer_caller f)))}))
+          (seq (listed (:filters f))) (assoc :filters (listed (:filters f)))
+          (map? (:peer_caller f)) (assoc :peer-caller (:peer_caller f))
+          (map? (:wake f)) (assoc :wake (:wake f)))}))
+
+(defn refused!
+  "Hand each contributor the entries of its listen set that the serving
+  engine of peer `row` refused (§ 14.1): `refused` is the list of {kind
+  key why} its answer carried, empty when it refused none."
+  [eng row refused]
+  (let [peer (str (get-in row [:data :name]))
+        rs (vec (filter map? refused))]
+    (doseq [[k {f :refused!}] @contributors :when f]
+      (try (f eng peer rs)
+           (catch Exception e
+             (warn! "contributor " k " did not take the refused entries: " (ex-message e)))))))
 
 (defonce ^:private locks
   ;; peer id → the lock its wakes run under

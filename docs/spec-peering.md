@@ -1587,6 +1587,36 @@ engine. The design filters at the source.
   when its kind and action are in the set *and* the serve grant permits
   `peer:<id>` to read the row, after the narrowings of § 14.5. It never
   sends the full stream (`/api/-/events`).
+- **R-14.4a** *A filter is judged where the change happens.* An entry
+  of the listen set carries the `filter` of its subscription, in the
+  filter grammar of the collection query, as an entry of its own:
+  `{kind, actions, filter, fields}`. The serving engine judges it with
+  its own declaration of the kind, on the row as it stands, before it
+  makes the frame. A row that does not match makes no frame. A frame
+  names in `filters` each filtered entry it matched, by the first 16
+  hex digits of the sha256 of the filter. The serving engine checks
+  each entry when it takes the listen set: a field that the kind does
+  not declare filterable, or that the serve grant does not let the peer
+  read plain, refuses that entry, and the other entries are kept. The
+  refusal, `{kind, key, why}`, goes back in the answer to
+  `PUT …/listen` (`refused`), or in poll mode on the next
+  `POST …/events` (`listen_refused`). The local engine shows `why` on
+  the subscription, in its `listen_refused` field. The local engine
+  builds no filter from the published `filters`, and it forwards no
+  read for a frame.
+- **R-14.4b** *Domains.* A domain is a row of the local engine. For a
+  remote kind the `domains` of a subscription pass, as they pass for a
+  local kind that keeps no domain (`audience/in-domains?`, which the
+  inbox of a seat reads as well). The local engine does not ask the
+  serving engine for `domain` or `requested_by`.
+- **R-14.4c** *Skipped actors.* A frame carries `peer_caller`
+  `{principal, seat}` when the move came through this peer (R-9.1 to
+  R-9.4): a principal of the local engine, which it already knows.
+  `skip_actors` is judged on it, so a seat that moves a remote row
+  through the peer does not wake on its own move. A frame carries no
+  actor of the serving engine for a move that did not come through this
+  peer: the local engine has no need of the names of the principals of
+  the other engine.
 - **R-14.5** *The frame.* One transition is one frame:
 
   ```json

@@ -732,6 +732,14 @@
                               {:label "Why deliveries stopped"
                                :help "Written by the deliverer when it gives up — the last error it saw. Not yours to fill in."}}
              [:maybe [:string {:max 200}]]]
+            ;; a subscription on a remote kind: the serving engine's
+            ;; refusal of its filter (docs/spec-peering.md R-14.4a)
+            [:listen_refused {:optional true
+                              :x-display
+                              {:raw true
+                               :label "Why its peer refused the filter"
+                               :help "For a subscription on a remote kind: the sentence of the engine that serves that kind, when it cannot judge this filter for this engine — a field it does not let this engine filter on. Nothing crosses for this subscription while it stands. Written by the engine. Not yours to fill in."}}
+             [:maybe [:string {:max 480}]]]
             ;; the deliverer's account of its own work, written at most
             ;; once a drain pass: a quiet subscription and one whose
             ;; every delivery is refused differ here
@@ -1298,12 +1306,37 @@
         (when-some [failure (deliver-with-retries! client sub secret event-id body opts)]
           (warn! "delivery of " event-id " to subscription " (:id sub) " failed: " failure))))))
 
+(defn- note-refused!
+  "Show on each active subscription with a filter on a kind of peer
+  `peer` whether that engine refused its filter (§ 14.1):
+  `listen_refused` holds its sentence, or is cleared once it is taken."
+  [eng peer refused]
+  (when (contains? (inv/resources eng) :subscription)
+    (let [st (:storage eng)
+          prefix (str peer "~")
+          why-of (into {} (map (fn [r] [[(str prefix (:kind r)) (str (:key r))] (str (:why r))])) refused)]
+      (doseq [sub (active-subscriptions eng)
+              :let [fs (peer-events/filter-maps (get-in sub [:data :filter]))
+                    ks (get-in sub [:data :kinds])
+                    kinds (filter #(str/starts-with? % prefix) (map str (if (coll? ks) ks [ks])))]
+              :when (and fs (seq kinds))
+              :let [why (some-> (some #(get why-of [% (peer-events/filter-key fs)]) kinds)
+                                (#(subs % 0 (min 480 (count %)))))]
+              :when (not= why (get-in sub [:data :listen_refused]))]
+        (store/with-tx st
+          (fn [tx]
+            (when-some [row (store/load-row st tx :subscription (str (:id sub)) {:for-update true})]
+              (store/maintain! :stamp st tx :subscription (str (:id sub))
+                               (assoc (:data row) :listen_refused why)
+                               (:next-flip-at row)))))))))
+
 (peer-events/register!
  :subscription
  {:entries (fn [eng]
              (when (contains? (inv/resources eng) :subscription)
                (map #(listen/from-subscription (:data %)) (active-subscriptions eng))))
   :wake! wake-on-remote!
+  :refused! note-refused!
   :kinds #{:subscription}
   :catch-up true})
 
