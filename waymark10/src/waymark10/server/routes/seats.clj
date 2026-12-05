@@ -951,7 +951,10 @@
   subscription judges them: a row of a kind that keeps a domain's name
   passes when it answers to the seat's domain, a kind that keeps none
   passes, and a move whose actor is this seat (`seat:<seat id>`) is
-  left out, whatever sitting made it. The pull of the held calls the
+  left out, whatever sitting made it. A chat (`chat-inbox-pull`) passes
+  its chat map as `sitting`, and a move its delegate made is left out
+  as well (ticket 94e32fb8): the chat acts as its delegate under the
+  seat grant, not as `seat:<seat id>`. The pull of the held calls the
   seat filed itself (`seats/hears-own-calls?`) keeps them: its filter
   already says whose calls they are.
 
@@ -965,7 +968,8 @@
   now, so a row that has since left the filter, or been deleted,
   drops its event, as a filtered cue does (`cue-match`)."
   [eng seat sitting subs]
-  (let [own #{(str "seat:" (:id seat))}
+  (let [own (cond-> #{(str "seat:" (:id seat))}
+              (:delegate sitting) (conj (str (:delegate sitting))))
         domains (some-> (webhooks/seat-domain-name eng seat) hash-set)
         hears (mapv #(merge (listen/from-subscription (:data %))
                             {:domains domains}
@@ -1150,7 +1154,7 @@
 
 (defn- hint-read
   "The hint of the inbox held under `id`, a sitting's id or a chat's
-  (`chat-id`): `seat`'s inbox as `sitting` matches it (nil for a chat),
+  (`chat-id`): `seat`'s inbox as `sitting` matches it (the chat map for a chat),
   counted from the last read, else from `(start)`. nil for a seat with
   no inbox, and when nothing is new."
   [eng id prior seat sitting start now]
@@ -1232,8 +1236,8 @@
 
 (defn- pull-read
   "One pull of `seat`'s inbox for the reader held under `id`, as
-  `inbox-pull` answers it, matched as `sitting` matches it (nil for a
-  chat)."
+  `inbox-pull` answers it, matched as `sitting` matches it (the chat
+  map for a chat)."
   [eng id seat sitting fallback after limit]
   (let [subs (inbox-subscriptions eng seat)
         cue-of (cue-match eng subs)
@@ -1336,7 +1340,7 @@
          prior (get @hint-cursors id)]
      (when (hint-due? prior now)
        (when-some [seat (some->> seat-id str not-empty (seat-row eng))]
-         (hint-read eng id prior seat nil #(chat-start eng chat) now))))))
+         (hint-read eng id prior seat chat #(chat-start eng chat) now))))))
 
 (defn chat-inbox-pull
   "`inbox-pull` for a chat (`chat-inbox-hint`): the seat's inbox after
@@ -1345,7 +1349,7 @@
   delegate's next new chat begins there."
   [eng {:keys [seat-id session grant delegate] :as chat} {:keys [after limit]}]
   (when-some [seat (some->> seat-id str not-empty (seat-row eng))]
-    (let [out (pull-read eng (chat-id session) seat nil #(chat-start eng chat) after limit)]
+    (let [out (pull-read eng (chat-id session) seat chat #(chat-start eng chat) after limit)]
       (swap! chat-reads
              (fn [m] (assoc (if (>= (count m) hint-sittings-max) {} m)
                             (str grant " " delegate) (:after out))))

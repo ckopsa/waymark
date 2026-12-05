@@ -1831,6 +1831,20 @@
       (testing "the engine opened no sitting"
         (is (empty? (rows-of eng :sitting {})))))))
 
+(deftest a-chats-own-move-is-not-in-its-next-pull
+  (with-redefs [seat-routes/inbox-hint-window-ms 0]
+    (let [eng (fresh-engine)
+          [h _] (chatting! eng)
+          one (chat! h)
+          soup (meal! eng "Soup")
+          tea (meal! eng "Tea")]
+      (ask! h one)
+      (is (not (:isError (tool h one "waymark_invoke"
+                               {:kind "meal" :id (str (:id soup)) :action "accept"}))))
+      (move! eng tea :accept)
+      (testing "the chat's accept is left out, a person's is not"
+        (is (= [(str (:id tea))] (mapv :id (:events (pull! h one {})))))))))
+
 (deftest a-chat-reads-a-day-back-the-first-time
   (with-redefs [seat-routes/inbox-hint-window-ms 0]
     (let [eng (fresh-engine)
