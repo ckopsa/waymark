@@ -392,7 +392,12 @@
   ;; admits `{kind: "*"}` and its explain sentence says so, beside the
   ;; nearest kinds main's refusal names. Re-pinned from the bench's run
   ;; 42880093438, where this hash alone moved.
-  "c31bf7293c166675e7e62a6a412d7b45e6e0b2a358191d2109f5ec292df7997c")
+  ;;
+  ;; EACH CONNECTOR CLIENT HAS A MAYOR FLAG (ticket efccef57):
+  ;; model-may-sit reads :services, so a full ask for the mayor seat
+  ;; from a delegate of a client whose flag is on passes it. Re-pinned
+  ;; from the bench's run 47507120581, where this hash alone moved.
+  "eb83fbce67435c0d0ab72357aa35b1c36946005202a888d83146ab454edc42a6")
 
 (deftest the-decision-sugar-moved-not-one-byte-of-law
   (is (= (fp/fingerprint-hash (r/fingerprint split))

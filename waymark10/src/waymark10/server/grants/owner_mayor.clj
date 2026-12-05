@@ -99,27 +99,29 @@
   "The mayor seat held for the connector client too: `connector:<client>`
   added to its `held_for` by a restate in the name of `as` — the seat's
   owner, or the person who approved the seat ask — unless it is there.
-  → true when the list holds it after."
-  [eng seat client as]
-  (let [token (str "connector:" client)
-        held (mapv str (get-in seat [:data :held_for]))
-        as (str as)]
-    (or (some #{token} held)
-        (try
-          (inv/invoke! eng :seat (str (:id seat)) :restate
-                       {:patch true
-                        :held_for (conj held token)
-                        :note (str "The owner's connector " client
-                                   " sits here (tickets a4f42818, efccef57).")}
-                       {:principal (t/principal {:id as :type :human
-                                                 :roles (set (members/held-roles eng as))})
-                        :if-match (inv/etag :seat (str (:id seat)) (:version seat))})
-          true
-          (catch clojure.lang.ExceptionInfo e
-            (binding [*out* *err*]
-              (println (str "waymark10 owner-mayor: the mayor seat could not be held for "
-                            token " — " (ex-message e) " " (pr-str (ex-data e)))))
-            false)))))
+  Without `as`, the seat's owner. → true when the list holds it after."
+  ([eng seat client]
+   (hold-for-client! eng seat client (get-in seat [:data :owner])))
+  ([eng seat client as]
+   (let [token (str "connector:" client)
+         held (mapv str (get-in seat [:data :held_for]))
+         as (str as)]
+     (or (some #{token} held)
+         (try
+           (inv/invoke! eng :seat (str (:id seat)) :restate
+                        {:patch true
+                         :held_for (conj held token)
+                         :note (str "The owner's connector " client
+                                    " sits here (tickets a4f42818, efccef57).")}
+                        {:principal (t/principal {:id as :type :human
+                                                  :roles (set (members/held-roles eng as))})
+                         :if-match (inv/etag :seat (str (:id seat)) (:version seat))})
+           true
+           (catch clojure.lang.ExceptionInfo e
+             (binding [*out* *err*]
+               (println (str "waymark10 owner-mayor: the mayor seat could not be held for "
+                             token " — " (ex-message e) " " (pr-str (ex-data e)))))
+             false))))))
 
 (defn- mint!
   "A grant citing `seat` for `principal`, minted as an approved seat
@@ -161,7 +163,7 @@
           (or (first (filter #(= "accepted" (name (:state %))) live))
               (first live)
               (when (and (not-any? #(= "revoked" (name (:state %))) mine)
-                         (hold-for-client! eng seat client (get-in seat [:data :owner])))
+                         (hold-for-client! eng seat client))
                 (mint! eng principal seat))))))))
 
 (defn after-approve!
