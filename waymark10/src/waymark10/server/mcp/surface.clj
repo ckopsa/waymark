@@ -23,6 +23,7 @@
             [waymark10.server.mcp-sessions :as sessions]
             [waymark10.server.members :as members]
             [waymark10.server.oidc :as oidc]
+            [waymark10.server.peer-surface :as peer-surface]
             [waymark10.server.problems :as p]
             [waymark10.server.routes.seats :as seat-routes]
             [waymark10.server.store :as store]
@@ -658,14 +659,17 @@
         ;; the powers a scope entry may NARROW, and by which fields
         ;; (waymark-fp62.6.3.5). A token absent from this map takes no
         ;; filter at all, so an agent asks for it whole or not at all.
-        constraints (gate/power-constraints eng)
-        ;; and the fields among them whose filter values are globs
-        globs (gate/power-glob-constraints eng)]
+        ;; and the fields among them whose filter values are globs; each
+        ;; mounted peer's vocabulary rides beside, under `{peer}~` (R-4.5)
+        {:keys [powers constraints globs]}
+        (peer-surface/ask-merged eng {:powers (gate/nameable-tokens eng)
+                                      :constraints (gate/power-constraints eng)
+                                      :globs (gate/power-glob-constraints eng)})]
     (cond-> {:posture (str "When something your task needs is absent, file "
                            "an approval_request now — anchored, for "
                            "everything at once — rather than reporting "
                            "that you cannot.")
-             :powers (gate/nameable-tokens eng)
+             :powers powers
              :powers_note (str "external powers, asked for by naming the "
                                "dotted token in a scope entry's `kind` "
                                "(actions []); once granted, waymark_powers "
@@ -716,6 +720,12 @@
                (update-in doc [:doors :ask] merge
                           (ask-door eng (:visibility session)))))
       (pass-through resp))))
+
+(defn powers
+  "waymark_powers' answer: gate-proxy's affordance document for `vis`,
+  with each mounted peer's tools it holds under `{peer}~` (R-4.12)."
+  [eng gate-rpc vis]
+  (peer-surface/powers-merged eng vis (gate/affordances-for gate-rpc vis)))
 
 (defn kind-schema
   "The published schema, then the doors. The schema half is the real
