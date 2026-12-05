@@ -388,14 +388,89 @@ The approval makes the grant. A wider scope sends the row back to
   | Declared | Expanded |
   |---|---|
   | always | states `proposed`, `live`, `paused`, `retired`; `:initial :proposed`; `:terminal #{:retired}` |
-  | always | fields `created_by`, `allowed_by`, `approved_by`, all engine-written |
-  | `:grant` | the grant field, and the `approve` handler that makes the grant in the transaction of the move and accepts it (as `mint-the-grant` does) |
-  | `:decider` | the guards of `approve`: `the-creator-does-not-decide` and `a-person-or-their-agent-approves` for `:four-eyes`; R-10.8 for `:owner-bounded` |
+  | always | fields `widened_by`, `created_by`, `allowed_by`, `approved_by`, all engine-written |
+  | `:grant` | the grant field, and the `approve` handler that makes the grant in the transaction of the move and accepts it (as `mint-the-grant` does; its steps are in R-1.17b) |
+  | `:decider` | the guards of `approve`: `a-person-or-their-agent-approves` and `the-creator-does-not-decide` for `:four-eyes`; R-10.8 for `:owner-bounded` |
   | always | `pause`, `resume`, `retire` with the guard `a-person-holds-it`; `retire` needs a confirm |
-  | `:scope :author :law` | the engine door `rescope` and its guard `the-engine-asks-again` |
-  | `:scope :author :person` | the restate rule of R-1.18 |
+  | `:scope :author :law` | the scope field, engine-written; the engine door `rescope`, its handler `note-the-widening` and its guard `the-engine-asks-again` |
+  | `:scope :author :person` | the restate rule of R-1.18 on the expanded door `restate`; the kind declares the scope field |
   | `:prefix` | the principal function, and an entry in the registry of R-1.25 |
-  | always | the create guard `a-person-or-their-agent-proposes` |
+  | always | the create guard `a-person-or-their-agent-proposes`, and the birth step that writes `created_by` and `allowed_by` (R-1.17e) |
+  | `:guards` | the guards of the kind, in the slots of R-1.17a |
+  | `:before-grant` | the first step of the `approve` handler (R-1.17b) |
+  | `:shown`, `:words` | the texts of the expanded parts and what the approver sees (R-1.17c) |
+
+- **R-1.17a** *A kind adds its own guards.* `:guards` is a map from an
+  expanded door to `{:before [...] :after [...]}`. The doors are
+  `:create`, `:approve`, `:pause`, `:resume`, `:rescope`, `:restate`
+  and `:retire`. The sequence of the guards of a door is: the guards in
+  `:before`, then the expanded guards (on `approve`, the guards of
+  `:decider`), then the guards in `:after`. The sequence in each vector
+  stays. Example: `integration` puts `speaks-for-an-outside-member` in
+  `:before` of `:create` and in `:after` of `:approve` (R-1.23b). The
+  engine refuses a key of `:guards` that is not an expanded door of this
+  kind, and a guard that is also an expanded guard of that door.
+- **R-1.17b** *A kind adds a step before the grant.* `:before-grant` is
+  a function `(fn [row ctx] row)`. It changes only the data of the row;
+  it does not make, accept or revoke a grant. Example: `integration`
+  reads `scope_wanted` again from the law (`law-wants`). The steps of
+  the expanded `approve` handler are, in this sequence:
+  1. `:before-grant`, when the kind gives it. Without it, the row stays
+     as it is.
+  2. Make the grant: audience `<prefix><id>`, scope from the `:scope
+     :field` of the row that step 1 gave.
+  3. Accept the grant as the engine actor of `:words :actor`.
+  4. Revoke the grant that the `:grant` field names before, when its
+     state is `offered` or `accepted`.
+  5. Remove `widened_by`. Write the `:grant` field and `approved_by`.
+- **R-1.17c** *A kind gives its own words.* `:shown` is a function
+  `(fn [row ctx] string)`. Its sentence is what the approver sees on a
+  held `approve`: the var `{shown}` of the approve guard, and its
+  evidence. Without `:shown`, the sentence is "Approve <noun> <name>.".
+  `:words` is a map with these keys:
+  - `:noun`: the kind in words, for the default texts.
+  - `:actor`: `{:id :display}` of the system actor that accepts the
+    grant (step 3 of R-1.17b) and that walks `rescope`.
+  - `:guards`: for each expanded guard, by its name, the texts `:open`,
+    `:explain` and `:refused` (the `:refused` evidence of a deny).
+  - `:doors`: for each expanded door, `:display` (label, style, order,
+    description), `:one-way` and `:consequence`. The safety flags stay
+    expanded; only the texts come from `:words`. The engine refuses a
+    door with a confirm and no `:consequence`.
+  - `:fields`: for each expanded field, `:label` and `:help`.
+
+  A text that `:words` does not give is the default text of
+  `waymark10.server.outside-principal`, made with `:noun`. The expanded
+  fields go into `:schema` after the last field that `:create-schema`
+  also has, in this sequence: the `:grant` field, the scope field (for
+  `:author :law`), `widened_by`, `created_by`, `allowed_by`,
+  `approved_by`.
+- **R-1.17d** *Where the parts are.* The guards, the birth step, the
+  `approve` handler, `note-the-widening`, the principal functions and
+  the expansion function are in the namespace
+  `waymark10.server.outside-principal`
+  (`server/outside_principal.clj`). That namespace can require
+  `waymark10.holds`, `waymark10.server.grants` and the other server
+  namespaces. `resource.clj` does not require them. It has only a
+  registry of key expanders: `(register-key! :outside-principal
+  expand)`. The server namespace calls it when it loads. `defresource`
+  reads the registry at the step where it expands `:decision`. The
+  engine refuses a declaration with `:outside-principal` when no
+  expander is in the registry; the refusal says "require
+  waymark10.server.outside-principal before this kind". The expansion
+  makes the guards of each kind from its `:words` with `(op/guards
+  words)`. Each guard keeps the name that it has today. A door of the
+  kind's own, as `rotate` of `integration`, names an expanded guard
+  with `(op/guard words :a-person-holds-it)`.
+- **R-1.17e** *Birth and the end.* The expanded birth step writes
+  `created_by` and `allowed_by` (as `born` does, with the held call of
+  this kind). When the kind declares its own `:on-create`, the two
+  compose as with `:decision`: the expanded step first, then the step
+  of the kind. The expansion sets `:terminal #{:retired}`, except when
+  a door of the kind's own leaves `retired` (the `restore` of `peer`,
+  R-1.9). The guards refuse an outside principal: in piece 1, a
+  principal with the `:prefix` of this kind, as today; from piece 2,
+  each prefix of the registry of R-1.25.
 
 - **R-1.18** With `:author :person`, a `restate` that makes the scope
   wider moves the row to `proposed`. The engine writes the difference
@@ -404,9 +479,21 @@ The approval makes the grant. A wider scope sends the row back to
   off is a wider scope.
 - **R-1.19** With `:when`, a row whose `:when` field is off is born
   `live` and has no grant. Example: a peer with only the mount part.
-- **R-1.20** A key that the author also writes by hand is refused. The
-  expansion does not merge two declarations of one door. This is the
-  rule of `:flow` and `:decision` ("one home for each action").
+- **R-1.20** *One home for each action.* This rule of `:flow` and
+  `:decision` stays. The author does not write by hand a door, a field,
+  a state or a guard that the expansion makes. The engine refuses that
+  declaration. The expansion does not merge two declarations of one
+  door. The parameters `:guards`, `:before-grant`, `:shown` and
+  `:words` are not a second declaration of a door. They are parts of
+  the key, and the key is the one home of each expanded door. Each
+  parameter fills a slot that the expansion names: a guard slot
+  (R-1.17a), the first step of the handler (R-1.17b), or a text
+  (R-1.17c). No parameter replaces an expanded guard, step, safety
+  flag, state or schema. The engine refuses a parameter that names an
+  unknown door, slot, guard or field. Two parts compose and are not
+  refused: the kind's own `:on-create` (R-1.17e), as with `:decision`;
+  and a door of the kind's own that names an expanded guard (R-1.17d),
+  because that is a use of the guard and not a second home.
 - **R-1.21** **Is this pattern correct?** Yes. The `:decision` key
   shows that a lifecycle with a fixed set of states, doors and guards
   can be one key. The outside-principal lifecycle is also fixed. The
@@ -423,17 +510,206 @@ The approval makes the grant. A wider scope sends the row back to
   ```clojure
   :outside-principal
   {:prefix "integration:" :scope {:field :scope_wanted :author :law}
-   :grant :grant :decider :four-eyes}
+   :grant :grant :decider :four-eyes
+   :guards {:create  {:before [speaks-for-an-outside-member]}
+            :approve {:after  [speaks-for-an-outside-member]}}
+   :before-grant law-wants-now
+   :shown approve-shown
+   :words integration-words}
   ```
 
   It keeps `rotate`, its fields and its receipts. It gets no peering
-  field.
+  field. R-1.23b gives the full entry.
 - **R-1.23** **Proof that `integration` does not change.** Piece 1 adds
   a test. The test compares the normalized declaration of `integration`
   before and after the change: states, doors, guards in order, safety,
   consequences, display and schema. They must be equal. The
   integration tests run with no change. The `:deviations` of
   `integration` stay as they are.
+- **R-1.23a** *The parts of `integration` in the code today*
+  (`server/integrations.clj`), and the home of each after piece 1:
+
+  | Door | Part in the code | Home after piece 1 |
+  |---|---|---|
+  | all | states `proposed`, `live`, `paused`, `retired`; initial `proposed`; terminal `retired` | expanded, always (R-1.17e) |
+  | `create` | guard 1: `speaks-for-an-outside-member` | `:guards :create :before` |
+  | `create` | guard 2: `a-person-or-their-agent-proposes`, `:hold true`; it reads the held call of kind `:integration` and refuses a principal `integration:` | expanded, always; the kind from `:kind`, the prefix from `:prefix` |
+  | `create` | the `:open`, `:explain` and `:refused` texts of guard 2 | `:words :guards` |
+  | `create` | birth step `born`: `created_by`, `allowed_by` | expanded birth step (R-1.17e) |
+  | `create` | birth step `law-wants` (`integration-for`) | the kind's own `:on-create`, after the expanded step (R-1.17e) |
+  | `create` | `:data-migrate` `law-wants` (`integration-for`) | the kind's own; the key does not touch it |
+  | `create` | the create schema `person-fields` | the kind's own |
+  | `approve` | from `proposed` to `live` | expanded, always |
+  | `approve` | guard 1: `a-person-or-their-agent-approves`, `:hold :agents`, var `shown` | `:decider :four-eyes`; texts from `:words :guards` |
+  | `approve` | what the approver sees (`approve-shown`): `name`, `system`, the name of the `server` row, `scope_wanted` | `:shown` |
+  | `approve` | guard 2: `the-creator-does-not-decide` (`not-the-field :created_by`) | `:decider :four-eyes`; `:explain` from `:words :guards`, `:open` the default |
+  | `approve` | guard 3: `speaks-for-an-outside-member` | `:guards :approve :after` |
+  | `approve` | `:touches` grant `create`, `accept`, `revoke` | `:grant` |
+  | `approve` | safety: idempotent, not reversible, no confirm | expanded, always |
+  | `approve` | `:one-way` "The approve mints the grant this integration wears; ..." | `:words :doors :approve :one-way` |
+  | `approve` | display: "Approve", `:primary`, order 1, description | `:words :doors :approve :display` |
+  | `approve` | handler step 1: `law-wants` when `ctx` has `:rdefs` | `:before-grant` (R-1.17b step 1) |
+  | `approve` | handler step 2: make the grant, audience `integration:<id>`, scope `merge-scope` of `scope_wanted` | `:prefix`, `:scope :field` (step 2) |
+  | `approve` | handler step 3: accept as `engine-actor` (`waymark10-integrations`, "Integrations") | expanded (step 3); the actor from `:words :actor` |
+  | `approve` | handler step 4: revoke the old grant when `offered` or `accepted` | `:grant` (step 4) |
+  | `approve` | handler step 5: remove `widened_by`; write `grant` and `approved_by` | `:grant` (step 5) |
+  | `pause` | from `live` to `paused`; guard `a-person-holds-it`; safety idempotent, reversible, no confirm | expanded, always |
+  | `pause` | display: "Pause", order 2, description | `:words :doors :pause :display` |
+  | `resume` | from `paused` to `live`; guard `a-person-holds-it`; safety idempotent, reversible, no confirm | expanded, always |
+  | `resume` | display: "Resume", order 3 | `:words :doors :resume :display` |
+  | all | the texts of `a-person-holds-it` | `:words :guards` |
+  | `rescope` | from `live`, `paused` to `proposed`; input `widened_by`; waives `:edit-shape`; guard `the-engine-asks-again` (hidden); handler `note-the-widening`; safety idempotent, not reversible, no confirm | `:scope :author :law` |
+  | `rescope` | the `:explain` of `the-engine-asks-again`; `:one-way`; display "Ask again", order 8 | `:words` |
+  | `rescope` | the walk at boot (`widened`, `rescope!`) | the kind's own, because it reads the law; it acts as the actor of `:words :actor` |
+  | `retire` | from `proposed`, `live`, `paused` to `retired`; guard `a-person-holds-it`; safety idempotent, not reversible, confirm | expanded, always |
+  | `retire` | `:consequence` "This integration stops for good: ..."; display "Retire", `:danger`, order 9 | `:words :doors :retire` |
+  | `rotate` | the whole door, with the guard `a-person-holds-it` | the kind's own; the guard from `(op/guard integration-words :a-person-holds-it)` (R-1.17d) |
+  | fields | `grant`, `scope_wanted`, `widened_by`, `created_by`, `allowed_by`, `approved_by`: schema and place | expanded (R-1.17c) |
+  | fields | the label and help of each of these six fields | `:words :fields` |
+  | principal | `principal-prefix`, `principal-id`, `principal`, `integration-principal?` | `:prefix`; the functions are in `waymark10.server.outside-principal`, and `integrations.clj` keeps its public names as calls to them |
+
+  No line stays without a home.
+- **R-1.23b** *The full entry of `integration`.* The texts are the
+  texts of the code today, word for word, so the normalized declaration
+  is equal (R-1.23).
+
+  ```clojure
+  (def ^:private integration-words
+    {:noun "integration"
+     :actor {:id "waymark10-integrations" :display "Integrations"}
+     :guards
+     {:a-person-holds-it
+      {:open "No door changes who the caller is: ask a person of the house."
+       :explain "An integration is a person's to approve, pause, resume, rotate and retire; no agent and no integration moves one."}
+      :a-person-or-their-agent-proposes
+      {:open "No door clears this one. An agent's proposal waits as a held_call for its person's tap, and the person's Allow runs it exactly as written."
+       :explain "An integration is proposed by a person, or by an agent for its person's tap; the call is held for that person."
+       :refused "An integration is a person's to propose; an agent that acts for no person, and an integration, cannot propose one."}
+      :a-person-or-their-agent-approves
+      {:open "No door clears this one. An agent's approve waits as a held_call for its person's tap, and the person's Allow runs it as the person, judged as that person's own approve."
+       :explain "An integration is approved by a person, or by an agent for its person's tap. {shown}"
+       :refused "An integration is a person's to approve; an agent that acts for no person, and an integration, cannot approve one."}
+      :the-creator-does-not-decide
+      {:explain "The person who proposed this integration cannot be the one who approves it; another person decides."}
+      :the-engine-asks-again
+      {:explain "The engine sends an integration back to proposed at boot, when the law asks more of it than its grant admits; nobody does by hand."}}
+     :doors
+     {:approve {:display {:label "Approve" :style :primary :order 1
+                          :description "Let this integration act, as itself, with the scope the law asks of it"}
+                :one-way "The approve mints the grant this integration wears; the way back is pause, or retire."}
+      :pause   {:display {:label "Pause" :order 2
+                          :description "Stop applying what it sends, and stop its calls, until resume"}}
+      :resume  {:display {:label "Resume" :order 3}}
+      :rescope {:display {:label "Ask again" :order 8}
+                :one-way "What it sends is kept, not applied, until a person approves it again."}
+      :retire  {:display {:label "Retire" :style :danger :order 9}
+                :consequence "This integration stops for good: nothing it sends is applied and nothing calls it again."}}
+     :fields
+     {:grant        {:label "The grant it wears"
+                     :help "Minted when a person approves it, to integration:<id>. Engine-written."}
+      :scope_wanted {:label "What the law asks of it"
+                     :help "Every door the law has it run and every power its effects call; the scope its grant is minted with. Engine-written."}
+      :widened_by   {:label "What it asks anew"
+                     :help "What the law asks of it that the grant it wears does not admit: a deploy widened its scope and sent it back to proposed, until a person approves it again. Engine-written."}
+      :created_by   {:label "Proposed by"
+                     :help "Who made the row, a person or the agent that proposed it; that one cannot approve it. Engine-written."}
+      :allowed_by   {:label "Allowed by"
+                     :help "The person whose tap ran an agent's held proposal. Engine-written."}
+      :approved_by  {:label "Approved by"
+                     :help "The person whose tap minted its grant. Engine-written."}}})
+
+  (defn- law-wants-now [row ctx]
+    (if-some [rdefs (:rdefs ctx)]
+      (update row :data #(law-wants (rdefs) % ctx))
+      row))
+
+  ;; in (defresource integration {...}), in place of the states, the
+  ;; doors approve, pause, resume, rescope and retire, the six fields,
+  ;; :create-guards and :on-create:
+  :outside-principal
+  {:prefix "integration:"
+   :scope {:field :scope_wanted :author :law}
+   :grant :grant
+   :decider :four-eyes
+   :guards {:create  {:before [speaks-for-an-outside-member]}
+            :approve {:after  [speaks-for-an-outside-member]}}
+   :before-grant law-wants-now
+   :shown approve-shown
+   :words integration-words}
+  ```
+
+  `integration-for` composes `law-wants` after the expanded birth
+  step: `(fn [row ctx] (update ((:on-create integration) row ctx)
+  :data #(law-wants rdefs % ctx)))`. Its `:data-migrate` does not
+  change. `engine-actor` is made from `(:actor integration-words)`.
+- **R-1.23c** *The entry of `peer`.* It has no `:guards` and no
+  `:before-grant`: a person writes `serve_scope`, so there is nothing to
+  read again before the grant. The guard `serve-scope-within-owner` is
+  part of `:decider :owner-bounded` (R-10.8), so it is expanded and is
+  not in `:guards`. The kind declares `serve` and `serve_scope` in its
+  own schema and create schema. Its own doors are `restore` (R-1.9),
+  the pairing and `rotate` (§ 1.5).
+
+  ```clojure
+  (def ^:private peer-words
+    {:noun "peer"
+     :actor {:id "waymark10-peers" :display "Peers"}
+     :guards
+     {:a-person-holds-it
+      {:open "No door changes who the caller is: ask a person of the house."
+       :explain "A peer is a person's to approve, pause, resume, restate, rotate, retire and restore; no agent and no peer moves one."}
+      :a-person-or-their-agent-proposes
+      {:open "No door clears this one. An agent's proposal waits as a held_call for its person's tap, and the person's Allow runs it exactly as written."
+       :explain "A peer is proposed by a person, or by an agent for its person's tap; the call is held for that person."
+       :refused "A peer is a person's to propose; an agent that acts for no person, and a peer, cannot propose one."}
+      :a-person-or-their-agent-approves
+      {:open "No door clears this one. An agent's approve waits as a held_call for its person's tap, and the person's Allow runs it as the person, judged as that person's own approve."
+       :explain "A peer is approved by a person, or by an agent for its person's tap. {shown}"
+       :refused "A peer is a person's to approve; an agent that acts for no person, and a peer, cannot approve one."}
+      :serve-scope-within-owner
+      {:explain "The serve scope of this peer is wider than the grant of its owner; the owner cannot give more than the owner holds."
+       :open "Make serve_scope narrower with restate, or ask an administrator to approve a peer with the audience engine."}}
+     :doors
+     {:approve {:display {:label "Approve" :style :primary :order 1
+                          :description "Let the other engine act on this engine as this peer, with its serve scope"}
+                :one-way "The approve makes the serve grant this peer wears; the way back is pause, or retire."}
+      :pause   {:display {:label "Pause" :order 2
+                          :description "Refuse its requests and stop the calls to it, until resume"}}
+      :resume  {:display {:label "Resume" :order 3}}
+      :restate {:display {:label "Restate" :order 4}}
+      :retire  {:display {:label "Retire" :style :danger :order 9}
+                :consequence "No request signed by this peer's key is accepted, its kinds and powers leave each discovery on this engine, and each scope entry that names them confers nothing until it is restored."}}
+     :fields
+     {:serve_grant  {:label "The serve grant"
+                     :help "Made when a person approves it, to peer:<id>, from serve_scope. Engine-written."}
+      :widened_by   {:label "What it asks anew"
+                     :help "What a restate added to serve_scope that the serve grant does not admit; it waits for a new approve. Engine-written."}
+      :created_by   {:label "Proposed by"
+                     :help "Who made the row, a person or the agent that proposed it. Engine-written."}
+      :allowed_by   {:label "Allowed by"
+                     :help "The person whose tap ran an agent's held proposal. Engine-written."}
+      :approved_by  {:label "Approved by"
+                     :help "The person whose tap made its serve grant. Engine-written."}}})
+
+  (defn- peer-approve-shown [row _ctx]
+    ;; "Approve peer <name> (<url>, or no url): it acts on this engine
+    ;;  as peer:<id>, with <serve_scope>." One `serve` off: "with no
+    ;;  serve part".
+    ...)
+
+  :outside-principal
+  {:prefix "peer:"
+   :scope {:field :serve_scope :author :person}
+   :grant :serve_grant
+   :when :serve
+   :decider :owner-bounded
+   :shown peer-approve-shown
+   :words peer-words}
+  ```
+- **R-1.23d** *One key holds these parts.* Each line of R-1.23a has a
+  home in the key, in its parameters or in the kind's own parts. The
+  entry of `peer` uses the same parameters. Thus the answer to D-13
+  stays (c), and this section does not send D-13 back.
 
 ### 1.4 The principal `peer:<id>`
 
@@ -1320,16 +1596,21 @@ two engines in one test JVM, each driving the other through the
 `:handler` option of `waymark10.client`.
 
 1. **The shared approval part.** The `:outside-principal` key and its
-   expansion (§ 1.3). `integration` declared through it (R-1.22).
-   Files: `resource.clj` (the expansion), `server/integrations.clj`,
+   expansion (§ 1.3). `integration` declared through it (R-1.22,
+   R-1.23b). Files: `resource.clj` (the registry of key expanders,
+   R-1.17d), `server/outside_principal.clj` (new: the guards, the birth
+   step, the `approve` handler and the expansion),
+   `server/integrations.clj`,
    `test/waymark10/outside_principal_test.clj` (new).
    *Done when* the normalized declaration of `integration` is equal
-   before and after (R-1.23) and the integration tests pass with no
-   change.
+   before and after (R-1.23), each line of R-1.23a has the home that
+   it names, `resource.clj` requires no `waymark10.server` namespace,
+   and the integration tests pass with no change.
 2. **The outside principal registry.** `outside-principal?` and the
    registry of prefixes; the guards of R-1.25; a check of each line of
    R-1.24. Files: `server/integrations.clj`,
-   `server/outside_principal.clj` (new).
+   `server/outside_principal.clj` (made in piece 1; this piece adds
+   the registry).
    *Done when* a principal `peer:x` cannot propose or approve an
    integration, and `stale-caller?` still refuses it.
 3. **The `peer` kind and the pairing.** The kind (§ 1.1, § 1.2) with
