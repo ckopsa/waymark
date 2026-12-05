@@ -99,6 +99,9 @@
            ;; …and the relay (relay epic 3636bb58, piece 1), beside
            ;; the mcp_server it carries door calls to
            :relay
+           ;; …and the peer (peering epic 8785ee87, piece 3): another
+           ;; engine, paired by a code and known by its key
+           :peer
            ;; …and the domain (epic aff24e84, piece 1), which the seat
            ;; carries a typed ref to
            :domain
@@ -352,6 +355,11 @@
                "/api/-/relays/:id/servers"
                "/api/-/relays/:id/calls"
                "/api/-/relays/:id/calls/:call"
+               ;; …and a peer's signed doors (peering epic 8785ee87,
+               ;; piece 3): its pairing, its hello and its new key
+               "/api/-/peers/:id/pair"
+               "/api/-/peers/:id/hello"
+               "/api/-/peers/:id/key"
                ;; the dashboard slot's measure (dashboard measures
                ;; 1/3): one slot's number over its time window
                "/api/dashboard_slots/:id/-/measure"

@@ -480,6 +480,17 @@
   (when (vector? schema)
     (map first (filter vector? (rest schema)))))
 
+(defn- own-props
+  "The props of an expanded door's input field `k`: optional, with the
+  :x-display the kind's own :schema gives `k`, so the door shows the
+  same prose the field does."
+  [rmap k]
+  (merge {:optional true}
+         (when (vector? (:schema rmap))
+           (some (fn [e] (when (and (vector? e) (= k (first e)) (map? (second e)))
+                           (select-keys (second e) [:x-display])))
+                 (rest (:schema rmap))))))
+
 (defn- refuse [kind & parts]
   (throw (t/definition-error
           (apply str (some-> kind name) " :outside-principal: " parts)
@@ -656,10 +667,10 @@
                     (assoc :restate
                            (door dw :restate
                                  {:from #{:proposed :live :paused} :to #{:proposed :live :paused}
-                                  :input (into [:map [(:field scope) {:optional true}
+                                  :input (into [:map [(:field scope) (own-props rmap (:field scope))
                                                       [:maybe grants/scope-schema]]]
                                                (when when-field
-                                                 [[when-field {:optional true} [:maybe :boolean]]]))
+                                                 [[when-field (own-props rmap when-field) [:maybe :boolean]]]))
                                   :waives #{:edit-shape}
                                   :guards (slot :restate)
                                   :touches [{:kind :grant :action :create}

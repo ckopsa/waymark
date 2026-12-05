@@ -136,6 +136,8 @@
             "lease"
             "mcp_server" "meal"
             "member" "model" "notice_rule" "notifier"
+            ;; docs/spec-peering.md § 1: another engine, paired by a code
+            "peer"
             "plan"
             ;; spend step 3c: what a usage report posts to a seat's spend
             "posting"

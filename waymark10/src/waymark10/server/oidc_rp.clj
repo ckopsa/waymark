@@ -809,8 +809,9 @@
               ;; routes/relays.clj): a relay holds no bearer, and its
               ;; Ed25519 signature over the request is the whole
               ;; credential, judged behind the door, which answers 401
-              ;; itself. Any method: piece 2 adds the posts.
-              (some? (re-matches #"/api/-/relays/[^/]+/.+" (str (:uri req))))
+              ;; itself. Any method: piece 2 adds the posts. A peer's
+              ;; routes are judged the same way (spec-peering R-2.1).
+              (some? (re-matches #"/api/-/(relays|peers)/[^/]+/.+" (str (:uri req))))
               (handler req)
 
               ;; the MCP door on the same token (ticket 9ef6e515): a run

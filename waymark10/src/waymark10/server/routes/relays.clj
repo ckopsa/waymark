@@ -45,7 +45,7 @@
 (defn- now-of ^Instant [eng]
   (or (instant-of ((:now-fn eng))) (Instant/now)))
 
-(defn- body-bytes
+(defn body-of
   "The request's body as bytes, read once; empty when it has none."
   ^bytes [req]
   (let [b (:body req)]
@@ -66,34 +66,50 @@
 (defn- refuse! [why]
   (throw (p/problem :unauthenticated 401 "Unauthenticated" {:detail why})))
 
+(defn verify!
+  "The signature check a relay and a peer share (docs/spec-peering.md
+  R-2.1). `row` is {:state :data {:peer_public_key :previous_peer_key}},
+  nil when the id names none; `noun` is the word its sentences say. →
+  {:body} with the body it read, or a 401 whose one sentence says which
+  check failed. The signature is never echoed."
+  [eng req row noun]
+  (when-not row
+    (refuse! (str "No " noun " has this id.")))
+  (let [st (some-> (:state row) name)]
+    (when-not (= "live" st)
+      (refuse! (str "This " noun " is " st ", so no request signed by its key is accepted."))))
+  (let [raw-ts (some-> (get-in req [:headers timestamp-header]) str str/trim)
+        ts (some-> raw-ts parse-long)
+        sig (get-in req [:headers signature-header])
+        k (relays/public-key (get-in row [:data :peer_public_key]))
+        before (relays/public-key (get-in row [:data :previous_peer_key]))
+        body (body-of req)]
+    (when-not ts
+      (refuse! "The Waymark-Relay-Timestamp header is missing or is not whole seconds since the epoch."))
+    (when (> (Math/abs (- (.getEpochSecond (now-of eng)) (long ts))) (long skew-seconds))
+      (refuse! "The Waymark-Relay-Timestamp is more than 60 seconds from the engine's clock."))
+    (when (str/blank? (str sig))
+      (refuse! "The Waymark-Relay-Signature header is missing."))
+    (when-not k
+      (refuse! (str "This " noun "'s public key does not decode to an Ed25519 key.")))
+    (let [msg (relays/signed-string (:request-method req) (path-of req) raw-ts body)]
+      (when-not (some #(relays/verifies? % msg sig) (remove nil? [k before]))
+        (refuse! (str "The Waymark-Relay-Signature does not verify against this " noun
+                      "'s public key over this method, path, timestamp and body."))))
+    {:body body}))
+
 (defn authenticate!
   "The check every relay route shares: the live relay `id` whose key
   signed `req`, with the body it read, as {:row :body}; or a 401 whose
-  one sentence says which check failed. The signature is never echoed."
+  one sentence says which check failed (`verify!`)."
   [eng req id]
-  (let [row (relays/relay-row eng id)]
-    (when-not row
-      (refuse! "No relay has this id."))
-    (when-not (= "live" (some-> (:state row) name))
-      (refuse! "This relay is retired, so no request signed by its key is accepted."))
-    (let [raw-ts (some-> (get-in req [:headers timestamp-header]) str str/trim)
-          ts (some-> raw-ts parse-long)
-          sig (get-in req [:headers signature-header])
-          k (relays/public-key (get-in row [:data :public_key]))
-          body (body-bytes req)]
-      (when-not ts
-        (refuse! "The Waymark-Relay-Timestamp header is missing or is not whole seconds since the epoch."))
-      (when (> (Math/abs (- (.getEpochSecond (now-of eng)) (long ts))) (long skew-seconds))
-        (refuse! "The Waymark-Relay-Timestamp is more than 60 seconds from the engine's clock."))
-      (when (str/blank? (str sig))
-        (refuse! "The Waymark-Relay-Signature header is missing."))
-      (when-not k
-        (refuse! "This relay's public key does not decode to an Ed25519 key."))
-      (when-not (relays/verifies? k (relays/signed-string (:request-method req) (path-of req)
-                                                          raw-ts body)
-                                  sig)
-        (refuse! "The Waymark-Relay-Signature does not verify against this relay's public key over this method, path, timestamp and body."))
-      {:row row :body body})))
+  (let [row (relays/relay-row eng id)
+        {:keys [body]} (verify! eng req
+                                (when row
+                                  {:state (:state row)
+                                   :data {:peer_public_key (get-in row [:data :public_key])}})
+                                "relay")]
+    {:row row :body body}))
 
 (defn- hello-get
   "GET /api/-/relays/{id}/hello — the relay's name and when it was
