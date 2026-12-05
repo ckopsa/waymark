@@ -251,13 +251,66 @@
       (fail! "the config's :solo needs a :tokens-dir, where the sealed token lives."))
     {:tokens-dir tokens}))
 
-(defn normalize
-  "The config as the server uses it: every default filled in, every
-  name a string, every routine complete. It throws ex-info with one
-  sentence for anything it cannot make sense of."
+(defn- string-map
+  "`m`, names to strings, as `what` must hold one."
+  [m what]
+  (when-not (or (nil? m) (map? m))
+    (fail! (str what " must be a map of names to strings.")))
+  (into {} (map (fn [[k v]] [(routine-name k) (str v)])) m))
+
+(defn- normalize-relay-server
+  "One local server of `:relay :servers`: stdio (`:command`, `:args`,
+  `:env`) or http (`:url`, `:headers`)."
+  [s]
+  (when-not (map? s)
+    (fail! "each entry of :relay :servers must be a map."))
+  (let [nm  (some-> (:name s) routine-name not-empty)
+        url (some-> (:url s) str not-empty)
+        cmd (some-> (:command s) str not-empty)]
+    (when-not nm
+      (fail! "each server under :relay :servers needs a :name."))
+    (when (and url cmd)
+      (fail! (str "the relay server " nm " takes a :command or a :url, not both.")))
+    (when-not (or url cmd)
+      (fail! (str "the relay server " nm " needs a :command (stdio) or a :url (http).")))
+    (when-not (or (nil? (:args s)) (sequential? (:args s)))
+      (fail! (str "the relay server " nm "'s :args must be a list.")))
+    (if url
+      {:name nm :url url
+       :headers (string-map (:headers s) (str "the relay server " nm "'s :headers"))}
+      {:name nm :command cmd :args (mapv str (:args s))
+       :env (string-map (:env s) (str "the relay server " nm "'s :env"))})))
+
+(defn normalize-relay
+  "The `:relay` section (docs/spec-relay.md, piece 3): the engine, the
+  relay row's id, the key file and the local servers. The key file is
+  judged when relay mode starts (`localfire.relay/key-refusal`)."
+  [r]
+  (when-not (map? r)
+    (fail! "the config's :relay must be a map."))
+  (let [engine (some-> (:engine-url r) str not-empty)
+        id     (some-> (:relay-id r) str not-empty)
+        kf     (some-> (:key-file r) str not-empty)
+        ss     (:servers r)]
+    (when-not engine
+      (fail! "the :relay needs an :engine-url, the engine it publishes to."))
+    (when-not id
+      (fail! "the :relay needs a :relay-id, the id of its relay row."))
+    (when-not kf
+      (fail! "the :relay needs a :key-file, where its private key is kept."))
+    (when-not (or (nil? ss) (sequential? ss))
+      (fail! "the :relay's :servers must be a list."))
+    (let [servers (mapv normalize-relay-server ss)]
+      (when-let [twice (some (fn [[n c]] (when (> c 1) n)) (frequencies (map :name servers)))]
+        (fail! (str "the relay server " twice " is named twice under :relay :servers.")))
+      {:engine-url (str/replace engine #"/+$" "")
+       :relay-id   id
+       :key-file   kf
+       :servers    servers})))
+
+(defn- normalize-serving
+  "The config of a localfire that takes fires, pushed or pulled."
   [m]
-  (when-not (map? m)
-    (fail! "the config file must hold one EDN map."))
   (let [port    (:port m)
         public  (some-> (:public-url m) str not-empty)
         place   (some-> (:place m) str not-empty)
@@ -343,6 +396,21 @@
                                  (let [nm (routine-name k)]
                                    [nm (normalize-routine nm v)])))
                           rs)}))
+
+(defn normalize
+  "The config as the server uses it: every default filled in, every
+  name a string, every routine complete. It throws ex-info with one
+  sentence for anything it cannot make sense of. A config with `:relay`
+  and neither `:routines` nor `:pull` is a relay alone
+  (docs/spec-relay.md): it takes no fire, so it needs no port, place or
+  routine, and it is `:relay-only`."
+  [m]
+  (when-not (map? m)
+    (fail! "the config file must hold one EDN map."))
+  (if (and (some? (:relay m)) (nil? (:routines m)) (nil? (:pull m)))
+    {:relay (normalize-relay (:relay m)) :relay-only true :pulls [] :routines {}}
+    (cond-> (normalize-serving m)
+      (some? (:relay m)) (assoc :relay (normalize-relay (:relay m))))))
 
 (defn load-config
   "Read and validate the config at `path`. Throws ex-info with one

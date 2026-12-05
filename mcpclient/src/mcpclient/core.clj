@@ -333,11 +333,14 @@
 ;; ── stdio ───────────────────────────────────────────────────────────
 
 (defn- start-process!
-  "Start the command. → {:proc :writer :reader}."
-  [command args]
+  "Start the command, with `env` (names to values) set over this
+  process's own environment. → {:proc :writer :reader}."
+  [command args env]
   (let [pb (ProcessBuilder. ^java.util.List (into [(str command)]
                                                   (map str) args))]
     (.redirectError pb ProcessBuilder$Redirect/DISCARD)
+    (doseq [[k v] env]
+      (.put (.environment pb) (if (keyword? k) (name k) (str k)) (str v)))
     (let [proc (.start pb)]
       {:proc proc
        :writer (BufferedWriter. (OutputStreamWriter. (.getOutputStream proc)
@@ -351,8 +354,9 @@
 
   `timeout-ms` bounds one call. `max-deaths` inside `window-ms` is
   when `dead?` starts answering true; the caller stops calling then,
-  and `close!` kills what is left."
-  [{:keys [command args timeout-ms window-ms max-deaths]
+  and `close!` kills what is left. `env`, names to values, is set over
+  the environment the process inherits."
+  [{:keys [command args env timeout-ms window-ms max-deaths]
     :or {timeout-ms 30000 window-ms 900000 max-deaths 3}}]
   (let [state (atom {:proc nil :writer nil :reader nil
                      :pending {} :id 0 :deaths []})
@@ -446,7 +450,7 @@
         ensure-running! (fn []
                           (when (nil? (:proc @state))
                             (let [{:keys [^Process proc reader writer]}
-                                  (try (start-process! command args)
+                                  (try (start-process! command args env)
                                        (catch Exception e
                                          (swap! state update :deaths conj (now-ms))
                                          (throw (unreachable

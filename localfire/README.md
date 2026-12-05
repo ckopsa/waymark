@@ -187,3 +187,69 @@ no top-level `:mcp`:
          :mcp        {:name "Marco"}}]
  :routines {"opus" {:model "claude-opus-5"}}}
 ```
+
+## Run it as a relay
+
+Some MCP servers live where the engine cannot reach them: on this
+laptop, behind its router. With `:relay` localfire stands beside them
+as a *relay* (`docs/spec-relay.md`): it publishes their tools to the
+engine, long-polls the door calls made to them, runs each against its
+server and posts the answer back. The servers themselves change in
+nothing. The engine knows the relay by one thing, the Ed25519 public
+key on its `relay` row, and localfire signs every request with the
+private key; there is no token.
+
+1. **Name the relay.** A `:relay` section in the config. With
+   `:relay` and no `:routines` nor `:pull`, localfire is a relay and
+   nothing else, so it needs no port, place or routine; beside them, it
+   runs as well.
+
+   ```clojure
+   {:relay {:engine-url "https://work.kopsa.info"
+            :relay-id   "<the relay row's id, after step 3>"
+            :key-file   "/home/me/.config/localfire/relay.key"
+            :servers    []}}
+   ```
+
+2. **Make the key.** `clojure -M:serve relay-key localfire.edn` makes
+   an Ed25519 key pair in `:key-file` when it is not there, readable by
+   you alone (mode 0600), and prints the public key on its first line.
+   Run again, it keeps the pair and prints the same key. The private
+   key is never printed and never logged, and relay mode refuses to
+   start while the file is readable by others.
+
+3. **Create the `relay` row** on the engine with that `public_key` and
+   a `name`, and put its id in `:relay-id`.
+
+4. **Add a server.** Each entry of `:servers` is stdio or http, with
+   the name its `mcp_server` row will carry:
+
+   ```clojure
+   :servers [{:name "notes" :command "python3" :args ["-m" "notes"]
+              :env {"NOTES_DIR" "/home/me/notes"}}
+             {:name "rig" :url "http://127.0.0.1:9000/mcp"
+              :headers {"Authorization" "Bearer local-only"}}]
+   ```
+
+   Start localfire (`clojure -M:serve localfire.edn`). On start, and
+   whenever a server's tools change, it PUTs the set: the engine
+   creates an `mcp_server` row with transport `relay` for each new name
+   and mirrors its tools. A name the engine refuses is logged with the
+   engine's sentence. A server that does not start is left out, logged,
+   and tried again on a backoff; the others publish.
+
+5. **Map a power.** A new row has no powers, so none of its tools is
+   callable yet: restate the `mcp_server` row's `powers` to map a power
+   token onto its tools, and grant the power as any other.
+
+6. **Call it.** A door call to `notes__<tool>` now goes to the engine,
+   waits on the relay's queue, and runs here on a thread of its own, so
+   one slow tool does not hold the rest. The answer is the server's
+   result, or its error with its own message; a call naming a server
+   this relay does not have answers an error that says so. An http
+   server is sent the call's caller as the X-Waymark-* headers the
+   engine would have sent; a stdio server is not.
+
+The relay backs off as the pull loop does: one second doubling to a
+minute, jittered, while the engine does not answer, and a minute after
+a 401, when it reads the key file again.
