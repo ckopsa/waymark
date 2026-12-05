@@ -564,12 +564,14 @@
       (or (token-tool eng nm) nm))))
 
 (defn offered
-  "Every mirrored tool of every LIVE row, with its resolution:
+  "Every mirrored tool of every LIVE row — or of every row whose state
+  is in `states` — with its resolution:
   [{:name :bare :row :entry :token :why :description :input-schema} …]."
-  [eng]
-  (vec
+  ([eng] (offered eng #{:live}))
+  ([eng states]
+   (vec
    (for [row (rows eng)
-         :when (= :live (:state row))
+         :when (contains? states (:state row))
          tool (get-in row [:data :tools])
          :let [bare (str (:name tool))
                entry (entry-for row bare)]]
@@ -582,7 +584,7 @@
       :approval (if entry (approval-of entry) :none)
       :entries (entries-for row bare)
       :description (str (:description tool))
-      :input-schema (:input_schema tool)})))
+      :input-schema (:input_schema tool)}))))
 
 (defn tokens-of-rows
   "Every power token this page of rows' powers name, sorted. It takes

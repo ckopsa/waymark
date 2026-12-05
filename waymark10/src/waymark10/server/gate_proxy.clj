@@ -602,8 +602,9 @@
 
 (defn- survivors
   "THE one computation both surfaces project: the live rows' mirrored
-  tools ∩ the caller's grant, recomputed per call from the rows."
-  [eng vis]
+  tools ∩ the caller's grant, recomputed per call from the rows; the
+  rows in `states` when it is given."
+  [eng vis & [states]]
   (let [tokens (admitted-tokens eng vis)]
     (if (empty? tokens)
       []
@@ -625,17 +626,19 @@
                                                {:capability (str (:power e))
                                                 :approval (name (servers/approval-of e))})
                                              held))))))
-            (servers/offered eng)))))
+            (servers/offered eng (or states #{:live}))))))
 
 (defn affordances-for
   "GET /api/-/gate's document and waymark_powers' answer: the live
   servers' tools ∩ the caller's grant, recomputed per call from the
   rows. Reads under :links, mutations (why required) under :actions
   as forms; each survivor's input schema is the server's own. A grant
-  admitting no token reads an empty document with the ask door."
-  [eng-or-rpc vis]
+  admitting no token reads an empty document with the ask door. With
+  `states`, the rows in those states are read instead of the live ones
+  (a peer's publication keeps a dark server's tools, R-4.12)."
+  [eng-or-rpc vis & [states]]
   (let [eng (engine! eng-or-rpc)
-        {reads false mutations true} (group-by :why (survivors eng vis))
+        {reads false mutations true} (group-by :why (survivors eng vis states))
         entry #(vector (str (:name %)) (affordance %))]
     {:waymark "10"
      :self "/api/-/gate"
