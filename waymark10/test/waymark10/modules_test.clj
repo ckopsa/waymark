@@ -362,6 +362,12 @@
                "/api/-/peers/:id/key"
                ;; …and piece 4: the surface a serving engine publishes
                "/api/-/peers/:id/surface"
+               ;; …and piece 5a: the link's poll, one call's answer,
+               ;; the direct forward and the events both ways
+               "/api/-/peers/:id/calls"
+               "/api/-/peers/:id/calls/:call"
+               "/api/-/peers/:id/forward"
+               "/api/-/peers/:id/events"
                ;; the dashboard slot's measure (dashboard measures
                ;; 1/3): one slot's number over its time window
                "/api/dashboard_slots/:id/-/measure"

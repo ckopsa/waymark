@@ -14,7 +14,13 @@
   is dark is listed from its row as if it were live, so it stays in the
   publication — across a restart too, and when it is dark at boot; the
   dark list rides `hello` instead (R-4.12), so a door that flickers
-  publishes nothing."
+  publishes nothing.
+
+  THE DIALER IS HERE TOO (R-2.11): the engine with the `url` runs one
+  loop for each live peer row — hello, publish when it serves, then the
+  long poll, each call it takes run through `peer-calls/serve!` and
+  answered. A paused or retired row stops its loop; the next minute's
+  reckoning starts it again once the row is live."
   (:require [waymark10.resource :as res]
             [waymark10.server.discover :as discover]
             [waymark10.server.gate-proxy :as gate]
@@ -22,6 +28,7 @@
             [waymark10.server.invoke :as inv]
             [waymark10.server.mcp-servers :as servers]
             [waymark10.server.outside-principal :as op]
+            [waymark10.server.peer-calls :as peer-calls]
             [waymark10.server.peer-surface :as surface]
             [waymark10.server.peers :as peers]
             [waymark10.server.secrets :as secrets]
@@ -111,24 +118,135 @@
                (peers/seen! eng id (Instant/now)))
              (assoc resp :body body))))))))
 
+(defn- peer-rows [eng]
+  (when (contains? (inv/resources eng) :peer)
+    (let [st (:storage eng)]
+      (vec (store/with-tx st #(store/query-rows st % :peer {} {:limit 500}))))))
+
 (defn tick!
   "Reckon the surface of each peer this engine serves, and send each one
   that changed."
   [eng]
-  (when (contains? (inv/resources eng) :peer)
-    (let [st (:storage eng)]
-      (doseq [row (vec (store/with-tx st #(store/query-rows st % :peer {} {:limit 500})))
-              :when (serving? row)]
-        (try (publish! eng (:id row)) (catch Exception _ nil))))))
+  (doseq [row (peer-rows eng)
+          :when (serving? row)]
+    (try (publish! eng (:id row)) (catch Exception _ nil))))
+
+;; ── the dialer (R-2.11) ────────────────────────────────────────────────
+
+(def backoff-seconds
+  "How long the dialer waits after its first, second, third and later
+  refusal or failure in a row."
+  [5 10 30 60])
+
+(def poll-seconds
+  "How long one long poll waits for a call: the most the other engine
+  holds it (R-2.4)."
+  30)
+
+(defn- refused!
+  "Write `sentence` in peer `id`'s `refused`, when it says something new:
+  a stamp, as `seen_at` is."
+  [eng id sentence]
+  (let [st (:storage eng)]
+    (store/with-tx st
+      (fn [tx]
+        (when-some [row (store/load-row st tx :peer (str id) {:for-update true})]
+          (when-not (= sentence (get-in row [:data :refused]))
+            (store/maintain! :stamp st tx :peer (str id)
+                             (assoc (:data row) :refused sentence)
+                             (:next-flip-at row))))))))
+
+(defn- answer-call!
+  "Run `call` here and post its answer to the other engine, two more
+  times when the post fails (R-9.7)."
+  [eng id url k remote call]
+  (let [body (wire/write-json (peer-calls/serve! eng id call))
+        path (str "/api/-/peers/" remote "/calls/" (:id call))]
+    (loop [n 0]
+      (let [resp (peers/send! url :post path k body)]
+        (when (and (not (peers/ok? resp)) (< n 2))
+          (recur (inc n)))))))
+
+(defn poll-once!
+  "One long poll of peer `id`'s engine, waiting at most `wait-seconds`:
+  each call it hands this engine is run and answered on its own thread
+  → the poll's answer, with :calls the count it took, or {:status 0
+  :why}."
+  [eng id wait-seconds]
+  (let [d (:data (peers/peer-row eng id))
+        k (some->> (:own_key d) (secrets/value-of eng) :value peers/private-key)
+        url (some-> (:url d) str not-empty)
+        remote (:remote_id d)]
+    (if-not (and k url remote)
+      {:status 0 :why "This peer has no url, key or row there to poll."}
+      (let [resp (peers/send! url :get (str "/api/-/peers/" remote "/calls?wait=" wait-seconds) k nil)
+            calls (when (peers/ok? resp)
+                    (vec (:calls (try (wire/read-json (str (:body resp))) (catch Exception _ nil)))))]
+        (when (peers/ok? resp)
+          (peers/seen! eng id (Instant/now))
+          (doseq [c calls]
+            (future (try (answer-call! eng id url k remote c) (catch Throwable _ nil)))))
+        (assoc resp :calls (count calls))))))
+
+(defn- live? [eng id]
+  (= "live" (some-> (peers/peer-row eng id) :state name)))
+
+(defn- wait-out!
+  "Sleep `seconds`, waking early when the loop is to stop."
+  [eng id stop? seconds]
+  (loop [left (* 1000 (long seconds))]
+    (when (and (pos? left) (not (stop?)) (live? eng id))
+      (Thread/sleep (long (min left 250)))
+      (recur (- left 250)))))
+
+(defn dial!
+  "The loop of peer `id` (R-2.11): hello, publish when this engine
+  serves it, then the long poll, again and again, until the row is not
+  live or `stop?` answers true. A 401 or a network failure records its
+  sentence in `refused` and waits 5, 10, 30, then 60 seconds before it
+  says hello again. → :stopped."
+  ([eng id stop?] (dial! eng id stop? poll-seconds))
+  ([eng id stop? wait-seconds]
+   (loop [fails 0 greeted? false]
+     (if (or (stop?) (not (live? eng id)))
+       :stopped
+       (let [resp (if greeted?
+                    (poll-once! eng id wait-seconds)
+                    (let [h (peers/hello! eng id)]
+                      (when (peers/ok? h)
+                        (try (publish! eng id) (catch Exception _ nil)))
+                      h))]
+         (if (peers/ok? resp)
+           (recur 0 true)
+           (do (refused! eng id (str "The other engine did not take this one's call (" (peers/why resp) ")."))
+               (wait-out! eng id stop? (nth backoff-seconds (min fails (dec (count backoff-seconds)))))
+               (recur (inc fails) false))))))))
+
+(defonce ^:private dialers
+  ;; peer id → the future of its loop
+  (atom {}))
+
+(defn dial-each!
+  "Start a loop for each live peer with a url that runs none now."
+  [eng stop?]
+  (doseq [row (peer-rows eng)
+          :when (and (= "live" (some-> (:state row) name))
+                     (some-> (get-in row [:data :url]) str not-empty))]
+    (let [k (str (:id row))
+          f (get @dialers k)]
+      (when (or (nil? f) (realized? f))
+        (swap! dialers assoc k (future (try (dial! eng k stop?) (catch Throwable _ :failed))))))))
 
 (defn start!
-  "The reckoning at boot and each minute after → its executor (the
-  :peers module's hook)."
+  "The reckoning and the dialers, at boot and each minute after → its
+  executor (the :peers module's hook). Its shutdown stops the loops."
   [eng]
   (let [ex (Executors/newSingleThreadScheduledExecutor
             (reify ThreadFactory
               (newThread [_ r] (doto (Thread. ^Runnable r "peer-surface") (.setDaemon true)))))]
-    (.scheduleWithFixedDelay ex ^Runnable (fn [] (try (tick! eng) (catch Throwable _ nil)))
+    (.scheduleWithFixedDelay ex ^Runnable (fn []
+                                            (try (tick! eng) (catch Throwable _ nil))
+                                            (try (dial-each! eng #(.isShutdown ex)) (catch Throwable _ nil)))
                              0 60 TimeUnit/SECONDS)
     ex))
 
