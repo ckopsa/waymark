@@ -648,7 +648,7 @@
 
 (declare surface-of visibility)
 
-(defn- entry-within-surface?
+(defn entry-within-surface?
   "Does one minted scope entry fit inside one minter grant's surface
   for its kind? Subset on actions and ids; a minter filter must ride
   the minted entry whole (equal-or-narrower — every minter pair
@@ -2078,7 +2078,7 @@
                       [a (vec specs)]))))
           (group-by first contribs))))
 
-(defn- surface-of
+(defn surface-of
   "The granted surface: kind → {:ids set|nil :actions #{string}
   :fields [spec…]|nil :args {action [spec…]}}. Entries sharing a kind
   union their actions and admissions; an entry without ids (or

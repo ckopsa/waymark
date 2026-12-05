@@ -20,9 +20,10 @@
   (R-1.17d); a kind that names the key before it is loaded refuses.
 
   Built in piece 1: `:scope :author :law` and `:decider :four-eyes`,
-  what `integration` needs. `:author :person` with its `restate`
-  (R-1.18), `:when` (R-1.19) and `:decider :owner-bounded` (R-10.8)
-  refuse until the pieces that need them build them.
+  what `integration` needs. Built for piece 3, what `peer` needs:
+  `:author :person` with its `restate` (R-1.18), `:when` (R-1.19) and
+  `:decider :owner-bounded` with its guard `serve-scope-within-owner`
+  (R-10.8).
 
   Built in piece 2: the registry of prefixes and `outside-principal?`
   (R-1.25). The guards refuse every outside principal, not only a row
@@ -119,7 +120,12 @@
                     " cannot be the one who approves it; another person decides.")}
      :the-engine-asks-again
      {:explain (str "The engine sends " one " back to proposed at boot, when the law asks "
-                    "more of it than its grant admits; nobody does by hand.")}}))
+                    "more of it than its grant admits; nobody does by hand.")}
+     :serve-scope-within-owner
+     {:explain (str "The scope of this " noun " is wider than the grants of the person who "
+                    "approves it; nobody gives more than they hold.")
+      :open (str "Make the scope narrower with restate, or ask an administrator to approve "
+                 one " whose audience is the engine.")}}))
 
 (defn- default-door-words [noun]
   {:approve {:display {:label "Approve" :style :primary :order 1
@@ -127,6 +133,7 @@
              :one-way (str "The approve makes the grant this " noun " wears; the way back is pause, or retire.")}
    :pause {:display {:label "Pause" :order 2}}
    :resume {:display {:label "Resume" :order 3}}
+   :restate {:display {:label "Restate" :order 4}}
    :rescope {:display {:label "Ask again" :order 8}
              :one-way "What it sends is kept, not applied, until a person approves it again."}
    :retire {:display {:label "Retire" :style :danger :order 9}
@@ -173,6 +180,37 @@
 
 (defn- texts [w k]
   (select-keys (get w k) [:open :explain]))
+
+(defn- scope-beyond
+  "The entries of `scope` that no scope of `held` covers, each judged as
+  a mint is against one grant's surface, or nil when `held` admits it
+  all. Kinds, actions and ids are compared as names. The restate reads
+  it against the grant the row wears (R-1.18), the serve bound against
+  the grants of the person who approves (R-10.8)."
+  [scope held]
+  (let [nm (fn [x] (if (keyword? x) (name x) (str x)))
+        named (fn [e] (cond-> (update e :kind nm)
+                        (some? (:actions e)) (update :actions #(mapv nm %))
+                        (some? (:ids e)) (update :ids #(mapv str %))))
+        surfaces (map #(grants/surface-of {:data {:scope (mapv named %)}}) held)]
+    (not-empty (into [] (comp (map named)
+                              (remove (fn [e] (some #(grants/entry-within-surface? e %) surfaces))))
+                     scope))))
+
+(defn- live-scopes
+  "The scopes of the live grants `audience` holds: accepted, and not
+  past their end. nil for a probe ctx with no :find hook: decline to
+  guess."
+  [audience ctx]
+  (when (:find ctx)
+    (let [now (:now ctx)]
+      (into []
+            (comp (filter (fn [g]
+                            (and (= :accepted (some-> (:state g) keyword))
+                                 (let [exp (get-in g [:data :expires_at])]
+                                   (or (nil? exp) (neg? (compare now exp)))))))
+                  (map #(vec (get-in % [:data :scope]))))
+            ((:find ctx) :grant {:audience audience} {:limit 100})))))
 
 (def ^:private builders
   "Each expanded guard, by the name it has always had: a fn of the
@@ -238,6 +276,28 @@
                                             :explain explain})
               :open open)))
 
+   :serve-scope-within-owner
+   ;; the owner-bounded wall (R-10.8): the person who approves gives no
+   ;; more than the live grants they hold admit. A row whose audience is
+   ;; the engine is no member's to bound: it falls back to four-eyes, and
+   ;; a person who did not propose it decides.
+   (fn [w {:keys [field]}]
+     (g/guard (merge {:name :serve-scope-within-owner :reads [:principal :grant]}
+                     (texts w :serve-scope-within-owner)
+                     {:check (stated
+                              (fn [row _inp ctx]
+                                (let [me (str (get-in ctx [:principal :id]))]
+                                  (if (= "engine" (some-> (get-in row [:data :audience]) name))
+                                    (if (= me (str (get-in row [:data :created_by])))
+                                      (t/deny {:evidence {:four-eyes true}})
+                                      (t/allow))
+                                    (if-some [held (live-scopes me ctx)]
+                                      (if-some [beyond (scope-beyond (get-in row [:data field]) held)]
+                                        (t/deny {:evidence {:beyond (mapv :kind beyond)}})
+                                        (t/allow))
+                                      (t/allow)))))
+                              (list 'serve-scope-within-owner field))})))
+
    :the-engine-asks-again
    (fn [w _]
      (g/guard (merge {:name :the-engine-asks-again :reads [:principal] :hide true}
@@ -279,14 +339,45 @@
   "The expanded birth step (R-1.17e). The proposer is whoever made the
   row: on the replay of a held create that is the agent, and the person
   whose Allow ran it is kept beside it, so the four-eyes wall reads the
-  agent."
-  [kind]
+  agent. With `:when`, a row whose `:when` field is off is born `live`
+  and has no grant (R-1.19)."
+  [kind when-field]
   (fn [row ctx]
     (let [allowed (or (some-> (holds/allowed-hold ctx kind nil)
                               (get-in [:data :decided_by]) str not-empty)
                       (some-> (get-in ctx [:principal :allowed-by]) str not-empty))]
-      (update row :data #(cond-> (assoc % :created_by (str (get-in ctx [:principal :id])))
-                           allowed (assoc :allowed_by allowed))))))
+      (cond-> (update row :data #(cond-> (assoc % :created_by (str (get-in ctx [:principal :id])))
+                                   allowed (assoc :allowed_by allowed)))
+        (and when-field (not (get-in row [:data when-field]))) (assoc :state :live)))))
+
+(defn- revoke-worn!
+  "Revoke the grant the row's `grant` field names, when it is offered or
+  accepted (R-1.17b step 4)."
+  [grant actor row ctx]
+  (let [old (some-> (get-in row [:data grant]) str not-empty)
+        old-row (when (and old (:read ctx)) ((:read ctx) :grant old))]
+    (when (contains? #{:offered :accepted} (some-> (:state old-row) keyword))
+      ((:invoke ctx) :grant old :revoke {} {:as actor}))))
+
+(defn- regrant!
+  "Make the grant the row wears from `wanted`, accept it as `actor`, and
+  revoke the one it wore (R-1.17b steps 2 to 4). → the new grant's id."
+  [prefix grant actor row wanted ctx]
+  (let [res ((:create ctx) :grant
+             (cond-> {:audience (principal-id prefix row)}
+               wanted (assoc :scope (grants/merge-scope wanted))))
+        gid (str (get-in res [:row :id]))]
+    ((:invoke ctx) :grant gid :accept {} {:as actor})
+    (revoke-worn! grant actor row ctx)
+    gid))
+
+(defn- worn-scope
+  "The scope of the grant the row wears, when it is offered or accepted."
+  [grant row ctx]
+  (let [gid (some-> (get-in row [:data grant]) str not-empty)
+        g (when (and gid (:read ctx)) ((:read ctx) :grant gid))]
+    (when (contains? #{:offered :accepted} (some-> (:state g) keyword))
+      (vec (get-in g [:data :scope])))))
 
 (defn- grant-maker
   "The expanded `approve` handler (R-1.17b). The grant is born beside
@@ -300,16 +391,7 @@
     (stated
      (fn [row _inp ctx]
        (let [row (if before-grant (before-grant row ctx) row)
-             wanted (not-empty (get-in row [:data field]))
-             res ((:create ctx) :grant
-                  (cond-> {:audience (principal-id prefix row)}
-                    wanted (assoc :scope (grants/merge-scope wanted))))
-             gid (str (get-in res [:row :id]))
-             old (some-> (get-in row [:data grant]) str not-empty)
-             old-row (when (and old (:read ctx)) ((:read ctx) :grant old))]
-         ((:invoke ctx) :grant gid :accept {} {:as actor})
-         (when (contains? #{:offered :accepted} (some-> (:state old-row) keyword))
-           ((:invoke ctx) :grant old :revoke {} {:as actor}))
+             gid (regrant! prefix grant actor row (not-empty (get-in row [:data field])) ctx)]
          (update row :data #(-> %
                                 (dissoc :widened_by)
                                 (assoc grant gid
@@ -318,6 +400,49 @@
 
 (defhandler note-the-widening [row inp _ctx]
   (update row :data assoc :widened_by (:widened_by inp)))
+
+(defn- restater
+  "The expanded `restate` handler of a scope a person writes (R-1.18,
+  R-1.19). The input names the scope, and the `:when` field when the key
+  has one. A scope the worn grant does not admit, or a `:when` turned
+  on, sends the row to `proposed` with what is new in `widened_by`. A
+  narrower scope applies at once and narrows the grant in the move's
+  transaction; one with nothing left revokes it. A `:when` turned off
+  revokes the grant, and a proposed row is `live` with none."
+  [{:keys [prefix scope grant] when-field :when} actor]
+  (let [field (:field scope)]
+    (stated
+     (fn [row inp ctx]
+       (let [st (keyword (:state row))
+             data (merge (:data row) (select-keys inp (cond-> [field] when-field (conj when-field))))
+             row' (assoc row :data data)
+             wanted (vec (get data field))
+             worn (worn-scope grant row ctx)]
+         (cond
+           (and when-field (not (get data when-field)))
+           (do (revoke-worn! grant actor row ctx)
+               (-> (update row' :data dissoc grant :widened_by)
+                   (assoc :state (if (= :proposed st) :live st))))
+
+           (nil? worn)
+           (cond-> (assoc row' :state :proposed)
+             (not= :proposed st) (assoc-in [:data :widened_by] wanted))
+
+           :else
+           (if-some [beyond (scope-beyond wanted [worn])]
+             (-> (assoc-in row' [:data :widened_by] beyond)
+                 (assoc :state :proposed))
+             (cond
+               (= :proposed st) (-> (update row' :data dissoc :widened_by)
+                                    (assoc :state st))
+               (empty? wanted) (do (revoke-worn! grant actor row ctx)
+                                   (-> (update row' :data dissoc grant :widened_by)
+                                       (assoc :state st)))
+               :else (-> (update row' :data #(-> %
+                                                 (dissoc :widened_by)
+                                                 (assoc grant (regrant! prefix grant actor row wanted ctx))))
+                         (assoc :state st)))))))
+     (list 'restate-the-scope prefix field grant when-field (:id actor)))))
 
 ;; ── the expansion ───────────────────────────────────────────────────
 
@@ -331,10 +456,25 @@
    :pause [:a-person-holds-it]
    :resume [:a-person-holds-it]
    :rescope [:the-engine-asks-again]
+   :restate [:a-person-holds-it]
    :retire [:a-person-holds-it]})
 
-(defn- field-names [{:keys [scope grant]}]
-  [grant (:field scope) :widened_by :created_by :allowed_by :approved_by])
+(defn- doors-of
+  "The expanded doors of this key and their expanded guards: `rescope`
+  for a scope the law writes, `restate` for one a person writes
+  (R-1.18), and on `approve` the guards of its `:decider` (R-1.17)."
+  [{:keys [scope decider]}]
+  (cond-> (dissoc door-guards (if (= :person (:author scope)) :rescope :restate))
+    (= :owner-bounded decider)
+    (assoc :approve [:a-person-or-their-agent-approves :serve-scope-within-owner])))
+
+(defn- field-names
+  "The fields the expansion makes. A scope a person writes is the kind's
+  own field (R-1.23c)."
+  [{:keys [scope grant]}]
+  (cond-> [grant]
+    (= :law (:author scope)) (conj (:field scope))
+    true (into [:widened_by :created_by :allowed_by :approved_by])))
 
 (defn- entry-names [schema]
   (when (vector? schema)
@@ -358,29 +498,31 @@
     (when-not (and (string? prefix) (not (str/blank? prefix)))
       (no ":prefix is the id prefix of the principal, as \"integration:\""))
     (when-not (and (map? scope) (= #{:field :author} (set (keys scope))) (keyword? (:field scope)))
-      (no ":scope is {:field <the scope field> :author :law}"))
-    (when-not (= :law (:author scope))
-      (no ":scope :author " (pr-str (:author scope)) " is not built: only :law expands; "
-          ":person and its restate (R-1.18) come with the peer kind"))
+      (no ":scope is {:field <the scope field> :author :law or :person}"))
+    (when-not (contains? #{:law :person} (:author scope))
+      (no ":scope :author " (pr-str (:author scope)) " is no author; they are :law and :person"))
+    (when (and (= :person (:author scope))
+               (not (some #{(:field scope)} (entry-names (:schema rmap)))))
+      (no ":scope :field " (:field scope) " is the kind's own with :author :person: declare it in :schema"))
     (when-not (keyword? grant) (no ":grant names the grant field"))
     (when (contains? op :when)
-      (no ":when is not built: it comes with the peer kind (R-1.19)"))
-    (when-not (= :four-eyes decider)
-      (no ":decider " (pr-str decider) " is not built: only :four-eyes expands; "
-          ":owner-bounded comes with the serve bound (R-10.8)"))
+      (when-not (and (keyword? (:when op)) (some #{(:when op)} (entry-names (:schema rmap))))
+        (no ":when names a field of the kind's own :schema")))
+    (when-not (contains? #{:four-eyes :owner-bounded} decider)
+      (no ":decider " (pr-str decider) " is no decider; they are :four-eyes and :owner-bounded"))
     (doseq [[k f] {:before-grant before-grant :shown shown}]
       (when (and (some? f) (not (fn? f))) (no k " is a function of [row ctx]")))
     (when (some? guards)
       (when-not (map? guards) (no ":guards is {door {:before [...] :after [...]}}"))
       (doseq [[door slots] guards]
-        (when-not (contains? door-guards door)
+        (when-not (contains? (doors-of op) door)
           (no ":guards names " (pr-str door) ", which is no expanded door; they are "
-              (vec (sort (keys door-guards)))))
+              (vec (sort (keys (doors-of op))))))
         (when-not (and (map? slots) (every? #{:before :after} (keys slots))
                        (every? vector? (vals slots)))
           (no ":guards " door " is {:before [...] :after [...]}"))
         (doseq [gd (mapcat val slots)
-                :when (contains? (set (door-guards door)) (:name gd))]
+                :when (contains? (set (get (doors-of op) door)) (:name gd))]
           (no ":guards " door " names " (:name gd) ", which the expansion makes already"))))
     (when-not (map? words) (no ":words is a map"))
     (when-some [ks (seq (remove #{:noun :actor :guards :doors :fields} (keys words)))]
@@ -394,7 +536,7 @@
       (when-some [x (seq (remove #{:open :explain :refused} (keys ts)))]
         (no ":words :guards " k " names " (vec x) "; a guard's texts are :open, :explain and :refused")))
     (doseq [[k d] (:doors words)]
-      (when (or (= :create k) (not (contains? door-guards k)))
+      (when (or (= :create k) (not (contains? (doors-of op) k)))
         (no ":words :doors names " k ", which is no expanded door"))
       (when-some [x (seq (remove #{:display :one-way :consequence} (keys d)))]
         (no ":words :doors " k " names " (vec x) "; a door's texts are :display, :one-way and :consequence")))
@@ -406,7 +548,7 @@
     (doseq [k [:states :initial :terminal :create-guards]
             :when (contains? rmap k)]
       (no k " is the expansion's: the key is its one home"))
-    (doseq [d (keys door-guards)
+    (doseq [d (keys (doors-of op))
             :when (contains? (:actions rmap) d)]
       (no "the door " d " is the expansion's: the key is its one home"))
     (when-some [fs (seq (distinct (filter (set (field-names op))
@@ -430,13 +572,17 @@
                      [:maybe [:string {:max 200}]]])]
     [[grant {:optional true :kind :grant :x-display (shown grant)}
       [:maybe :waymark/ref]]
-     [(:field scope) {:optional true :x-display (shown (:field scope))}
-      [:maybe grants/scope-schema]]
+     (when (= :law (:author scope))
+       [(:field scope) {:optional true :x-display (shown (:field scope))}
+        [:maybe grants/scope-schema]])
      [:widened_by {:optional true :x-display (shown :widened_by)}
       [:maybe grants/scope-schema]]
      (who :created_by)
      (who :allowed_by)
      (who :approved_by)]))
+
+(defn- fields-of [op fw]
+  (filterv some? (fields op fw)))
 
 (defn- door
   "An expanded door with its texts from the words: the safety flags stay
@@ -459,18 +605,21 @@
   (check! rmap)
   (register-prefix! (get-in rmap [:outside-principal :prefix]))
   (let [{:keys [kind]} rmap
-        {:keys [prefix guards shown words] :as op} (:outside-principal rmap)
+        {:keys [prefix scope guards shown words] when-field :when :as op} (:outside-principal rmap)
+        person? (= :person (:author scope))
         noun (:noun words)
         gw (guard-words words)
-        opts {:kind kind :prefix prefix :noun noun :shown (or shown (default-shown noun))}
+        opts {:kind kind :prefix prefix :noun noun :shown (or shown (default-shown noun))
+              :field (:field scope)}
         made (into {} (map (fn [[k build]] [k (build gw opts)])) builders)
+        dg (doors-of op)
         slot (fn [d] (vec (concat (get-in guards [d :before])
-                                  (map made (door-guards d))
+                                  (map made (dg d))
                                   (get-in guards [d :after]))))
         dw (merge-with merge (default-door-words noun) (:doors words))
         fw (merge-with merge (default-field-words op) (:fields words))
         actor (engine-actor words)
-        doors {:approve
+        doors (cond-> {:approve
                (door dw :approve
                      {:from #{:proposed} :to :live
                       :guards (slot :approve)
@@ -502,13 +651,29 @@
                      {:from #{:proposed :live :paused} :to :retired
                       :guards (slot :retire)
                       :safety {:idempotent true :reversible false :confirm true}})}
-        born (birth kind)
+                person?
+                (-> (dissoc :rescope)
+                    (assoc :restate
+                           (door dw :restate
+                                 {:from #{:proposed :live :paused} :to #{:proposed :live :paused}
+                                  :input (into [:map [(:field scope) {:optional true}
+                                                      [:maybe grants/scope-schema]]]
+                                               (when when-field
+                                                 [[when-field {:optional true} [:maybe :boolean]]]))
+                                  :waives #{:edit-shape}
+                                  :guards (slot :restate)
+                                  :touches [{:kind :grant :action :create}
+                                            {:kind :grant :action :accept}
+                                            {:kind :grant :action :revoke}]
+                                  :handler (restater op actor)
+                                  :safety {:idempotent true :reversible true :confirm false}}))))
+        born (birth kind when-field)
         own (:on-create rmap)]
     (cond-> (-> rmap
                 (dissoc :outside-principal)
                 (assoc :states [:proposed :live :paused :retired]
                        :initial :proposed
-                       :schema (with-fields (:schema rmap) (:create-schema rmap) (fields op fw))
+                       :schema (with-fields (:schema rmap) (:create-schema rmap) (fields-of op fw))
                        :create-guards (slot :create)
                        :on-create (if own
                                     (fn birth [row ctx] (own (born row ctx) ctx))
