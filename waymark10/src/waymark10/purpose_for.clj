@@ -40,6 +40,8 @@
    :runner_provider {:for :engine}
    :relay {:for :engine
            :for-note "An owner registers it; the engine accepts the requests its key signs."}
+   :peer {:for :person
+          :for-note "A person pairs it and approves its serve part; the other engine acts through it."}
    :subscription {:for :engine
                   :for-note "Set by a person or an agent; the engine sends the log or wakes a seat through it."}
    :lease {:for :engine

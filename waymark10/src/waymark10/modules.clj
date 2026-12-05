@@ -172,6 +172,7 @@
             [waymark10.server.presence :as presence]
             [waymark10.server.retention :as retention]
             [waymark10.server.roles :as roles]
+            [waymark10.server.peers :as peers]
             [waymark10.server.relays :as relays]
             [waymark10.server.runner-links :as runner-links]
             [waymark10.server.seats :as seats]
@@ -197,6 +198,7 @@
             [waymark10.server.routes.mcp :as mcp-routes]
             [waymark10.server.routes.mirror :as mirror-routes]
             [waymark10.server.routes.integrations :as integrations-routes]
+            [waymark10.server.routes.peers :as peer-routes]
             [waymark10.server.routes.openapi :as openapi-routes]
             [waymark10.server.routes.realtime :as realtime-routes]
             [waymark10.server.routes.seasons :as seasons-routes]
@@ -896,6 +898,16 @@
              :stop (fn [{:keys [applier runner]}]
                      (integrations/stop-applier! applier)
                      (effect-runner/stop-runner! runner))}]}
+
+   ;; the peer (docs/spec-peering.md § 1, piece 3): another engine,
+   ;; paired by a code and known by the Ed25519 key it signs with,
+   ;; acting here as peer:<id> once a person approves it; and its
+   ;; routes under /api/-/peers/{id}/, judged by the relay's signature
+   ;; check made general (R-2.1)
+   {:module :peers
+    :routes peer-routes/routes
+    :enrols [{:kind :peer :enroll :always
+              :kinds (fn [_] [peers/peer])}]}
 
    {:module :openapi :routes openapi-routes/routes :pack packs/openapi}
    {:module :ui :routes ui-routes/routes :pack packs/ui}

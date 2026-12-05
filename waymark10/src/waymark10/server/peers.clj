@@ -1,0 +1,692 @@
+(ns waymark10.server.peers
+  "The peer (docs/spec-peering.md § 1.1 to § 1.5, piece 3): another
+  waymark engine, paired by a code, known by the Ed25519 key it signs
+  with, and acting on this engine as the principal `peer:<id>` once a
+  person approves its serve part.
+
+  ONE KEY PAIR PER ROW, MADE HERE (R-1.27). The create makes it: the
+  private half goes into a `secret` row only the engine reads (`own_key`
+  names it), the public half shows raw in `own_public_key`. No person
+  copies a key by hand.
+
+  TWO STEPS PAIR TWO ENGINES (R-1.28, R-1.29, R-1.32). A create with no
+  `pairing_code` answers this engine's own code on the row: the url of
+  this engine (WAYMARK10_PUBLIC_URL), the row's id, its public key, a
+  nonce and an expiry of 15 minutes, one base64url string. The other
+  engine creates its own row with that code; its create writes the key
+  and the row the code names, and POSTs its own public key to
+  `/api/-/peers/{id}/pair` there, signed by its new key. When that
+  engine cannot be reached, the row shows its own code instead, and a
+  person gives it to the first engine through `pair` (R-1.30).
+
+  `rotate` (R-1.31) makes a new pair and sends the new public key to
+  `/api/-/peers/{id}/key` there, signed by the old key, with the nonce
+  signed by the new one. The other engine keeps the old key 24 hours.
+  No person on the other engine takes a step.
+
+  The routes are routes/peers.clj; their signature check is the relay's
+  made general (routes/relays.clj `verify!`, R-2.1). A door that dials
+  dials only with a write ctx: a rehearsal sends nothing."
+  (:require [clojure.string :as str]
+            [waymark10.client :as client]
+            [waymark10.guards :as g]
+            [waymark10.resource :refer [defresource defhandler]]
+            [waymark10.server.grants :as grants]
+            [waymark10.server.outside-principal :as op]
+            [waymark10.server.problems :as p]
+            [waymark10.server.relays :as relays]
+            [waymark10.server.secrets :as secrets]
+            [waymark10.server.store :as store]
+            [waymark10.time :refer [instant-of]]
+            [waymark10.types :as t]
+            [waymark10.wire :as wire])
+  (:import (java.net URI)
+           (java.nio.charset StandardCharsets)
+           (java.security KeyFactory KeyPair KeyPairGenerator PrivateKey SecureRandom Signature)
+           (java.security.spec PKCS8EncodedKeySpec)
+           (java.time Duration Instant)
+           (java.util Arrays Base64)))
+
+(set! *warn-on-reflection* true)
+
+;; ── the key pair ───────────────────────────────────────────────────────
+
+(defn- b64 ^String [^bytes bs]
+  (.encodeToString (Base64/getEncoder) bs))
+
+(defn- b64url ^String [^bytes bs]
+  (.encodeToString (.withoutPadding (Base64/getUrlEncoder)) bs))
+
+(defn new-key-pair
+  "A fresh Ed25519 key pair."
+  ^KeyPair []
+  (.generateKeyPair (KeyPairGenerator/getInstance "Ed25519")))
+
+(defn raw-public
+  "The public half of `kp` as base64 of its 32 raw bytes, the spelling
+  `relays/public-key` reads."
+  [^KeyPair kp]
+  (let [enc (.getEncoded (.getPublic kp))]
+    (b64 (Arrays/copyOfRange enc (- (alength enc) 32) (alength enc)))))
+
+(defn- private-text
+  "The private half of `kp`, as base64 of its PKCS#8 encoding: what the
+  secret row holds."
+  [^KeyPair kp]
+  (b64 (.getEncoded (.getPrivate kp))))
+
+(defn private-key
+  "The Ed25519 private key `s` spells (`private-text`), or nil."
+  ^PrivateKey [s]
+  (when (string? s)
+    (try
+      (.generatePrivate (KeyFactory/getInstance "Ed25519")
+                        (PKCS8EncodedKeySpec. (.decode (Base64/getDecoder) ^String s)))
+      (catch Exception _ nil))))
+
+(defn sign
+  "Base64 of the Ed25519 signature of `k` over the UTF-8 bytes of `msg`."
+  ^String [^PrivateKey k ^String msg]
+  (let [s (Signature/getInstance "Ed25519")]
+    (.initSign s k)
+    (.update s (.getBytes msg StandardCharsets/UTF_8))
+    (b64 (.sign s))))
+
+(defn- nonce []
+  (let [bs (byte-array 24)]
+    (.nextBytes (SecureRandom.) bs)
+    (b64url bs)))
+
+;; ── the pairing code (R-1.28) ──────────────────────────────────────────
+
+(def code-minutes
+  "How long a pairing code works."
+  15)
+
+(def own-url
+  "The url this engine answers at, which its pairing codes carry: the
+  WAYMARK10_PUBLIC_URL setting. Without it a code carries no url, and the
+  other engine's person writes `url` beside it."
+  (delay (some-> (System/getenv "WAYMARK10_PUBLIC_URL") str/trim not-empty)))
+
+(defn pairing-code
+  "One base64url string: {v, url, peer, key, nonce, expires}."
+  [{:keys [url peer key nonce expires]}]
+  (b64url (.getBytes ^String (wire/write-json (cond-> {:v 1 :peer peer :key key
+                                                       :nonce nonce :expires expires}
+                                                url (assoc :url url)))
+                     StandardCharsets/UTF_8)))
+
+(defn read-code
+  "What a pairing code holds, as {:url :peer :key :nonce :expires}, or
+  nil when it is not one."
+  [s]
+  (when (string? s)
+    (try
+      (let [m (wire/read-json (String. (.decode (Base64/getUrlDecoder) (str/trim s))
+                                       StandardCharsets/UTF_8))]
+        (when (and (map? m)
+                   (string? (:peer m)) (not (str/blank? (:peer m)))
+                   (some? (relays/public-key (:key m)))
+                   (string? (:nonce m))
+                   (some? (instant-of (:expires m))))
+          m))
+      (catch Exception _ nil))))
+
+(defn- now-of ^Instant [ctx]
+  (or (instant-of (:now ctx)) (Instant/now)))
+
+(defn current-code?
+  "Is `code` (read) still before its expiry at `now`?"
+  [code ^Instant now]
+  (boolean (some-> (instant-of (:expires code)) (.isAfter now))))
+
+;; ── the dial ───────────────────────────────────────────────────────────
+
+(defonce ^{:doc "Base url → ring handler: two engines in one JVM (the
+  tests) reach each other through `waymark10.client`'s :handler
+  transport instead of a socket."}
+  handlers
+  (atom {}))
+
+(defn- base-path [url]
+  (str/replace (str (.getPath (URI. (str url)))) #"/+$" ""))
+
+(defn send!
+  "One request to the engine at `url`, signed by `k` as spec-relay.md § 2
+  signs one → {:status :headers :body}, or {:status 0 :why} when it
+  cannot be reached."
+  [url method path ^PrivateKey k body]
+  (try
+    (let [ts (str (.getEpochSecond (Instant/now)))
+          msg (relays/signed-string method (str (base-path url) path) ts
+                                    (.getBytes (str (or body "")) StandardCharsets/UTF_8))
+          h (get @handlers url)
+          session (client/connect url (cond-> {} h (assoc :handler h)))]
+      ((:request-fn session) {:method method :path path
+                              :headers {"content-type" "application/json"
+                                        "waymark-relay-timestamp" ts
+                                        "waymark-relay-signature" (sign k msg)}
+                              :body body}))
+    (catch Exception e
+      {:status 0 :why (or (ex-message e) (str e))})))
+
+(defn ok? [resp]
+  (<= 200 (long (or (:status resp) 0)) 299))
+
+(defn why
+  "What a refused dial says, in one clause."
+  [resp]
+  (or (:why resp)
+      (some-> (try (wire/read-json (str (:body resp))) (catch Exception _ nil)) :detail str not-empty)
+      (str "it answered " (:status resp))))
+
+;; ── the guards ─────────────────────────────────────────────────────────
+
+(def ^:private words
+  "The texts of the parts `:outside-principal` expands (R-1.23c)."
+  {:noun "peer"
+   :actor {:id "waymark10-peers" :display "Peers"}
+   :guards
+   {:a-person-holds-it
+    {:open "No door changes who the caller is: ask a person of the house."
+     :explain "A peer is a person's to approve, pause, resume, restate, rotate, retire and restore; no agent and no peer moves one."}
+    :a-person-or-their-agent-proposes
+    {:open "No door clears this one. An agent's proposal waits as a held_call for its person's tap, and the person's Allow runs it exactly as written."
+     :explain "A peer is proposed by a person, or by an agent for its person's tap; the call is held for that person."
+     :refused "A peer is a person's to propose; an agent that acts for no person, and a peer, cannot propose one."}
+    :a-person-or-their-agent-approves
+    {:open "No door clears this one. An agent's approve waits as a held_call for its person's tap, and the person's Allow runs it as the person, judged as that person's own approve."
+     :explain "A peer is approved by a person, or by an agent for its person's tap. {shown}"
+     :refused "A peer is a person's to approve; an agent that acts for no person, and a peer, cannot approve one."}
+    :serve-scope-within-owner
+    {:explain "The serve scope of this peer is wider than the grant of its owner; the owner cannot give more than the owner holds."
+     :open "Make serve_scope narrower with restate, or ask an administrator to approve a peer with the audience engine."}}
+   :doors
+   {:approve {:display {:label "Approve" :style :primary :order 1
+                        :description "Let the other engine act on this engine as this peer, with its serve scope"}
+              :one-way "The approve makes the serve grant this peer wears; the way back is pause, or retire."}
+    :pause   {:display {:label "Pause" :order 2
+                        :description "Refuse its requests and stop the calls to it, until resume"}}
+    :resume  {:display {:label "Resume" :order 3}}
+    :restate {:display {:label "Restate" :order 4}}
+    :retire  {:display {:label "Retire" :style :danger :order 9}
+              :consequence "No request signed by this peer's key is accepted, its kinds and powers leave each discovery on this engine, and each scope entry that names them confers nothing until it is restored."}}
+   :fields
+   {:serve_grant  {:label "The serve grant"
+                   :help "Made when a person approves it, to peer:<id>, from serve_scope. Engine-written."}
+    :widened_by   {:label "What it asks anew"
+                   :help "What a restate added to serve_scope that the serve grant does not admit; it waits for a new approve. Engine-written."}
+    :created_by   {:label "Proposed by"
+                   :help "Who made the row, a person or the agent that proposed it. Engine-written."}
+    :allowed_by   {:label "Allowed by"
+                   :help "The person whose tap ran an agent's held proposal. Engine-written."}
+    :approved_by  {:label "Approved by"
+                   :help "The person whose tap made its serve grant. Engine-written."}}})
+
+(def engine-actor
+  "The system actor the engine writes a peer as: the pairing, a new key
+  from the other engine, and the serve grant's accept."
+  (op/engine-actor words))
+
+(def principal-prefix "peer:")
+
+(def ^:private a-person-holds-it
+  (op/guard words :a-person-holds-it))
+
+(def ^:private plain-name #"[a-z0-9]+(?:_[a-z0-9]+)*")
+
+(g/defguard a-peer-name-is-plain
+  {:judges [:name]
+   :explain "A peer's name is lowercase letters, digits and single underscores, at most 40, such as laptop, and no kind of this engine is named so."
+   :remedies [:peer/create]}
+  [_row inp ctx]
+  (let [nm (:name inp)
+        kinds (when-some [rdefs (:rdefs ctx)]
+                (into #{} (keep #(some-> (:kind %) name))
+                      (try (rdefs) (catch Exception _ nil))))]
+    (if (or (nil? nm)
+            (and (string? nm) (re-matches plain-name nm)
+                 (not (contains? kinds nm))))
+      (t/allow)
+      (t/deny))))
+
+(defn- url-fits? [u]
+  (or (nil? u)
+      (and (string? u)
+           (or (some? (re-matches #"https://[^\s/]+(/[^\s]*)?" u))
+               (some? (re-matches #"http://(localhost|127\.0\.0\.1)(:\d+)?(/[^\s]*)?" u))))))
+
+(g/defguard a-peer-url-is-https
+  {:judges [:url]
+   :explain "A peer's url is https, or http://localhost or http://127.0.0.1 for two engines on one machine."
+   :remedies [:peer/create]}
+  [_row inp _ctx]
+  (if (url-fits? (:url inp)) (t/allow) (t/deny)))
+
+(defn- code-fits? [inp ctx]
+  (let [s (:pairing_code inp)]
+    (or (nil? s)
+        (some-> (read-code s) (current-code? (now-of ctx))))))
+
+(def ^:private code-explain
+  "A pairing code is the one string the other engine showed, within 15 minutes of its making; this one does not read as one, or it has expired. Ask the other engine for a new one.")
+
+(g/defguard a-pairing-code-is-current
+  {:judges [:pairing_code]
+   :explain code-explain
+   :remedies [:peer/create]}
+  [_row inp ctx]
+  (if (code-fits? inp ctx) (t/allow) (t/deny)))
+
+(g/defguard a-paired-code-is-current
+  {:judges [:pairing_code]
+   :explain code-explain
+   :remedies [:peer/pair]}
+  [_row inp ctx]
+  (if (and (some? (:pairing_code inp)) (code-fits? inp ctx)) (t/allow) (t/deny)))
+
+(g/defguard the-engine-writes-the-pairing
+  {:reads [:principal]
+   :hide true
+   :explain "The engine writes what the other engine proved by its signature; nobody does by hand."}
+  [_row _inp ctx]
+  (if (= :system (get-in ctx [:principal :type])) (t/allow) (t/deny)))
+
+;; ── the row's hand ─────────────────────────────────────────────────────
+
+(defn- maker
+  "The person whose hand makes a row: a person, or the one an agent acts
+  for (R-1.4). nil for the engine."
+  [ctx]
+  (let [{:keys [type id acts-for]} (:principal ctx)]
+    (cond
+      (= :human type) (some-> id str not-empty)
+      (= :agent type) (some-> acts-for str not-empty))))
+
+(defn- keep-key!
+  "The private half of `kp` into a new secret row, written as the
+  secrets' engine actor → its id."
+  [ctx row ^KeyPair kp]
+  (let [sid (str (random-uuid))
+        res ((:create ctx) :secret
+             {:name (str "peer_" (:id row) "_" (subs sid 0 8))
+              :value (private-text kp)
+              :note (str "The private key this engine signs with for the peer "
+                         (get-in row [:data :name]) ". The engine made it; it never leaves this row.")}
+             {:as secrets/engine-actor :id sid})]
+    (or (some-> (get-in res [:row :id]) str) sid)))
+
+(defn- own-private
+  "The private key the row's `own_key` secret holds, or nil."
+  [ctx row]
+  (some-> (get-in row [:data :own_key]) str not-empty
+          (as-> sid ((:read ctx) :secret sid))
+          (get-in [:data :value])
+          private-key))
+
+(defn- with-code
+  "The row showing this engine's own pairing code, fresh."
+  [row ctx]
+  (let [expires (str (.plus (now-of ctx) (Duration/ofMinutes code-minutes)))]
+    (assoc-in row [:data :pairing_code]
+              (pairing-code {:url @own-url :peer (str (:id row))
+                             :key (get-in row [:data :own_public_key])
+                             :nonce (nonce) :expires expires}))))
+
+(defn- take-code
+  "What the other engine's code says, written: its key, its row, and its
+  url when this row names none."
+  [row code]
+  (update row :data
+          #(cond-> (assoc % :peer_public_key (:key code) :remote_id (str (:peer code)))
+             (and (str/blank? (str (:url %))) (some? (:url code))) (assoc :url (:url code)))))
+
+(defn- pair-path [row]
+  (str "/api/-/peers/" (get-in row [:data :remote_id]) "/pair"))
+
+(defn- tell-the-key!
+  "POST this row's public key to the other engine's /pair, with the
+  nonce of the code it showed, signed by `k` → the answer."
+  [row code ^PrivateKey k]
+  (if-some [url (some-> (get-in row [:data :url]) str not-empty)]
+    (send! url :post (pair-path row) k
+           (wire/write-json {:nonce (:nonce code)
+                             :public_key (get-in row [:data :own_public_key])
+                             :peer (str (:id row))}))
+    {:status 0 :why "this row has no url"}))
+
+(defn- paired [row ctx]
+  (let [at (str (now-of ctx))]
+    (update row :data #(-> (dissoc % :pairing_code)
+                           (assoc :paired_at at :seen_at at :refused nil)))))
+
+(defn- born
+  "The peer's own birth step, after the expansion's: the owner, its key
+  pair, and the pairing — the code it was given told to the engine that
+  made it, or a code of its own to show (R-1.27 to R-1.30)."
+  [row ctx]
+  (let [code (read-code (get-in row [:data :pairing_code]))
+        row (cond-> (update row :data #(-> (dissoc % :pairing_code)
+                                           (update :audience (fnil identity "owner"))))
+              (maker ctx) (assoc-in [:data :owner] (maker ctx)))]
+    (if-not (:create ctx)
+      row
+      (let [kp (new-key-pair)
+            row (update row :data assoc
+                        :own_key (keep-key! ctx row kp)
+                        :own_public_key (raw-public kp))]
+        (if-not code
+          (with-code row ctx)
+          (let [row (take-code row code)
+                resp (tell-the-key! row code (.getPrivate kp))]
+            (if (ok? resp)
+              (paired row ctx)
+              (-> (with-code row ctx)
+                  (assoc-in [:data :refused]
+                            (str "The engine that made the code did not take this one's key ("
+                                 (why resp) "); give it this row's pairing code with pair."))))))))))
+
+(defhandler pair-with [row inp ctx]
+  ;; R-1.30: the code the other engine showed, given here by a person
+  (let [code (read-code (:pairing_code inp))
+        row (take-code row code)
+        k (when (:create ctx) (own-private ctx row))
+        resp (when k (tell-the-key! row code k))]
+    (cond-> (paired row ctx)
+      (and resp (not (ok? resp)))
+      (update :data assoc :seen_at nil
+              :refused (str "The other engine's key is written, and it did not hear this one's ("
+                            (why resp) "); it learns it from this engine's first signed request.")))))
+
+(defhandler take-the-pairing [row inp ctx]
+  (-> (update row :data merge (select-keys inp [:peer_public_key :remote_id]))
+      (paired ctx)))
+
+(def previous-key-hours
+  "How long the key a rotate replaced is still accepted."
+  24)
+
+(defhandler take-the-new-key [row inp ctx]
+  (update row :data assoc
+          :previous_peer_key (get-in row [:data :peer_public_key])
+          :previous_peer_key_until (str (.plus (now-of ctx) (Duration/ofHours previous-key-hours)))
+          :peer_public_key (:peer_public_key inp)))
+
+(defn- refuse! [sentence]
+  (throw (p/problem :invalid 422 "Not rotated" {:detail sentence})))
+
+(defhandler rotate-key [row _inp ctx]
+  ;; R-1.31: the new public key, signed by the old key, its nonce signed
+  ;; by the new one; the row takes the new key only when the other
+  ;; engine took it, so the old key signs until then
+  (if-not (:create ctx)
+    row
+    (let [d (:data row)
+          url (some-> (:url d) str not-empty)
+          old (own-private ctx row)]
+      (when-not url
+        (refuse! "This peer has no url, so this engine cannot send the other engine its new key; rotate from the engine that dials."))
+      (when-not (and old (some-> (:remote_id d) str not-empty))
+        (refuse! "This peer is not paired yet, so the other engine knows no key to replace; pair it first."))
+      (let [kp (new-key-pair)
+            n (nonce)
+            resp (send! url :put (str "/api/-/peers/" (:remote_id d) "/key") old
+                        (wire/write-json {:public_key (raw-public kp) :nonce n
+                                          :proof (sign (.getPrivate kp) n)}))]
+        (when-not (ok? resp)
+          (refuse! (str "The other engine did not take the new key (" (why resp) "); the old key still signs.")))
+        (let [at (str (now-of ctx))]
+          (update row :data assoc
+                  :previous_key (:own_key d)
+                  :own_key (keep-key! ctx row kp)
+                  :own_public_key (raw-public kp)
+                  :rotated_at at :seen_at at :refused nil))))))
+
+;; ── the kind ───────────────────────────────────────────────────────────
+
+(defn link-of
+  "Whether peer `row` is on at `at`: connected, away or never, in the
+  words and thresholds of the relay (R-1.6)."
+  [row at]
+  (relays/relay-of row at))
+
+(defn- link-field [row ctx]
+  (link-of row (:now ctx)))
+
+(defn- scope-line [{k :kind ds :actions}]
+  (str (some-> k name) (when (seq ds) (str " " (str/join "/" (map name ds))))))
+
+(defn- approve-shown
+  "What a held approve says: \"Approve peer <name> (<url>, or no url): it
+  acts on this engine as peer:<id>, with <serve_scope>.\""
+  [row _ctx]
+  (let [d (:data row)]
+    (str "Approve peer " (or (some-> (:name d) str not-empty) (:id row))
+         " (" (or (some-> (:url d) str not-empty) "no url") ")"
+         ": it acts on this engine as " principal-prefix (:id row)
+         (if (:serve d)
+           (str ", with " (or (some->> (not-empty (:serve_scope d)) (map scope-line) (str/join "; "))
+                              "no scope"))
+           ", with no serve part")
+         ".")))
+
+(defn- engine-written [k label help schema]
+  [k {:optional true :x-display {:label label :help (str help " Engine-written.")}} schema])
+
+(def ^:private own-fields
+  "What a person writes, at the create."
+  [[:name {:examples ["laptop"]
+           :x-display {:raw true
+                       :label "Peer name"
+                       :help "Lowercase letters, digits and single underscores, at most 40. No other peer that is not retired may carry it."}}
+    [:string {:min 1 :max 40}]]
+   [:url {:optional true
+          :examples ["https://kopsa.example"]
+          :x-display {:raw true
+                      :label "Its url"
+                      :help "The base url of the other engine: https, or http://localhost for two engines on one machine. Set, this engine dials it."}}
+    [:maybe [:string {:max 400}]]]
+   [:mount {:optional true
+            :x-display {:label "Mount it"
+                        :help "On: this engine lists the kinds and powers the other engine publishes, and forwards calls to them."}}
+    [:maybe :boolean]]
+   [:serve {:optional true
+            :x-display {:label "Serve it"
+                        :help "On: this engine answers the other engine's calls as peer:<id>, with serve_scope, once a person approves it."}}
+    [:maybe :boolean]]
+   [:serve_scope {:optional true
+                  :x-display {:label "What it may do here"
+                              :help "The scope of the serve grant the approve makes. A person writes it."}}
+    [:maybe grants/scope-schema]]
+   [:audience {:optional true
+               :x-display {:label "Who uses it"
+                           :help "owner: its owner and those acting for them. engine: every member, as an administrator approves."}}
+    [:maybe [:enum "owner" "engine"]]]
+   [:note {:optional true
+           :x-display {:widget "prose" :label "Note" :help "What this peer is, or where it runs."}}
+    [:maybe [:string {:max 500}]]]])
+
+(def ^:private code-field
+  [:pairing_code {:optional true
+                  :x-display {:raw true
+                              :label "Pairing code"
+                              :help "The code the other engine showed. Leave it empty, and this engine shows its own for the other engine."}}
+   [:maybe [:string {:max 2000}]]])
+
+(def ^:private engine-fields
+  [[:owner {:optional true
+            :x-ref {:principal true}
+            :x-display {:raw true
+                        :label "Whose it is"
+                        :spelled-by-hand "The person who made this, or the one the agent that made it acts for, written at birth; never typed."}}
+    [:maybe [:string {:max 128}]]]
+   [:pairing_code {:optional true
+                   :x-display {:raw true
+                               :label "Its pairing code"
+                               :help "Give it to the other engine within 15 minutes: its create, or its pair, takes it. Gone once the pairing completes. Engine-written."}}
+    [:maybe [:string {:max 2000}]]]
+   (engine-written :own_public_key "This engine's public key" "The public half of the key this engine signs with for this peer."
+                   [:maybe [:string {:max 200}]])
+   [:own_key {:optional true :kind :secret
+              :x-display {:label "This engine's private key" :help "The secret row that holds it. Engine-written."}}
+    [:maybe :waymark/ref]]
+   [:previous_key {:optional true :kind :secret
+                   :x-display {:label "The key before" :help "The secret row a rotate replaced. Engine-written."}}
+    [:maybe :waymark/ref]]
+   (engine-written :peer_public_key "Its public key" "The other engine's Ed25519 public key, as base64 of its 32 bytes; the pairing writes it."
+                   [:maybe [:string {:max 200}]])
+   (engine-written :previous_peer_key "Its key before" "The key its last rotate replaced, accepted until previous_peer_key_until."
+                   [:maybe [:string {:max 200}]])
+   (engine-written :previous_peer_key_until "Its key before, until" "When its key before stops being accepted."
+                   [:maybe :waymark/instant])
+   (engine-written :remote_id "Its row there" "The id of the row the other engine holds for this one."
+                   [:maybe [:string {:max 200}]])
+   (engine-written :paired_at "Paired" "When the pairing completed." [:maybe :waymark/instant])
+   (engine-written :rotated_at "Rotated" "When this engine's key was last rotated." [:maybe :waymark/instant])
+   (engine-written :seen_at "Last seen" "When the other engine last made a valid signed request here, or answered one of this engine's."
+                   [:maybe :waymark/instant])
+   [:refused {:optional true
+              :x-display {:widget "prose"
+                          :label "What was refused"
+                          :help "The sentence of the last pairing or rotate the other engine did not take, or empty. Engine-written."}}
+    [:maybe [:string {:max 1000}]]]])
+
+(defresource peer
+  {:kind :peer
+   :plural "peers"
+   :purpose {:what "Another waymark engine, paired by a code and known by the key it signs with, acting here as peer:<id> once a person approves it."
+             :when "Use it to mount the kinds another engine publishes, or to serve this engine's kinds to it."
+             :not [{:kind :relay
+                    :why "A relay carries door calls to servers; a peer serves a whole engine."}
+                   {:kind :mcp_server
+                    :why "A remote engine is not a door server."}
+                   {:kind :integration
+                    :why "An integration hears webhook events and makes the calls the law declares."}]}
+   :nav :system
+   :summary "{data.name} · {state}"
+   :label-template "{data.name}"
+   :computed {:link
+              {:schema :string
+               :x-display
+               {:label "Its link"
+                :help "connected when the other engine was heard within a minute, away when longer ago, never when it has not been. Worked out at read time from Last seen."}
+               :fn link-field}}
+   :unique [[:name {:while #{:proposed :live :paused}}]]
+   :schema (into [:map] (concat own-fields engine-fields))
+   :create-schema (into [:map] (conj own-fields code-field))
+   :filterable {:state #{:eq :in}
+                :name #{:eq}
+                :seen_at #{:after :before :range}}
+   :sortable {:fields [:name] :default "name"}
+   :no-own-surface "A peer is the house's; only a grant that names the kind shows that one exists."
+   :on-create born
+   ;; the states, approve, pause, resume, restate, retire, the five
+   ;; engine-written fields, the create walls and the birth step
+   ;; (docs/spec-peering.md R-1.23c)
+   :outside-principal
+   {:prefix principal-prefix
+    :scope {:field :serve_scope :author :person}
+    :grant :serve_grant
+    :when :serve
+    :decider :owner-bounded
+    :guards {:create {:before [a-peer-name-is-plain a-peer-url-is-https a-pairing-code-is-current]}}
+    :shown approve-shown
+    :words words}
+   :actions
+   {:pair
+    {:from #{:proposed :live :paused} :to :same
+     :input [:map [:pairing_code {:x-display {:raw true
+                                              :label "Its pairing code"
+                                              :help "The code the other engine showed when it could not reach this one."}}
+                   [:string {:min 1 :max 2000}]]]
+     ;; NOT :record: the code is a secret until it expires; and the
+     ;; code given is the other engine's, never this row's own restated
+     :waives #{:edit-shape}
+     :guards [a-person-holds-it a-paired-code-is-current]
+     :safety {:idempotent true :reversible false :confirm false
+              :one-way "The row takes the other engine's key from its code; a new pairing replaces it."}
+     :handler pair-with
+     :display {:label "Pair" :order 5
+               :description "Give it the code the other engine showed"}}
+
+    :rotate
+    {:from #{:live :paused} :to :same
+     :guards [a-person-holds-it]
+     :replay false
+     :safety {:idempotent false :reversible false :confirm false
+              :one-way "A new key signs from now on; the other engine accepts the old one for 24 hours."}
+     :handler rotate-key
+     :display {:label "Rotate the key" :order 6
+               :description "Make a new key pair and give the other engine its public half"}}
+
+    :restore
+    {:from #{:retired} :to :proposed
+     :guards [a-person-holds-it]
+     :safety {:idempotent true :reversible true :confirm false}
+     :display {:label "Restore" :order 7}}
+
+    :paired
+    {:from #{:proposed :live :paused} :to :same
+     :input [:map
+             [:peer_public_key [:string {:min 1 :max 200}]]
+             [:remote_id {:optional true} [:maybe [:string {:max 200}]]]]
+     :waives #{:edit-shape}
+     :guards [the-engine-writes-the-pairing]
+     :safety {:idempotent true :reversible false :confirm false
+              :one-way "The other engine proved its key; a new pairing replaces it."}
+     :handler take-the-pairing
+     :display {:label "Paired"}}
+
+    :rekeyed
+    {:from #{:live :paused} :to :same
+     :input [:map [:peer_public_key [:string {:min 1 :max 200}]]]
+     :waives #{:edit-shape}
+     :guards [the-engine-writes-the-pairing]
+     :safety {:idempotent true :reversible false :confirm false
+              :one-way "The other engine's new key signs from now on; its old one is accepted for 24 hours."}
+     :handler take-the-new-key
+     :display {:label "Rekeyed"}}}
+   :deviations
+   ["R-1.28 says the engine shows the pairing code one time. It shows it on the row, in pairing_code, until the pairing completes; the code expires in 15 minutes all the same."
+    "R-1.31 says engine A tries a rotate again while engine B is away, and records `refused` after 7 days. The rotate refuses at once instead, and the old key still signs."]})
+
+;; ── reading and stamping ───────────────────────────────────────────────
+
+(defn peer-row
+  "Peer `id`, as stored, or nil."
+  [eng id]
+  (when id
+    (store/with-tx (:storage eng)
+      (fn [tx] (store/load-row (:storage eng) tx :peer (str id) {})))))
+
+(defn seen!
+  "Stamp `seen_at` on peer `id` at `now`, only when it is unset or more
+  than `relays/seen-every` seconds old: a maintenance write, as a
+  relay's is. → true when it wrote."
+  [eng id now]
+  (let [^Instant now (or (instant-of now) (Instant/now))
+        st (:storage eng)]
+    (store/with-tx st
+      (fn [tx]
+        (when-some [row (store/load-row st tx :peer (str id) {:for-update true})]
+          (let [seen (instant-of (get-in row [:data :seen_at]))]
+            (when (or (nil? seen) (.isBefore seen (.minusSeconds now (long relays/seen-every))))
+              (store/maintain! :stamp st tx :peer (str id)
+                               (assoc (:data row) :seen_at (str now))
+                               (:next-flip-at row))
+              true)))))))
+
+(defn hello!
+  "GET the other engine's hello for peer `id`, signed by this engine's
+  key (R-2.2) → {:status :body}, the body read; a 2xx stamps `seen_at`."
+  [eng id]
+  (let [row (peer-row eng id)
+        d (:data row)
+        k (some->> (:own_key d) (secrets/value-of eng) :value private-key)
+        url (some-> (:url d) str not-empty)]
+    (if-not (and url k (:remote_id d))
+      {:status 0 :why "This peer has no url, key or row there to dial."}
+      (let [resp (send! url :get (str "/api/-/peers/" (:remote_id d) "/hello") k nil)]
+        (when (ok? resp) (seen! eng id (Instant/now)))
+        (assoc resp :body (try (wire/read-json (str (:body resp))) (catch Exception _ (:body resp))))))))
