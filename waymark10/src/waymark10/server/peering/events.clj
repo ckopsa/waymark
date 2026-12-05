@@ -710,6 +710,18 @@
 (defn- enc ^String [s]
   (java.net.URLEncoder/encode (str s) "UTF-8"))
 
+(defonce ^:private forwarder
+  ;; (fn [eng peer-id request]) → response: peer-calls/forward!, set by
+  ;; peering.remote, since peer-calls reaches the grants and through
+  ;; them more of the engine than this namespace may require
+  (atom nil))
+
+(defn set-forwarder!
+  "The link a catch-up's forwarded query goes through (R-14.9):
+  peering.remote gives peer-calls/forward! here."
+  [f]
+  (reset! forwarder f))
+
 (defn catch-up
   "R-14.9: the rows of each kind of gap `g` that changed after its
   `since`, read on peer `row`'s engine through the link — a forwarded
@@ -719,9 +731,8 @@
   `since`, a kind the publication gives no href, or an answer that is
   not 200 gives no more ids, with a warning, and the wake runs on."
   [eng row g]
-  ;; resolved at the call: peer-calls reaches the grants, and through
-  ;; them more of the engine than this namespace should load
-  (let [forward! (requiring-resolve 'waymark10.server.peer-calls/forward!)
+  (let [forward! (or @forwarder
+                     (fn [_ _ _] {:status 503 :body ""}))
         peer (str (get-in row [:data :name]))
         pub (owner/publication-of row)
         since (text (:since g))]
