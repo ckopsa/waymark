@@ -312,6 +312,28 @@
         (is (t/deny? ((:check within) r {} ctx)))
         (is (t/allow? ((:check within) r {} (holding {:id "sam" :type :human} []))))))))
 
+(deftest a-person-bound-by-subject-is-bounded-by-their-member-grant
+  (let [x (op/expand served)
+        [_ within] (get-in x [:actions :approve :guards])
+        sub {:id "google|42" :type :human}
+        ctx {:principal sub
+             :read (fn [_ _] nil)
+             :find (fn [kind q _]
+                     (case kind
+                       :member (when (= "google|42" (:subject q)) [{:id "m-42" :data {:subject "google|42"}}])
+                       :grant (when (= "m-42" (:audience q))
+                                [{:id "g-m" :state :accepted :data {:scope tickets}}])
+                       nil))}
+        row (fn [scope] {:id "s1" :state :proposed
+                         :data {:name "laptop" :serve true :serve_scope scope :created_by "google|42"}})]
+    (testing "the grant on their member id admits `ticket`"
+      (is (t/allow? ((:check within) (row [{:kind "ticket" :actions ["read"]}]) {} ctx))))
+    (testing "`invoice` is past that grant: refused, naming it"
+      (let [v ((:check within) (row [{:kind "ticket" :actions ["read"]}
+                                     {:kind "invoice" :actions ["read"]}]) {} ctx)]
+        (is (t/deny? v))
+        (is (= ["invoice"] (get-in v [:evidence :beyond])))))))
+
 (deftest restate-widens-to-proposed-and-narrows-at-once
   (let [x (op/expand served)
         restate (get-in x [:actions :restate :handler])

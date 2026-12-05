@@ -197,20 +197,35 @@
                               (remove (fn [e] (some #(grants/entry-within-surface? e %) surfaces))))
                      scope))))
 
+(defn- member-id
+  "The id of the member row the person `p` is: the row of their id, or
+  the row a binding stamped with it as `subject` — grants/member-audience's
+  answer, read through the ctx's hooks. It differs from the principal id
+  for a person bound by subject. nil for an agent, a system actor and
+  anyone without a member row."
+  [p ctx]
+  (when-not (contains? #{:agent :system} (:type p))
+    (when-some [pid (some-> (:id p) str not-empty)]
+      (some-> (or (when-some [rd (:read ctx)] (rd :member pid))
+                  (when-some [fd (:find ctx)]
+                    (first (fd :member {:subject pid} {:limit 1}))))
+              :id str not-empty))))
+
 (defn- live-scopes
-  "The scopes of the live grants `audience` holds: accepted, and not
-  past their end. nil for a probe ctx with no :find hook: decline to
-  guess."
-  [audience ctx]
+  "The scopes of the live grants addressed to any of `audiences`:
+  accepted, and not past their end. nil for a probe ctx with no :find
+  hook: decline to guess."
+  [audiences ctx]
   (when (:find ctx)
     (let [now (:now ctx)]
       (into []
-            (comp (filter (fn [g]
+            (comp (mapcat #((:find ctx) :grant {:audience %} {:limit 100}))
+                  (filter (fn [g]
                             (and (= :accepted (some-> (:state g) keyword))
                                  (let [exp (get-in g [:data :expires_at])]
                                    (or (nil? exp) (neg? (compare now exp)))))))
                   (map #(vec (get-in % [:data :scope]))))
-            ((:find ctx) :grant {:audience audience} {:limit 100})))))
+            audiences))))
 
 (def ^:private builders
   "Each expanded guard, by the name it has always had: a fn of the
@@ -291,7 +306,10 @@
                                     (if (= me (str (get-in row [:data :created_by])))
                                       (t/deny {:evidence {:four-eyes true}})
                                       (t/allow))
-                                    (if-some [held (live-scopes me ctx)]
+                                    ;; a person bound by subject holds their
+                                    ;; standing grant on their member id
+                                    (if-some [held (live-scopes (distinct (keep identity [me (member-id (:principal ctx) ctx)]))
+                                                                ctx)]
                                       (if-some [beyond (scope-beyond (get-in row [:data field]) held)]
                                         (t/deny {:evidence {:beyond (mapv :kind beyond)}})
                                         (t/allow))
