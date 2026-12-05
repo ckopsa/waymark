@@ -402,12 +402,13 @@
   this engine (§ 14.1)."
   [me t]
   (let [a (:actor t)
-        pc (when (and (map? a) (= me (some-> (:id a) text))) (:peer_caller a))]
+        at (fn [m k] (or (get m k) (get m (name k))))
+        pc (when (and (map? a) (= me (some-> (at a :id) text))) (at a :peer_caller))]
     (when (map? pc)
       (not-empty
        (into {}
-             (keep (fn [k] (when-some [v (some-> (or (get pc k) (get pc (name k))) text not-empty)] [k v])))
-             [:principal :seat])))))
+             (keep (fn [k] (when-some [v (some-> (at pc k) text not-empty)] [k v])))
+             [:principal :seat :acts_for :sitting])))))
 
 (defn- matched-filters
   "The keys of the entries of `filtered` that hear action `act` and whose
