@@ -41,6 +41,7 @@
             [waymark10.server.peer-surface :as peer-surface]
             [waymark10.server.problems :as p]
             [waymark10.server.router :as router]
+            [waymark10.server.routes.powers :as powers]
             [waymark10.types :as t]))
 
 (set! *warn-on-reflection* true)
@@ -84,5 +85,7 @@
 (defn routes [eng]
   (let [rpc (gate/rpc-of eng)]
     {:module :gate
-     :static [["/api/-/gate" {:get (affordance-doc eng rpc)}]
-              ["/api/-/gate/:tool" {:post (invoke-tool rpc)}]]}))
+     :static (into [["/api/-/gate" {:get (affordance-doc eng rpc)}]
+                    ["/api/-/gate/:tool" {:post (invoke-tool rpc)}]]
+                   ;; the same door, under the names peering reads (R-7.1)
+                   (powers/static eng rpc))}))

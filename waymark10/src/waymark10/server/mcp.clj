@@ -1822,7 +1822,7 @@
                    (schedule-call eng call session {:tool tname}
                                   (assoc (select-keys args (conj schedule-keys :at))
                                          :input sent))
-                   (-> (gate/invoke-for gate-rpc (:visibility session) tname
+                   (-> (mcp-gate/invoke gate-rpc (:visibility session) tname
                                         sent who)
                        (shaped args)
                        (rig-dropped)))))
