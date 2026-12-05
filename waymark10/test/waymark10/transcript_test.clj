@@ -1971,3 +1971,34 @@
       (move! eng tea :accept)
       (is (= [(str (:id tea))] (mapv :id (:events (pull! h one {}))))
           "the same delegate under the same grant begins after the last event it read"))))
+
+;; ── a sitting's cursor in the store, and a full hint table (ticket 3698602a) ──
+
+(deftest a-sittings-cursor-survives-a-restart
+  (with-redefs [seat-routes/inbox-hint-window-ms 0]
+    (let [[eng h sid _] (inboxing!)
+          soup (meal! eng "Soup")
+          tea (meal! eng "Tea")
+          pie (meal! eng "Pie")]
+      (pull! h sid {})
+      (move! eng soup :accept)
+      (is (= [(str (:id soup))] (mapv :id (:events (pull! h sid {})))))
+      (move! eng tea :accept)
+      (restart!)
+      (move! eng pie :accept)
+      (is (= [(str (:id tea)) (str (:id pie))] (mapv :id (:events (pull! h sid {}))))
+          "the sitting begins after the last event it pulled, not at the log's newest"))))
+
+(deftest a-full-hint-table-drops-only-its-stalest
+  (restart!)
+  (with-redefs [seat-routes/hint-sittings-max 10]
+    (let [put! @#'seat-routes/hint-put!]
+      (doseq [n (range 10)]
+        (put! (str "r" n) {:seen n :new 1 :at n}))
+      (put! "fresh" {:seen 99 :new 1 :at 99})
+      (let [m @@#'seat-routes/hint-cursors]
+        (is (not (contains? m "r0")) "the stalest entry is dropped")
+        (is (every? #(contains? m (str "r" %)) (range 1 10))
+            "the others keep their count")
+        (is (= 1 (:new (get m "fresh"))))))
+    (restart!)))
