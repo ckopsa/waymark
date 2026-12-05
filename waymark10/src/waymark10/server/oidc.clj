@@ -143,21 +143,47 @@
                  [id (or display id)])))
         (parse-list s)))
 
+(def ^:private connector-words
+  "The words the fourth field of a connector client's entry may say."
+  #{"secret" "mayor" "no-mayor"})
+
+(defn- connector-words-refusal
+  "Why the words of one entry stop the boot, or nil when they do not:
+  an entry says exactly one of `mayor` or `no-mayor`, and no word the
+  engine does not know."
+  [words]
+  (let [unknown (sort (remove connector-words words))]
+    (cond (seq unknown) (str "says " (str/join ", " unknown)
+                             ", which the engine does not know")
+          (and (words "mayor") (words "no-mayor")) "says both mayor and no-mayor"
+          (not (or (words "mayor") (words "no-mayor"))) "says neither mayor nor no-mayor")))
+
 (defn- parse-connector-clients
   "WAYMARK10_OIDC_CONNECTOR_CLIENTS → [{:id :display :redirect-uris
-  :confidential?}]: entries split by `;`, each
-  `client-id|Display|uri,uri|secret` — a blank Display displays as the
-  id, and the fourth field, the word `secret`, is there only for a
-  confidential client. Empty when the variable is unset."
+  :confidential? :mayor?}]: entries split by `;`, each
+  `client-id|Display|uri,uri|words` — a blank Display displays as the
+  id, and the fourth field is words split by `,`: `secret` for a
+  confidential client, and exactly one of `mayor` or `no-mayor`, the
+  client's mayor flag (ticket efccef57). An entry whose words say
+  neither, say both, or say one the engine does not know stops the
+  boot with a sentence that names it. Empty when the variable is unset."
   [s]
   (into []
         (keep (fn [entry]
-                (let [[id display uris secret] (map str/trim (str/split entry #"\|" -1))]
+                (let [[id display uris words] (map str/trim (str/split entry #"\|" -1))
+                      words (into #{} (map str/lower-case) (parse-list words))]
                   (when-not (str/blank? id)
+                    (when-some [why (connector-words-refusal words)]
+                      (throw (t/definition-error
+                              (str "WAYMARK10_OIDC_CONNECTOR_CLIENTS: the entry \"" entry "\" "
+                                   why ". Its fourth field takes secret, when the client "
+                                   "is confidential, and one of mayor or no-mayor: "
+                                   "|mayor, |no-mayor or |secret,mayor."))))
                     {:id id
                      :display (if (str/blank? display) id display)
                      :redirect-uris (parse-list uris)
-                     :confidential? (= "secret" (some-> secret str/lower-case))}))))
+                     :confidential? (contains? words "secret")
+                     :mayor? (contains? words "mayor")}))))
         (remove str/blank? (map str/trim (str/split (str s) #";")))))
 
 (defn from-env
@@ -199,13 +225,22 @@
                                     the connector clients beside Claude
                                     (oidc/connector-clients): entries
                                     split by \";\", each
-                                    \"client-id|Display|uri,uri|secret\":
+                                    \"client-id|Display|uri,uri|words\":
                                     the id, the name its delegate shows
                                     (\"Gemini for Colton\"), the redirect
                                     URIs it holds, matched exactly, and
-                                    \"secret\" only when it is
-                                    confidential. The three settings
-                                    above keep describing Claude's client;
+                                    words split by \",\": \"secret\" when
+                                    it is confidential, and one of
+                                    \"mayor\" or \"no-mayor\", whether its
+                                    owner's delegate is linked to the
+                                    mayor seat (oidc/mayor-clients) —
+                                    \"…|mayor\", \"…|no-mayor\",
+                                    \"…|secret,mayor\". An entry with
+                                    neither word, with both, or with a
+                                    word the engine does not know stops
+                                    the boot. The three settings
+                                    above keep describing Claude's client,
+                                    whose flag is always on;
                                     unset, the door serves Claude alone
     WAYMARK10_FIRST_OWNERS          comma-separated IdP subjects born
                                     manager and recovery-admin when the
@@ -408,8 +443,8 @@
 (defn connector-client
   "The house's pre-made connector client for Claude, the one the old
   settings describe: the delegate client whose display name is Claude
-  and that :connector-clients does not name, or nil. Its delegate alone
-  is linked to the owner's mayor seat (grants/owner_mayor.clj)."
+  and that :connector-clients does not name, or nil. Its mayor flag is
+  always on (mayor-clients)."
   [oidc]
   (let [named (set (map :id (:connector-clients oidc)))]
     (some (fn [[id display]]
@@ -436,8 +471,9 @@
 
 (defn connector-clients
   "Every connector client the door serves, as {:id :display
-  :redirect-uris :confidential?}: the Claude client of the old settings
-  first, when there is one, then each of :connector-clients
+  :redirect-uris :confidential? :mayor?}: the Claude client of the old
+  settings first, when there is one, its mayor flag on, then each of
+  :connector-clients
   (WAYMARK10_OIDC_CONNECTOR_CLIENTS). A redirect URI belongs to one
   client only — config refuses to boot otherwise — and is matched
   whole, never as a prefix or a pattern: an address that carries one
@@ -447,14 +483,25 @@
           [{:id id
             :display (str (get-in oidc [:delegate-clients id]))
             :redirect-uris (connector-redirects oidc)
-            :confidential? (connector-confidential? oidc)}]
+            :confidential? (connector-confidential? oidc)
+            :mayor? true}]
           [])
         (map (fn [c]
                {:id (str (:id c))
                 :display (str (:display c))
                 :redirect-uris (mapv str (:redirect-uris c))
-                :confidential? (true? (:confidential? c))}))
+                :confidential? (true? (:confidential? c))
+                :mayor? (true? (:mayor? c))}))
         (:connector-clients oidc)))
+
+(defn mayor-clients
+  "The ids of the connector clients whose mayor flag is on (ticket
+  efccef57): the Claude client of the old settings, and each of
+  :connector-clients whose entry says `mayor`. The owner's delegate
+  through any of them is linked to the owner's mayor seat, each
+  delegate with its own grant (grants/owner_mayor.clj)."
+  [oidc]
+  (into [] (comp (filter :mayor?) (map :id)) (connector-clients oidc)))
 
 (defn- client-named
   "The connector client whose id is `id`, or nil."

@@ -593,16 +593,36 @@
             (oidc/from-env {"WAYMARK10_OIDC_ISSUER" "https://idp/realms/home"
                             "WAYMARK10_OIDC_AUDIENCE" "work"
                             "WAYMARK10_OIDC_RESOURCE_SCOPES" "waymark-workqueue10,openid"})))))
-  (testing "connector clients: entries split by ;, fields by |, secret last when confidential"
+  (testing "connector clients: entries split by ;, fields by |, the words last"
     (is (= [{:id "gemini" :display "Gemini" :redirect-uris ["https://g.test/r/1"]
-             :confidential? false}
+             :confidential? false :mayor? false}
             {:id "other" :display "other" :redirect-uris ["https://o.test/a" "https://o.test/b"]
-             :confidential? true}]
+             :confidential? true :mayor? true}
+            {:id "third" :display "Third" :redirect-uris ["https://t.test/r"]
+             :confidential? false :mayor? true}]
            (:connector-clients
             (oidc/from-env {"WAYMARK10_OIDC_ISSUER" "https://idp/realms/home"
                             "WAYMARK10_OIDC_AUDIENCE" "work"
                             "WAYMARK10_OIDC_CONNECTOR_CLIENTS"
-                            " gemini|Gemini|https://g.test/r/1 ; other||https://o.test/a,https://o.test/b|secret;"})))))
+                            (str " gemini|Gemini|https://g.test/r/1|no-mayor ;"
+                                 " other||https://o.test/a,https://o.test/b|secret,mayor;"
+                                 "third|Third|https://t.test/r|mayor")})))))
+  (testing "an entry with neither mayor nor no-mayor, with both, or with a word the engine does not know stops the boot, naming the entry"
+    (doseq [words ["" "secret" "mayor,no-mayor" "secret,mayor,no-mayor" "mayor,admin"]]
+      (let [entry (str "gemini|Gemini|https://g.test/r/1|" words)
+            refused (try (oidc/from-env {"WAYMARK10_OIDC_ISSUER" "https://idp/realms/home"
+                                         "WAYMARK10_OIDC_AUDIENCE" "work"
+                                         "WAYMARK10_OIDC_CONNECTOR_CLIENTS" entry})
+                         nil
+                         (catch Exception e e))]
+        (is (some? refused) words)
+        (is (str/includes? (str (ex-message refused)) entry) words))))
+  (testing "the old settings only: Claude's client alone, its flag on"
+    (is (= ["waymark10-connector-claude"]
+           (oidc/mayor-clients
+            (oidc/from-env {"WAYMARK10_OIDC_ISSUER" "https://idp/realms/home"
+                            "WAYMARK10_OIDC_AUDIENCE" "work"
+                            "WAYMARK10_OIDC_DELEGATE_CLIENTS" "waymark10-connector-claude=Claude"})))))
   (testing "unset, none of the three keys appears"
     (let [o (oidc/from-env {"WAYMARK10_OIDC_ISSUER" "https://idp/realms/home"
                             "WAYMARK10_OIDC_AUDIENCE" "work"})]

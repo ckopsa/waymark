@@ -533,6 +533,110 @@
                (fresh-engine {:oidc (oidc-opts {:connector-clients
                                                [gemini (assoc gemini :id "gemini-two")]})}))))
 
+;; ── the mayor flag (ticket efccef57) ─────────────────────────────────────────
+
+;; the owner in person: a seat this hand opens carries them as `owner`
+(def ^:private owner
+  (t/principal {:id "colton" :type :human :display "Colton Kopsa"}))
+
+(def ^:private through-gemini (assoc colton :azp "gemini-connector"))
+
+(defn- mayor-seat!
+  "The seat named `mayor`, held for Claude's client as the main house's
+  is, opened by `by`: the owner in person writes the owner, the
+  approvals actor writes none."
+  [eng by]
+  (:row (inv/create! eng :seat
+                     {:name "mayor"
+                      :charter "Run the house for its owner."
+                      :scope [{:kind "meal" :actions ["accept"]}]
+                      :held_for ["connector:connector"]
+                      :standing_ttl_seconds 604800
+                      :cadence_seconds 3600
+                      :budget_usd_per_week 5M
+                      :sitting_budget_tokens 60000}
+                     {:principal by})))
+
+(defn- held-for [eng seat]
+  (set (map str (get-in (#'grants/load-decoded eng :seat (str (:id seat)))
+                        [:data :held_for]))))
+
+(defn- seat-door
+  "doors.ask.seat of discover, as the delegate these claims sign in as
+  reads it."
+  [h claims]
+  (-> (json (rpc h (bearer claims) "tools/call"
+                 {:name "waymark_discover" :arguments {}}))
+      (get-in [:result :content 0 :text])
+      wire/read-json
+      (get-in [:doors :ask :seat])))
+
+(deftest a-second-client-with-the-mayor-flag-is-the-owners-mayor
+  (let [eng (fresh-engine {:oidc (oidc-opts {:connector-clients [(assoc gemini :mayor? true)]})})
+        h (engine/handler eng)
+        seat (mayor-seat! eng owner)
+        delegate #(oidc/resolve-principal (:oidc eng) (bearer %))]
+    (is (= ["connector" "gemini-connector"] (oidc/mayor-clients (:oidc eng))))
+    (testing "the owner's delegate through the second client reads the mayor seat"
+      (is (= "mayor" (:name (seat-door h through-gemini))))
+      (is (contains? (held-for eng seat) "connector:gemini-connector"))
+      (is (contains? (held-for eng seat) "connector:connector")))
+    (testing "a delegate of a person who is not the owner gets no mayor grant"
+      (is (nil? (owner-mayor/link! eng (delegate (assoc through-gemini :sub "alice" :name "Alice")))))
+      (is (nil? (owner-mayor/link! eng (delegate (assoc colton :sub "alice" :name "Alice"))))))
+    (testing "the owner revokes the second client's mayor grant: no new one, and Claude keeps its own"
+      (let [g (owner-mayor/link! eng (delegate through-gemini))
+            c (owner-mayor/link! eng (delegate colton))]
+        (is (some? g))
+        (is (some? c))
+        (is (not= (str (:id g)) (str (:id c))) "each platform has its own grant")
+        (inv/invoke! eng :grant (str (:id g)) :revoke {} {:principal grants/approvals-actor})
+        (is (nil? (owner-mayor/link! eng (delegate through-gemini))))
+        (is (= (str (:id c)) (str (:id (owner-mayor/link! eng (delegate colton))))))))))
+
+(deftest a-second-client-with-the-mayor-flag-off-asks-for-its-scope
+  (let [eng (fresh-engine {:oidc (oidc-opts {:connector-clients [(assoc gemini :mayor? false)]})})
+        h (engine/handler eng)
+        seat (mayor-seat! eng owner)]
+    (is (= ["connector"] (oidc/mayor-clients (:oidc eng))))
+    (is (nil? (seat-door h through-gemini)) "the bootstrap surface: no seat door")
+    (is (nil? (owner-mayor/link! eng (oidc/resolve-principal (:oidc eng) (bearer through-gemini)))))
+    (is (not (contains? (held-for eng seat) "connector:gemini-connector")))
+    (is (nil? (grants/standing-grant-for eng "gemini-connector:colton")))))
+
+(deftest a-mayor-seat-with-no-owner-is-reached-by-an-approved-seat-ask
+  ;; the main house: its mayor seat names no owner, so link! mints
+  ;; nothing, and a second platform comes in through a seat ask
+  (let [eng (fresh-engine {:oidc (oidc-opts {:connector-clients [(assoc gemini :mayor? true)]})})
+        h (engine/handler eng)
+        seat (mayor-seat! eng owner)
+        ;; no door opens a seat without an owner today; the main
+        ;; house's predates the field, so it is taken off behind the doors
+        _ (store/with-tx (:storage eng)
+            (fn [tx]
+              (let [raw (store/load-row (:storage eng) tx :seat (str (:id seat)) {})]
+                (store/save-row! (:storage eng) tx :seat
+                                 (update raw :data dissoc :owner "owner")
+                                 (:version raw)))))
+        delegate (oidc/resolve-principal (:oidc eng) (bearer through-gemini))
+        rdef (get (inv/resources eng) :approval_request)]
+    (is (nil? (get-in (#'grants/load-decoded eng :seat (str (:id seat))) [:data :owner])))
+    (is (nil? (owner-mayor/link! eng delegate)))
+    (let [ask (:row (inv/create! eng :approval_request
+                                 {:task "Sit as the house's mayor from Gemini."
+                                  :seat "mayor"}
+                                 {:principal delegate}))]
+      ;; both wire-boundary effects, the way the router runs them
+      (owner-mayor/after-approve!
+       eng rdef :approve
+       (grants/approval-effects!
+        eng rdef :approve
+        (inv/invoke! eng :approval_request (:id ask) :approve nil
+                     {:principal owner}))))
+    (is (contains? (held-for eng seat) "connector:gemini-connector"))
+    (is (contains? (held-for eng seat) "connector:connector") "Claude's place stays")
+    (is (= "mayor" (:name (seat-door h through-gemini))))))
+
 (deftest a-delegate-wearing-a-grant-keeps-the-vocabulary-to-ask-for-more
   ;; waymark-kkx.6: a presented grant narrows well-known and the agent
   ;; drops its header to see the whole vocabulary again; a delegate has

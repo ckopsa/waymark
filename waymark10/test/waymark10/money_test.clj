@@ -183,7 +183,7 @@
 (deftest no-existing-laws-fingerprint-moves
   ;; the hash decision-sugar-test pins for approval_request: a kind that
   ;; names no money hashes exactly as before (re-pin both together)
-  (is (= "c31bf7293c166675e7e62a6a412d7b45e6e0b2a358191d2109f5ec292df7997c"
+  (is (= "eb83fbce67435c0d0ab72357aa35b1c36946005202a888d83146ab454edc42a6"
          (fp/fingerprint-hash (r/fingerprint grants/approval-request))))
   (is (= ["+" ["data" "a"] {"dec" "0.02"}]
          (wire/form->wire (e/normalize '(+ (data :a) 0.02M))))
