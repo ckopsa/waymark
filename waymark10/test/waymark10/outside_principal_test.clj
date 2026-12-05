@@ -7,7 +7,9 @@
             [malli.core :as m]
             [waymark10.declaration :as declaration]
             [waymark10.server.integrations :as integrations]
-            [waymark10.server.outside-principal :as op]))
+            [waymark10.server.mirror :as mirror]
+            [waymark10.server.outside-principal :as op]
+            [waymark10.types :as t]))
 
 (defn- form-of [s]
   (if (m/schema? s) (m/form s) s))
@@ -211,3 +213,41 @@
   (is (= "integration:i1" (integrations/principal-id {:id "i1"})))
   (is (integrations/integration-principal? (integrations/principal {:id "i1"})))
   (is (not (op/prefixed? "peer:" (integrations/principal {:id "i1"})))))
+
+;; ── the registry of prefixes (piece 2, R-1.25) ─────────────────────────
+
+(def ^:private a-peer
+  ;; it names a person, so only the registry keeps it from being held
+  {:id "peer:x" :type :agent :acts-for "colton" :display "x"})
+
+(def ^:private an-agent {:id "seat:mayor" :type :agent :acts-for "colton"})
+
+(defn- named [guards k]
+  (some #(when (= (name k) (name (:name %))) %) guards))
+
+(defn- judged [g row p]
+  ((:check g) row {} {:principal p}))
+
+(deftest the-registry-names-the-outside-principals
+  (is (op/outside-principal? a-peer))
+  (is (op/outside-principal? (integrations/principal {:id "i1"})))
+  (is (not (op/outside-principal? an-agent))))
+
+(deftest a-peer-cannot-propose-or-approve-an-integration
+  (let [r integrations/integration
+        proposes (named (:create-guards r) :a-person-or-their-agent-proposes)
+        approves (named (get-in r [:actions :approve :guards]) :a-person-or-their-agent-approves)
+        row {:id "i1" :data {:name "vcs"}}]
+    (doseq [g [proposes approves]]
+      (testing (name (:name g))
+        (let [v (judged g row a-peer)]
+          (is (t/deny? v))
+          (is (some? (get-in v [:evidence :refused])) "refused outright, not held"))))
+    (testing "an agent that acts for a person is still held"
+      (let [v (judged proposes nil an-agent)]
+        (is (t/deny? v))
+        (is (nil? (get-in v [:evidence :refused])))))))
+
+(deftest stale-caller-still-refuses-a-peer
+  (is (not (mirror/stale-caller? {:principal a-peer})))
+  (is (mirror/stale-caller? {:principal (integrations/principal {:id "i1"})})))
