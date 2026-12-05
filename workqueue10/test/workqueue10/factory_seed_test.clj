@@ -170,6 +170,7 @@
         role "Minting a role stays the person's by design (power): no seat writes the roles it is judged by."
         runner "A runner link carries a credential, and a credential is the person's by design."
         relay "A relay's public key is the one its requests are signed by, and naming the key the engine trusts is the person's by design (relay epic 3636bb58)."
+        peer "A peer's key is the one the other engine's requests are signed by, and creating or pairing one is the person's by design (peering epic 8785ee87)."
         ops "The base_red guard's remedies, classifying a red run as this change's or as infra, are the ops seat's, which the factory seed does not stand up (ticket 65456c9f)."]
     {["ci_run" "red" "remedy_unheld" "classify_base_red" "ci_run/classify_infra"] ops
      ["ci_run" "red" "remedy_unheld" "classify_base_red" "ci_run/classify_this_change"] ops
@@ -186,6 +187,10 @@
      ["runner_link" nil "remedy_unheld" "create" "runner_link/create"] runner
      ["relay" "live" "remedy_unheld" "restate" "relay/restate"] relay
      ["relay" nil "remedy_unheld" "create" "relay/create"] relay
+     ["peer" nil "remedy_unheld" "create" "peer/create"] peer
+     ["peer" "proposed" "remedy_unheld" "pair" "peer/pair"] peer
+     ["peer" "live" "remedy_unheld" "pair" "peer/pair"] peer
+     ["peer" "paused" "remedy_unheld" "pair" "peer/pair"] peer
      ["schedule" "broken" "remedy_unheld" "mend" "runner_link/restate"] runner
      ["schedule" "broken" "remedy_unheld" "mend" "runner_link/restore"] runner
      ["schedule" "held" "remedy_unheld" "mend" "runner_link/restate"] runner
@@ -253,8 +258,11 @@
   go, and no seeded seat holds those doors. The relay (ticket c10b4483)
   adds two `no_exit`, one `silent_person_exit` and two `remedy_unheld`,
   named off the walk: only a person makes, restates, retires or restores
-  a relay, and no seeded seat holds those doors."
-  {"no_exit" 101 "person_only" 3 "remedy_unheld" 37 "silent_person_exit" 21})
+  a relay, and no seeded seat holds those doors. The peer (ticket
+  134b8d39) adds four `no_exit` and four `remedy_unheld`, named off the
+  walk: only a person creates, pairs, approves, rotates or retires a
+  peer, and no seeded seat holds those doors."
+  {"no_exit" 105 "person_only" 3 "remedy_unheld" 41 "silent_person_exit" 21})
 
 (deftest the-factory-seed-stands-a-factory-up-once
   (let [eng (booted)

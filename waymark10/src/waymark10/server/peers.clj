@@ -501,9 +501,12 @@
     [:maybe grants/scope-schema]]
    [:audience {:optional true
                :x-display {:label "Who uses it"
-                           :help "owner: its owner and those acting for them. engine: every member, as an administrator approves."}}
+                           :help "owner: its owner and those acting for them. engine: every member, as an administrator approves."
+                           :choices {"owner" "Its owner, and those acting for them"
+                                     "engine" "Every member of this engine, once an administrator approves"}}}
     [:maybe [:enum "owner" "engine"]]]
    [:note {:optional true
+           :examples ["The laptop's engine, which mounts this one's tickets."]
            :x-display {:widget "prose" :label "Note" :help "What this peer is, or where it runs."}}
     [:maybe [:string {:max 500}]]]])
 
