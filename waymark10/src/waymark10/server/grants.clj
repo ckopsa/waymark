@@ -3376,9 +3376,7 @@
   (visibility eng {:id (str "role:" roles/requester)
                    :state :accepted
                    :data {:audience (:id principal)
-                          :scope [{:kind "ticket"
-                                   :actions ["create"]
-                                   :filter {"filed_by" (str (:id member))}}]}}
+                          :scope (roles/requester-scope member)}}
               principal))
 
 (defn unscoped-visibility

@@ -105,6 +105,17 @@
   their sight, and the ticket's birth lands their ask in the backlog."
   "requester")
 
+(defn requester-scope
+  "The standing scope `requester` gives the holder of `member`, in a
+  grant scope's shape: the ticket kind narrowed to the rows whose
+  `filed_by` is their member id, and its create door.
+  `grants/requester-visibility` wears it on a read, and `role-scope-in`
+  bounds a write with it (R-10.8): one spelling of the role."
+  [member]
+  [{:kind "ticket"
+    :actions ["create"]
+    :filter {"filed_by" (str (:id member))}}])
+
 (def factory-roles
   "The three factory roles, each a role row `ensure-factory-roles!`
   registers. A member holds at most one, given by `set_factory_role`."
@@ -210,6 +221,28 @@
   (when-some [rdefs (:rdefs ctx)]
     (scope-over (manager? (assoc ctx :principal principal))
                 (map (juxt :kind identity) (rdefs)))))
+
+(defn role-scope-in
+  "What the roles of the PERSON `principal` let them reach, from inside a
+  write, in a grant scope's shape — the bound on what a person who holds
+  no grant may hand on (R-10.8). It judges them as
+  `grants/unscoped-visibility` does: a member holding `requester`, on an
+  engine that serves tickets, gets `requester-scope`, their own tickets;
+  anyone else their `effective-scope-in`, every door but the ones a
+  manager holds (the owner's is the whole engine). No dotted power is
+  here: a person holds those as granted. nil for a ctx with no registry
+  or read hooks (the render probe)."
+  [ctx principal]
+  (when (and (:rdefs ctx) (:read ctx) (:find ctx))
+    (let [pid (some-> (:id principal) str not-empty)
+          own (when pid
+                (or ((:read ctx) :member pid)
+                    (first ((:find ctx) :member {:subject pid} {:limit 1}))))]
+      (if (and own
+               (some #(= :ticket (keyword (:kind %))) ((:rdefs ctx)))
+               (contains? (set (get-in own [:data :roles])) requester))
+        (requester-scope own)
+        (effective-scope-in ctx principal)))))
 
 (def seed-actor
   "The actor the role seed wears."

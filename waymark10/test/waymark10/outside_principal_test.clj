@@ -312,6 +312,54 @@
         (is (t/deny? ((:check within) r {} ctx)))
         (is (t/allow? ((:check within) r {} (holding {:id "sam" :type :human} []))))))))
 
+(defn- by-role
+  "A ctx whose caller is `p`: `member` is their member row, colton owns
+  the factory domain, the engine serves `ticket` and `invoice`, and `p`
+  holds one live grant of `scope` when one is given."
+  ([p member] (by-role p member nil))
+  ([p member scope]
+   {:principal p
+    :rdefs (fn [] [{:kind :ticket :actions {:edit {}} :create-action-names [:create]}
+                   {:kind :invoice :actions {:pay {}} :create-action-names [:create]}])
+    :read (fn [kind id] (when (and (= :member kind) (= (:id member) id)) member))
+    :find (fn [kind q _]
+            (case kind
+              :domain [{:id "factory" :data {:owner "colton"}}]
+              :grant (when (and scope (= (:id p) (:audience q)))
+                       [{:id "g-own" :state :accepted :data {:scope scope}}])
+              nil))}))
+
+(deftest a-person-with-no-grant-serves-what-their-role-sees
+  (let [x (op/expand served)
+        [_ within] (get-in x [:actions :approve :guards])
+        judge (fn [scope ctx]
+                ((:check within) {:id "s1" :state :proposed
+                                  :data {:name "laptop" :serve true :serve_scope scope
+                                         :created_by (str (get-in ctx [:principal :id]))}}
+                 {} ctx))
+        sam {:id "sam" :type :human :display "Sam"}
+        own-tickets [{:kind "ticket" :filter {:filed_by "sam"}}]
+        invoices [{:kind "invoice" :actions ["pay"]}]]
+    (testing "the owner, who holds no grant, serves what the owner role sees (R-10.8)"
+      (is (t/allow? (judge [{:kind "ticket" :actions ["edit"]}]
+                           (by-role colton {:id "colton" :data {:roles []}})))))
+    (testing "a member whose role sees only tickets serves those, and no invoice"
+      (let [ctx (by-role sam {:id "sam" :data {:roles ["requester"]}})]
+        (is (t/allow? (judge own-tickets ctx)))
+        (let [v (judge (into own-tickets invoices) ctx)]
+          (is (t/deny? v))
+          (is (= ["invoice"] (get-in v [:evidence :beyond]))))))
+    (testing "a member with a grant for ticket only is bounded by it, as before"
+      (let [v (judge (into [{:kind "ticket" :actions ["read"]}] invoices)
+                     (by-role sam {:id "sam" :data {:roles []}} tickets))]
+        (is (t/deny? v))
+        (is (= ["invoice"] (get-in v [:evidence :beyond])))))
+    (testing "a grant narrower than the role bounds the person, as before"
+      (is (t/deny? (judge invoices (by-role colton {:id "colton" :data {:roles []}} tickets)))))
+    (testing "a principal that is not a person, with no grant, is refused as before"
+      (is (t/deny? (judge [{:kind "ticket" :actions ["edit"]}]
+                          (by-role an-agent {:id "seat:mayor" :data {:roles []}})))))))
+
 (deftest restate-widens-to-proposed-and-narrows-at-once
   (let [x (op/expand served)
         restate (get-in x [:actions :restate :handler])

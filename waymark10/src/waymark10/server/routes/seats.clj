@@ -1103,12 +1103,18 @@
   (swap! hint-cursors
          (fn [m] (assoc (if (>= (count m) hint-sittings-max) {} m) id entry))))
 
+(defn- hint-pulled-at!
+  "The inbox held under `id` was pulled through `cursor`: what its hint
+  counts begins there."
+  [id cursor]
+  (when (and id cursor)
+    (hint-put! id {:seen (long cursor) :from (long cursor) :new 0 :hinted 0})))
+
 (defn- hint-pulled!
   "The sitting pulled its inbox through `cursor`: what its hint counts
   begins there."
   [sitting cursor]
-  (when (and sitting cursor)
-    (hint-put! (str (:id sitting)) {:seen (long cursor) :from (long cursor) :new 0 :hinted 0})))
+  (when sitting (hint-pulled-at! (str (:id sitting)) cursor)))
 
 (defn- hint-scan
   "Every matching event after `cursor`, to the log's end or
@@ -1136,6 +1142,38 @@
            :summary (hint-clip (:summary t))}
     cue (assoc :cue (hint-clip cue))))
 
+(defn- hint-due?
+  "Has `inbox-hint-window-ms` passed since this inbox's log was read?"
+  [prior now]
+  (or (nil? (:at prior))
+      (>= (- (long now) (long (:at prior))) (long inbox-hint-window-ms))))
+
+(defn- hint-read
+  "The hint of the inbox held under `id`, a sitting's id or a chat's
+  (`chat-id`): `seat`'s inbox as `sitting` matches it (nil for a chat),
+  counted from the last read, else from `(start)`. nil for a seat with
+  no inbox, and when nothing is new."
+  [eng id prior seat sitting start now]
+  (let [subs (when seat (inbox-subscriptions eng seat))
+        from (when (seq subs) (or (:seen prior) (start)))]
+    (when from
+      (let [[n tail seen] (hint-scan eng (inbox-match eng seat sitting subs) from)
+            cue-of (cue-match eng subs)
+            cued (some (fn [t] (when-some [c (cue-of t)] [t c])) (rseq tail))
+            top (cond
+                  cued (hint-top (first cued) (second cued))
+                  (seq tail) (hint-top (peek tail) nil)
+                  :else (:top prior))
+            total (+ (long (or (:new prior) 0)) (long n))
+            hinted (long (or (:hinted prior) 0))
+            grown? (boolean (and top (> total hinted)))]
+        (hint-put! id {:seen seen :new total :top top :at (long now)
+                       ;; a count that was nothing begins at this read
+                       :from (if (pos? (long (or (:new prior) 0))) (:from prior) from)
+                       :hinted (if grown? total hinted)})
+        (when grown?
+          {:new total :top top :pull inbox-path})))))
+
 (defn inbox-hint
   "The hint a sitter's answers carry of what piled up in its seat's
   inbox since it last pulled it (ticket ca540029), or nil. It is
@@ -1155,30 +1193,11 @@
   ([eng sitting-id now]
    (let [id (some-> sitting-id str not-empty)
          prior (when id (get @hint-cursors id))]
-     (when (and id (or (nil? (:at prior))
-                       (>= (- (long now) (long (:at prior))) (long inbox-hint-window-ms))))
+     (when (and id (hint-due? prior now))
        (let [sitting (raw-row eng :sitting id)
              seat (when (= "open" (some-> (:state sitting) name))
-                    (some->> (get-in sitting [:data :seat]) (seat-row eng)))
-             subs (when seat (inbox-subscriptions eng seat))
-             from (when (seq subs) (or (:seen prior) (sitting-start eng sitting)))]
-         (when from
-           (let [[n tail seen] (hint-scan eng (inbox-match eng seat sitting subs) from)
-                 cue-of (cue-match eng subs)
-                 cued (some (fn [t] (when-some [c (cue-of t)] [t c])) (rseq tail))
-                 top (cond
-                       cued (hint-top (first cued) (second cued))
-                       (seq tail) (hint-top (peek tail) nil)
-                       :else (:top prior))
-                 total (+ (long (or (:new prior) 0)) (long n))
-                 hinted (long (or (:hinted prior) 0))
-                 grown? (boolean (and top (> total hinted)))]
-             (hint-put! id {:seen seen :new total :top top :at (long now)
-                            ;; a count that was nothing begins at this read
-                            :from (if (pos? (long (or (:new prior) 0))) (:from prior) from)
-                            :hinted (if grown? total hinted)})
-             (when grown?
-               {:new total :top top :pull inbox-path}))))))))
+                    (some->> (get-in sitting [:data :seat]) (seat-row eng)))]
+         (hint-read eng id prior seat sitting #(sitting-start eng sitting) now))))))
 
 ;; ── the inbox through the connector (ticket 2a2efae1) ───────────────
 
@@ -1203,13 +1222,33 @@
 (defn- pull-start
   "Where a pull with no `after` begins: where the hint's count began
   when it counted events, else the last event the hint or the last
-  pull read. A sitting this process holds no cursor for begins at the
-  log's newest event, never at the sitting's start (ticket 57de090d)."
-  [eng sitting]
-  (let [prior (get @hint-cursors (str (:id sitting)))]
+  pull read. A reader this process holds no cursor for begins at
+  `(fallback)`: for a sitting the log's newest event, never the
+  sitting's start (ticket 57de090d); for a chat, `chat-start`."
+  [id fallback]
+  (let [prior (get @hint-cursors id)]
     (or (if (pos? (long (or (:new prior) 0))) (:from prior) (:seen prior))
-        (log-newest eng)
-        (inbox-unsettled!))))
+        (fallback))))
+
+(defn- pull-read
+  "One pull of `seat`'s inbox for the reader held under `id`, as
+  `inbox-pull` answers it, matched as `sitting` matches it (nil for a
+  chat)."
+  [eng id seat sitting fallback after limit]
+  (let [subs (inbox-subscriptions eng seat)
+        cue-of (cue-match eng subs)
+        limit (min (long (or limit inbox-pull-max)) (long inbox-pull-max))
+        [hits read end?] (pull-scan eng (inbox-match eng seat sitting subs)
+                                    (or after (pull-start id fallback)))
+        shown (vec (take limit hits))
+        left (- (count hits) (count shown))
+        cursor (if (pos? left) (:id (peek shown)) read)
+        more? (or (pos? left) (not end?))]
+    (hint-pulled-at! id cursor)
+    (cond-> {:events (mapv #(inbox-line eng cue-of %) shown)
+             :after (long cursor)
+             :more (boolean more?)}
+      more? (assoc :remaining left))))
 
 (defn inbox-pull
   "What `waymark_inbox` answers for an open sitting (ticket 2a2efae1),
@@ -1226,20 +1265,91 @@
         seat (when (= "open" (some-> (:state sitting) name))
                (some->> (get-in sitting [:data :seat]) (seat-row eng)))]
     (when seat
-      (let [subs (inbox-subscriptions eng seat)
-            cue-of (cue-match eng subs)
-            limit (min (long (or limit inbox-pull-max)) (long inbox-pull-max))
-            [hits read end?] (pull-scan eng (inbox-match eng seat sitting subs)
-                                        (or after (pull-start eng sitting)))
-            shown (vec (take limit hits))
-            left (- (count hits) (count shown))
-            cursor (if (pos? left) (:id (peek shown)) read)
-            more? (or (pos? left) (not end?))]
-        (hint-pulled! sitting cursor)
-        (cond-> {:events (mapv #(inbox-line eng cue-of %) shown)
-                 :after (long cursor)
-                 :more (boolean more?)}
-          more? (assoc :remaining left))))))
+      (pull-read eng (str (:id sitting)) seat sitting
+                 #(or (log-newest eng) (inbox-unsettled!)) after limit))))
+
+;; ── a chat's inbox: a seat grant and no sitting (ticket b17a1915) ────
+
+(def chat-lookback-ms
+  "How far back a chat's first read begins when no chat of its
+  delegate under its grant has pulled before."
+  (* 24 60 60 1000))
+
+(defonce ^:private
+  ^{:doc "\"<grant id> <delegate id>\" → the event a chat of that delegate
+  under that grant last pulled through. This process's memory, as
+  `hint-cursors` is: a restart forgets it, and past `hint-sittings-max`
+  entries the table starts over."}
+  chat-reads
+  (atom {}))
+
+(defn- chat-id
+  "Where a chat's cursor lives in `hint-cursors`: one per connector
+  session, so two chats of one person each see an event."
+  [session-id]
+  (str "chat:" session-id))
+
+(defn- at-ms [x]
+  (cond (inst? x) (inst-ms x)
+        (instance? java.time.temporal.TemporalAccessor x)
+        (try (.toEpochMilli (java.time.Instant/from x)) (catch Exception _ nil))))
+
+(defn- log-since
+  "The cursor just before the log's first event at or after `since-ms`,
+  found by halving over the event ids: the log's newest event when none
+  is that recent, nil when the log did not settle."
+  [eng since-ms]
+  (when-some [newest (log-newest eng)]
+    (let [st (:storage eng)
+          at-after (fn [c]
+                     (some-> (store/with-tx st
+                               (fn [tx] (first (store/transitions st tx {:since c} {:limit 1}))))
+                             :at at-ms))]
+      (loop [lo 0 hi (long newest)]
+        (if (>= lo hi)
+          lo
+          (let [mid (quot (+ lo hi) 2)
+                at (at-after mid)]
+            (if (or (nil? at) (>= (long at) (long since-ms)))
+              (recur lo mid)
+              (recur (inc mid) hi))))))))
+
+(defn- chat-start
+  "Where a chat's first read begins: where the last chat of the same
+  delegate under the same grant pulled through, else `chat-lookback-ms`
+  back on the engine's clock."
+  [eng {:keys [grant delegate]}]
+  (or (get @chat-reads (str grant " " delegate))
+      (let [now (or (some-> (:now-fn eng) (#(%)) at-ms) (System/currentTimeMillis))]
+        (log-since eng (- (long now) (long chat-lookback-ms))))
+      (inbox-unsettled!)))
+
+(defn chat-inbox-hint
+  "`inbox-hint` for a chat (ticket b17a1915): a connector session bound
+  to no sitting, with none open under its grant, whose grant cites a
+  seat. `chat` is {:seat-id :session :grant :delegate}. The engine opens
+  no sitting for it: a chat has no end, and a sitting's budget, judge
+  and health checks are a run's."
+  ([eng chat] (chat-inbox-hint eng chat (System/currentTimeMillis)))
+  ([eng {:keys [seat-id session] :as chat} now]
+   (let [id (chat-id session)
+         prior (get @hint-cursors id)]
+     (when (hint-due? prior now)
+       (when-some [seat (some->> seat-id str not-empty (seat-row eng))]
+         (hint-read eng id prior seat nil #(chat-start eng chat) now))))))
+
+(defn chat-inbox-pull
+  "`inbox-pull` for a chat (`chat-inbox-hint`): the seat's inbox after
+  `after`, or after this session's last read, or from `chat-start`. The
+  cursor it read through is kept for its delegate and grant, so the
+  delegate's next new chat begins there."
+  [eng {:keys [seat-id session grant delegate] :as chat} {:keys [after limit]}]
+  (when-some [seat (some->> seat-id str not-empty (seat-row eng))]
+    (let [out (pull-read eng (chat-id session) seat nil #(chat-start eng chat) after limit)]
+      (swap! chat-reads
+             (fn [m] (assoc (if (>= (count m) hint-sittings-max) {} m)
+                            (str grant " " delegate) (:after out))))
+      out)))
 
 (defn- sitting-inbox
   "GET /api/-/sittings/inbox — the events a seat's inbox names, after
