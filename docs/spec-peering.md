@@ -1025,6 +1025,9 @@ where a kind name goes:
 
 The forward is at the HTTP layer. Thus each MCP tool that drives the
 router of the local engine gets to the remote engine with no new tool.
+It does not get there with no change: today the MCP tools find a kind
+by its local declaration, and the router of the MCP door has core
+routes only. R-5.9 names the change.
 
 - **R-5.1** The local engine mounts `/api/-/via/{peer}/…`. It judges a
   request there for sight only: the grant of the caller names the remote
@@ -1068,6 +1071,27 @@ router of the local engine gets to the remote engine with no new tool.
 - **R-5.8** `waymark_in_flight` with `kind` set to a remote kind is
   forwarded with `kind` without the prefix. Without `kind`, the local
   engine fans out (§ 14.4).
+- **R-5.9** *The MCP door.* The MCP tools add no tool, but four files
+  change so that a `~` kind reaches the mount:
+  - `server/mcp/wire.clj`: `rdef-of` reads `inv/resources` and throws
+    not-found for a kind with no local declaration. For a `~` kind it
+    answers the published entry instead (R-5.2): the collection `href`
+    and the schema href of § 3. It needs no remote declaration.
+  - `server/mcp/act.clj` (`waymark_invoke`, `waymark_query`,
+    `waymark_resolve`, `waymark_history`, `waymark_pursue`) and
+    `server/mcp/surface.clj` (`waymark_get`, `waymark_schema`) build
+    each path from `(:plural rdef)` or as `/api/schemas/{kind}`. They
+    take the collection href and the schema href of the entry instead,
+    so the path of a remote kind starts `/api/-/via/{peer}/`.
+  - `server/mcp/read.clj` (`waymark_in_flight`, `waymark_held`) sends
+    `kind` to `/api/-/in-flight` as it is. R-5.8 and § 14.4 decide it.
+  - `server/mcp/wire.clj` `door` builds its router as
+    `(router/assemble-routes eng nil)`: core routes and no module route
+    set. `router.clj` names no module, so the mount cannot be a core
+    route. The mount is a `:static` route of the peering route set
+    (`server/routes/peers.clj`), and `door` assembles with the route
+    sets that `engine/handler` gives the HTTP router. Then the MCP
+    tools and the HTTP API reach the same `/api/-/via/{peer}/…`.
 
 ## 6. Hrefs and kind names in remote documents (E, D-6)
 
@@ -1636,9 +1660,13 @@ two engines in one test JVM, each driving the other through the
    (R-2.4 to R-2.13); the rewrite (§ 6); sight by the local grant (§ 8);
    the owner rule, the member limits, the name rule and the admin
    doors (R-10.6 to R-10.9); the serve bound (R-10.8).
-   Files: `server/peer_calls.clj` (new), `server/routes/peers.clj`,
-   `server/peering/remote.clj`, `server/grants.clj`,
-   `server/discover.clj`.
+   The MCP door (R-5.9): the kind lookup, the paths of the tools, and
+   the route sets of its router.
+   Files: `server/peer_calls.clj` (new), `server/routes/peers.clj`
+   (the mount, in its `:static` bucket), `server/peering/remote.clj`,
+   `server/grants.clj`, `server/discover.clj`, `server/engine.clj`,
+   `server/mcp/wire.clj`, `server/mcp/read.clj`, `server/mcp/act.clj`,
+   `server/mcp/surface.clj`.
    *Done when* `waymark_schema`, `waymark_query`, `waymark_get` and
    `waymark_history` on `laptop~ticket` answer remote rows in each
    mode; a caller without the scope finds the kind absent; a second
