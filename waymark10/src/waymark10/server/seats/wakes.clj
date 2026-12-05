@@ -33,15 +33,17 @@
 
 (defn wake-text
   "The transition, as the text the fire carries (R-12.22): the kind,
-  the row id, the action, the from state and the to state. The
+  the row id, the action, the from state and the to state; a peer
+  gap's `resync` adds the `ids` its catch-up found (R-14.9). The
   provider puts it into the session in a payload block, and the
   session walks that one row (R-12.21)."
   [t]
-  (wire/write-json {:kind (name (:kind t))
-                    :id (str (:resource-id t))
-                    :action (name (:action t))
-                    :from (some-> (:from-state t) name)
-                    :to (some-> (:to-state t) name)}))
+  (wire/write-json (cond-> {:kind (name (:kind t))
+                            :id (str (:resource-id t))
+                            :action (name (:action t))
+                            :from (some-> (:from-state t) name)
+                            :to (some-> (:to-state t) name)}
+                     (:ids t) (assoc :ids (:ids t)))))
 
 (defn own-move?
   "Did this seat's own sitter make `t`, and is the wake it earned the

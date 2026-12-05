@@ -463,7 +463,9 @@
 (defn- wake-on-remote!
   "Run what a local transition runs (`deliver!`) for each seat whose
   subscription hears what a peer's frame gave; a skip is written as a
-  local one's. A gap is one `resync` wake (R-14.9). A seat that moved
+  local one's. A gap is one `resync` wake (R-14.9), whose `ids` are the
+  rows its catch-up found, {full kind [id …]}, of the kinds the seat
+  hears. A seat that moved
   the row through the peer does not wake on its own move. The
   transition's id is the peer's, so no local log seq stands for it."
   [eng {:keys [peer t gap] :as heard}]
@@ -472,9 +474,10 @@
           :when (and e (peer-events/hears-any? e heard))
           :when (not= (str (get-in sub [:data :receiver :id])) (seat-of-caller t))]
     (let [lt (if gap
-               {:id (str "resync:" peer ":" (:to gap))
-                :kind (some (set (:kinds gap)) (:kinds e))
-                :action "resync" :resource-id ""}
+               (cond-> {:id (str "resync:" peer ":" (:to gap))
+                        :kind (some (set (:kinds gap)) (:kinds e))
+                        :action "resync" :resource-id ""}
+                 (:found gap) (assoc :ids (select-keys (:found gap) (:kinds e))))
                (assoc t :id (str "peer:" peer ":" (:id t))))]
       (try
         (deliver! eng sub lt)
@@ -484,7 +487,8 @@
 (peer-events/register!
  :seat
  {:entries (fn [eng] (keep #(remote-entry eng %) (seat-subscriptions eng)))
-  :wake! wake-on-remote!})
+  :wake! wake-on-remote!
+  :catch-up true})
 
 (defn- spec-of [eng]
   {:kind :subscription
