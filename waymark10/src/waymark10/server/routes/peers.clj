@@ -10,6 +10,7 @@
       POST /api/-/peers/{id}/forward         one call, in direct mode (R-2.12)
       GET  /api/-/peers/{id}/events          the reverse leg, direct mode (R-14.6)
       POST /api/-/peers/{id}/events          the reverse leg, poll mode (R-14.6)
+      GET  /api/-/via/{peer}/…               the mount: a peer's kind, read (piece 5c)
 
   THE CREDENTIAL IS A SIGNATURE, the relay's (R-2.1): `hello` and `key`
   are judged by `relay-routes/verify!` over the row's
@@ -20,12 +21,18 @@
 
   The engine writes what a request proved through the row's hidden
   doors `paired` and `rekeyed`, as the peers' engine actor, so the log
-  says it. Nothing here logs a signature or echoes it."
+  says it. Nothing here logs a signature or echoes it.
+
+  THE MOUNT is judged otherwise: by the caller's sight of the remote kind
+  its path names (owner/sees?, R-5.1), then forwarded by the link
+  (peer-calls/forward!) and its answer rewritten (peering/rewrite, § 6)."
   (:require [clojure.string :as str]
             [waymark10.server.invoke :as inv]
             [waymark10.server.peer-calls :as peer-calls]
             [waymark10.server.peer-surface :as peer-surface]
+            [waymark10.server.peering.owner :as owner]
             [waymark10.server.peering.remote :as remote]
+            [waymark10.server.peering.rewrite :as rewrite]
             [waymark10.server.peers :as peers]
             [waymark10.server.problems :as p]
             [waymark10.server.relay-calls :as relay-calls]
@@ -229,6 +236,46 @@
     (peers/seen! eng id (now-of eng))
     (router/json-response 200 {:taken 0})))
 
+;; ── the mount (R-5.1, R-5.2, § 6) ──────────────────────────────────────
+
+(defn- named-in
+  "The remote name `path` speaks of, read from the path alone, so the
+  refusal reads the same whether the kind is there or not."
+  [peer path]
+  (let [[a b] (str/split (str path) #"/")]
+    (str peer "~" (if (= "schemas" a) b a))))
+
+(defn- mount
+  "ANY /api/-/via/{peer}/… — a read of a peer's kind. The kind is the
+  one whose published href the path is under (R-5.2). A caller who does
+  not see it (owner/sees?: the peer stands and publishes it, the grant
+  names it, the owner rule admits the caller) gets the not-found of a
+  kind that does not exist, and nothing is forwarded. A method that is
+  not a read is refused: piece 6 adds the writes. Otherwise the request
+  goes, without the mount, to the peer (peer-calls/forward!), and its
+  answer comes back rewritten (§ 6)."
+  [eng]
+  (fn [{{:keys [peer path]} :path-params :as req}]
+    (let [find-rows (owner/finder eng)
+          remote-path (str "/api/" path)
+          row (when (rewrite/clean? path) (owner/peer-named find-rows peer))
+          pub (some-> row owner/publication-of)
+          k (some-> pub (rewrite/kind-of remote-path))
+          vis (router/visibility-of req)
+          caller (owner/caller-of eng (router/principal-of req) vis)]
+      (when-not (and k (owner/sees? find-rows caller vis (str peer "~" k)))
+        (throw (p/not-found "kind" (named-in peer path))))
+      (when-not (= :get (:request-method req))
+        (throw (p/problem :method-not-allowed 405 "Not a read"
+                          {:detail "The mount forwards reads only: GET of a collection, a row, a schema or a history."
+                           :waymark10/headers {"Allow" "GET"}})))
+      (rewrite/answer peer (rewrite/served pub)
+                      (peer-calls/forward! eng (str (:id row))
+                                           {:method :get
+                                            :path remote-path
+                                            :query (:query-string req)
+                                            :headers (:headers req)})))))
+
 (defn routes
   "The peer's routes, for the module's `:static` bucket."
   [eng]
@@ -240,4 +287,5 @@
             ["/api/-/peers/:id/calls" {:get (calls-get eng)}]
             ["/api/-/peers/:id/calls/:call" {:post (call-post eng)}]
             ["/api/-/peers/:id/forward" {:post (forward-post eng)}]
-            ["/api/-/peers/:id/events" {:get (events-get eng) :post (events-post eng)}]]})
+            ["/api/-/peers/:id/events" {:get (events-get eng) :post (events-post eng)}]
+            ["/api/-/via/:peer/*path" {:handler (mount eng)}]]})
