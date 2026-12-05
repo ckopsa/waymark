@@ -593,9 +593,20 @@
             (oidc/from-env {"WAYMARK10_OIDC_ISSUER" "https://idp/realms/home"
                             "WAYMARK10_OIDC_AUDIENCE" "work"
                             "WAYMARK10_OIDC_RESOURCE_SCOPES" "waymark-workqueue10,openid"})))))
+  (testing "connector clients: entries split by ;, fields by |, secret last when confidential"
+    (is (= [{:id "gemini" :display "Gemini" :redirect-uris ["https://g.test/r/1"]
+             :confidential? false}
+            {:id "other" :display "other" :redirect-uris ["https://o.test/a" "https://o.test/b"]
+             :confidential? true}]
+           (:connector-clients
+            (oidc/from-env {"WAYMARK10_OIDC_ISSUER" "https://idp/realms/home"
+                            "WAYMARK10_OIDC_AUDIENCE" "work"
+                            "WAYMARK10_OIDC_CONNECTOR_CLIENTS"
+                            " gemini|Gemini|https://g.test/r/1 ; other||https://o.test/a,https://o.test/b|secret;"})))))
   (testing "unset, none of the three keys appears"
     (let [o (oidc/from-env {"WAYMARK10_OIDC_ISSUER" "https://idp/realms/home"
                             "WAYMARK10_OIDC_AUDIENCE" "work"})]
+      (is (not (contains? o :connector-clients)))
       (is (not (contains? o :app-url)))
       (is (not (contains? o :delegate-clients)))
       (is (not (contains? o :resource-scopes)))))

@@ -247,6 +247,59 @@ protected-resource document, the new addresses answer 404, and the
 MCP door's 401 names no metadata, so Claude cannot sign in to a solo
 engine as a connector today, exactly as before this change.
 
+## More than one connector client (ticket 77dff7fb)
+
+The door serves a SET of connector clients, each with its own id,
+display name, redirect URIs and confidential flag
+(`oidc/connector-clients`). The Claude client of the settings above is
+the first, unchanged: `WAYMARK10_OIDC_DELEGATE_CLIENTS`,
+`WAYMARK10_OIDC_CONNECTOR_REDIRECT_URIS` and
+`WAYMARK10_OIDC_CONNECTOR_CLIENT_SECRET_REQUIRED` keep their meaning.
+`WAYMARK10_OIDC_CONNECTOR_CLIENTS` adds the others: entries split by
+`;`, each `client-id|Display|uri,uri|secret`, the fourth field present
+only for a confidential client. An engine without it behaves as before.
+
+- **Registration** answers the one client that holds every redirect URI
+  the request names. When no client holds them all (one of each
+  client's, say) it refuses with a sentence naming the URIs the request
+  asked for.
+- **Authorize and token** take any client of the set; the `redirect_uri`
+  must be one that client holds, and a refusal names only its list. The
+  wrapped state carries the client, so the callback checks the same
+  list.
+- **Exact match only.** A redirect URI is compared whole, never as a
+  prefix or a pattern: Gemini's address carries the id of one person's
+  connector, and a pattern would let another person's connector finish
+  a sign-in. Two clients holding the same redirect URI stop the boot.
+- **Identity.** The delegate is `<client id>:<sub>` as ever, displayed
+  from the set: "Gemini for Colton". Only the delegate through the
+  Claude client is linked to the owner's mayor seat
+  (`grants/owner_mayor.clj`); another client's delegate starts on the
+  bootstrap surface and asks for its scope.
+- **Metadata** answers when the set has one client or more.
+  `token_endpoint_auth_methods_supported` is `none` when every client
+  is public, `client_secret_basic` and `client_secret_post` when every
+  client is confidential, and all three, `none` first, when the house
+  has both.
+
+### Adding a second connector client (the mayor's steps)
+
+1. **Keycloak.** Make one PUBLIC client for the tool, e.g.
+   `waymark10-connector-gemini`, shaped like the Claude client (PKCE
+   S256, consent on). Its valid redirect URIs hold ONLY the engine's
+   callback, `https://<engine>/api/-/oauth/callback`: the engine
+   carries the sign-in, so the tool's own address never meets the realm.
+2. **Nomad.** On the engine's variable, set
+   `WAYMARK10_OIDC_CONNECTOR_CLIENTS` to name the client and its
+   redirect URI, e.g.
+   `waymark10-connector-gemini|Gemini|https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<id>`,
+   the exact address the engine's log names on a refused sign-in
+   (`waymark10 oauth: authorize refused: redirect …`). Leave the Claude
+   settings as they are.
+3. **Redeploy**, then add the engine in the tool as a custom MCP
+   connector. Its delegate files its first `approval_request`, and the
+   owner approves it in the feed.
+
 ## The ceremony (Keycloak and claude.ai — the owner's half)
 
 1. **One PUBLIC client per tool**, e.g. `waymark10-connector-claude`
