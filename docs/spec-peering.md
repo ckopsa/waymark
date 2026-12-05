@@ -399,6 +399,7 @@ The approval makes the grant. A wider scope sends the row back to
   | `:guards` | the guards of the kind, in the slots of R-1.17a |
   | `:before-grant` | the first step of the `approve` handler (R-1.17b) |
   | `:shown`, `:words` | the texts of the expanded parts and what the approver sees (R-1.17c) |
+  | `:manager-doors` | the field `paused_by`, engine-written; the guard `the-owner-or-a-manager` on `pause` and `retire`; the guard `a-managers-pause-is-a-managers` on `resume`; the guard `only-the-owner-restates` on `restate` (R-1.17f) |
 
 - **R-1.17a** *A kind adds its own guards.* `:guards` is a map from an
   expanded door to `{:before [...] :after [...]}`. The doors are
@@ -471,6 +472,58 @@ The approval makes the grant. A wider scope sends the row back to
   R-1.9). The guards refuse an outside principal: in piece 1, a
   principal with the `:prefix` of this kind, as today; from piece 2,
   each prefix of the registry of R-1.25.
+- **R-1.17f** *The doors of a manager: `:manager-doors`.* An option of
+  the key. `peer` sets it to `true` (R-1.23c). `integration` does not
+  set it, so its fields, guards and doors stay equal to today's
+  (R-1.23): no `paused_by`, and none of the three guards below. The
+  option is in `waymark10.server.outside-principal`, because `pause`,
+  `resume`, `restate`, `retire` and their fields are the expansion's
+  own (R-1.20): a kind cannot declare them by hand.
+  - *Who a manager is.* A manager is a person for whom
+    `roles/manager?` is true: the factory domain has no owner, the
+    person is that owner, or the person's member row holds the role
+    `manager`. It is the role that can suspend a member
+    (`server/members/suspend.clj`). There is no new role. The sentences
+    that a person reads say "manager". For an agent, the rule is the
+    rule of `roles/manager?` and of `server/members/suspend.clj` today:
+    a delegate (an agent with `:acts-for`) is judged as its person, and
+    an agent that acts for no person is not a manager here (bare
+    `roles/manager?` passes such an agent, so the guards below do not
+    call it bare for one). On these four doors the expanded guard
+    `a-person-holds-it` comes first and refuses each agent, so the
+    guards below judge only a person.
+  - *`paused_by`.* Each `pause` writes `paused_by`: the id of the
+    principal that paused, written as `approved_by` is written. Each
+    `resume` clears it. Its label is "Paused by".
+  - *`the-owner-or-a-manager`* (on `pause` and `retire`). It admits the
+    `owner` of the row and a manager. Thus a manager who is not the
+    owner can `pause` and `retire` the row. It refuses each other
+    caller: *"Only the owner of this peer or a manager can pause or
+    retire it."* No door clears it.
+  - *`a-managers-pause-is-a-managers`* (on `resume`). When `paused_by`
+    is set and is not the `owner`, a manager paused the row, and only a
+    manager can resume it. It refuses each other caller, the owner too:
+    *"A manager paused this peer. Only a manager can resume it."* Its
+    remedy: *"Ask a manager to resume it."* When `paused_by` is the
+    owner, the owner or a manager can resume it.
+  - *`only-the-owner-restates`* (on `restate`). It admits the `owner`
+    and refuses each other caller, a manager too: *"Only the owner of
+    this peer can change it. A manager can pause it or retire it."*
+    Thus a manager who is not the owner cannot restate the row and
+    cannot change its `audience`. A manager who is not the owner also
+    cannot use the peer: the owner rule (R-10.6,
+    `peering.owner/admits?`) does not admit a manager.
+  - *What a manager reads.* The sight of the `peer` kind (its read
+    rule, in `server/peers.clj`) shows the row to its owner, to a
+    caller that acts for the owner (R-10.6), and to a manager. A
+    manager reads each field of the row: `name`, `url`, `mount`,
+    `serve`, `serve_scope`, `serve_grant`, `audience`, `owner`, `note`,
+    `peer_public_key`, `own_public_key`, `own_key`, `seen_at`, `link`,
+    `surface`, `surface_hash`, `surface_at`, `remote_name`, `refused`,
+    `paused_by` and the fields of R-1.17. No field holds the secret:
+    the private key is in a `secret` row that only the engine reads
+    (R-1.15), so `own_key` shows a manager the reference and never the
+    key.
 
 - **R-1.18** With `:author :person`, a `restate` that makes the scope
   wider moves the row to `proposed`. The engine writes the difference
@@ -642,11 +695,12 @@ The approval makes the grant. A wider scope sends the row back to
   step: `(fn [row ctx] (update ((:on-create integration) row ctx)
   :data #(law-wants rdefs % ctx)))`. Its `:data-migrate` does not
   change. `engine-actor` is made from `(:actor integration-words)`.
-- **R-1.23c** *The entry of `peer`.* It has no `:guards` and no
-  `:before-grant`: a person writes `serve_scope`, so there is nothing to
-  read again before the grant. The guard `serve-scope-within-owner` is
-  part of `:decider :owner-bounded` (R-10.8), so it is expanded and is
-  not in `:guards`. The kind declares `serve` and `serve_scope` in its
+- **R-1.23c** *The entry of `peer`.* It has no `:before-grant`: a
+  person writes `serve_scope`, so there is nothing to read again before
+  the grant. Its `:guards` hold the name rule and the limits of R-10.7.
+  It sets `:manager-doors` (R-1.17f, R-10.9). The guard
+  `serve-scope-within-owner` is part of `:decider :owner-bounded`
+  (R-10.8), so it is expanded and is not in `:guards`. The kind declares `serve` and `serve_scope` in its
   own schema and create schema. Its own doors are `restore` (R-1.9),
   the pairing and `rotate` (§ 1.5).
 
@@ -689,7 +743,9 @@ The approval makes the grant. A wider scope sends the row back to
       :allowed_by   {:label "Allowed by"
                      :help "The person whose tap ran an agent's held proposal. Engine-written."}
       :approved_by  {:label "Approved by"
-                     :help "The person whose tap made its serve grant. Engine-written."}}})
+                     :help "The person whose tap made its serve grant. Engine-written."}
+      :paused_by    {:label "Paused by"
+                     :help "Who paused it. When a manager who is not the owner paused it, only a manager can resume it. Engine-written."}}})
 
   (defn- peer-approve-shown [row _ctx]
     ;; "Approve peer <name> (<url>, or no url): it acts on this engine
@@ -703,6 +759,12 @@ The approval makes the grant. A wider scope sends the row back to
    :grant :serve_grant
    :when :serve
    :decider :owner-bounded
+   :manager-doors true
+   :guards {:create  {:after [:peer-name-is-free
+                              :peer-limit-for-the-member
+                              :peer-limit-for-the-engine]}
+            :restate {:after [:peer-name-is-free
+                              :peer-limit-for-the-engine]}}
    :shown peer-approve-shown
    :words peer-words}
   ```
@@ -1251,13 +1313,46 @@ routes only. R-5.9 names the change.
   *"Each caller that this engine grants these kinds can act on the peer
   as you."*
 - **R-10.7** **Who can add a peer.** On a shared engine, each member
-  can create a peer. No administrator is necessary. The member is the
+  can create a peer. No manager is necessary. The member is the
   `owner`. A member can have at most **5** peers that are not retired.
-  The engine setting `peering.per_member` changes the number. Peers
-  with `audience: engine` count against `peering.engine_limit`
-  (default **20**), not against the member. The name rule is D-16: the
-  guard `peer-name-is-free` refuses a name that is in use. Its remedy
-  proposes `<member handle>_<name>`.
+  `peering.per_member` changes the number. Peers with
+  `audience: engine` count against `peering.engine_limit` (default
+  **20**), not against the member. A retired peer does not count. A
+  peer in `proposed`, `live` or `paused` counts.
+  - *The two numbers.* Main has no setting row. The two numbers are
+    engine opts in the engine map, read as `:members` is read
+    (`(:members eng)` in `server/members.clj`):
+    `(get-in eng [:peering :per-member] 5)` and
+    `(get-in eng [:peering :engine-limit] 20)`. A sentence that a
+    person reads names them `peering.per_member` and
+    `peering.engine_limit`. The operator of the engine sets them.
+  - *`peer-limit-for-the-member`* (on `create` and `restore`). It
+    counts the peers whose `owner` is the owner of the new row (the
+    caller, or the person that the agent acts for, R-1.4), whose
+    `audience` is `owner`, and that are not retired. It refuses when
+    the count is at the limit and the new row has `audience: owner`:
+    *"You have {n} peers that are not retired. This engine permits
+    {limit} for each member. Retire one, or ask the operator of this
+    engine to change `peering.per_member`."*
+  - *`peer-limit-for-the-engine`* (on `create`, `restore`, and a
+    `restate` that sets `audience: engine`). It counts the peers of the
+    engine with `audience: engine` that are not retired. It refuses
+    when the count is at the limit and the row will have
+    `audience: engine`: *"This engine has {n} peers with `audience:
+    engine`. It permits {limit}. Retire one, or ask the operator of
+    this engine to change `peering.engine_limit`."*
+  - *`peer-name-is-free`* (on `create`, `restore`, and a `restate`
+    that changes `name`). The name rule is D-16. A name is in use when
+    it is the `name` of a peer of any member that is not retired (the
+    row itself excepted), or a name that R-3.4 and R-1.2 reserve: the
+    name of a kind or of a domain of the engine. It refuses: *"The
+    name `{name}` is in use on this engine. Try `{suggestion}`."*
+    `{suggestion}` is `{handle}_{name}`. `{handle}` is the `handle` of
+    the owner's member row (`:handle` in `server/members.clj`), in
+    lowercase. When the member has no `handle`, when it is not in the
+    grammar of R-1.2, or when `{handle}_{name}` is in use or longer
+    than 40 characters, `{suggestion}` is `{name}_{k}`, with the
+    smallest `k` from 2 that makes a free name.
 - **R-10.8** **The serve part of a member's peer.** The hosted engine
   can serve the laptop of a member. The serve grant must not be wider
   than the grant of the owner:
@@ -1287,12 +1382,18 @@ routes only. R-5.9 names the change.
     engine, so they are one policy layer.
   - A peer with `audience: engine` has the decider `:four-eyes`. An
     administrator who did not create it approves it.
-- **R-10.9** **What an administrator can do to a member's peer.** An
-  administrator can read the row (not the secret). An administrator can
-  `pause` it and `retire` it. An administrator cannot restate it, use
-  it, or change its `audience`. A pause by an administrator stays until
-  an administrator resumes it; the owner cannot resume it. The row
-  records who paused it in `paused_by`.
+- **R-10.9** **What a manager can do to a member's peer.** The
+  administrator of this work is a manager: a person for whom
+  `roles/manager?` is true (R-1.17f). A manager can read the row (not
+  the secret). A manager can `pause` it and `retire` it. A manager who
+  is not the owner cannot restate it, use it, or change its
+  `audience`. A pause by a manager who is not the owner stays until a
+  manager resumes it; the owner cannot resume it. The row records who
+  paused it in `paused_by`. These rules are the option `:manager-doors`
+  of `:outside-principal`, and its guards `the-owner-or-a-manager`,
+  `a-managers-pause-is-a-managers` and `only-the-owner-restates`
+  (R-1.17f). `peer` sets the option; `integration` does not, so its
+  doors stay equal to today's (R-1.23).
 - **R-10.10** **The later case: a team peer.** A third value of
   `audience`, `team`, is a later case. These rules keep it possible:
   the owner rule is one function, `admits?(peer, caller)`, with one
@@ -1678,7 +1779,8 @@ two engines in one test JVM, each driving the other through the
    The MCP door (R-5.9): the kind lookup, the paths of the tools, and
    the route sets of its router.
    Files: `server/peer_calls.clj` (new), `server/routes/peers.clj`
-   (the mount, in its `:static` bucket), `server/peering/remote.clj`,
+   (the mount, in its `:static` bucket), `server/outside_principal.clj`
+   (the option `:manager-doors`, R-1.17f), `server/peering/remote.clj`,
    `server/grants.clj`, `server/discover.clj`, `server/engine.clj`,
    `server/mcp/wire.clj`, `server/mcp/read.clj`, `server/mcp/act.clj`,
    `server/mcp/surface.clj`.
