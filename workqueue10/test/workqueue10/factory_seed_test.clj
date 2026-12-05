@@ -191,6 +191,15 @@
      ["peer" "proposed" "remedy_unheld" "pair" "peer/pair"] peer
      ["peer" "live" "remedy_unheld" "pair" "peer/pair"] peer
      ["peer" "paused" "remedy_unheld" "pair" "peer/pair"] peer
+     ["peer" nil "remedy_unheld" "create" "peer/retire"] peer
+     ["peer" "proposed" "remedy_unheld" "restate" "peer/create"] peer
+     ["peer" "proposed" "remedy_unheld" "restate" "peer/retire"] peer
+     ["peer" "live" "remedy_unheld" "restate" "peer/create"] peer
+     ["peer" "live" "remedy_unheld" "restate" "peer/retire"] peer
+     ["peer" "paused" "remedy_unheld" "restate" "peer/create"] peer
+     ["peer" "paused" "remedy_unheld" "restate" "peer/retire"] peer
+     ["peer" "retired" "remedy_unheld" "restore" "peer/create"] peer
+     ["peer" "retired" "remedy_unheld" "restore" "peer/retire"] peer
      ["schedule" "broken" "remedy_unheld" "mend" "runner_link/restate"] runner
      ["schedule" "broken" "remedy_unheld" "mend" "runner_link/restore"] runner
      ["schedule" "held" "remedy_unheld" "mend" "runner_link/restate"] runner
@@ -261,8 +270,11 @@
   a relay, and no seeded seat holds those doors. The peer (ticket
   134b8d39) adds four `no_exit` and four `remedy_unheld`, named off the
   walk: only a person creates, pairs, approves, rotates or retires a
-  peer, and no seeded seat holds those doors."
-  {"no_exit" 105 "person_only" 3 "remedy_unheld" 41 "silent_person_exit" 21})
+  peer, and no seeded seat holds those doors. The peer rules (ticket
+  6245be1d) add nine `remedy_unheld`, named off the walk: the member
+  limit and the name rule are cleared by retiring a peer or making one
+  under another name, which only a person does."
+  {"no_exit" 105 "person_only" 3 "remedy_unheld" 50 "silent_person_exit" 21})
 
 (deftest the-factory-seed-stands-a-factory-up-once
   (let [eng (booted)

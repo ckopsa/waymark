@@ -27,7 +27,14 @@
 
   Built in piece 2: the registry of prefixes and `outside-principal?`
   (R-1.25). The guards refuse every outside principal, not only a row
-  of their own kind: a peer cannot propose or approve an integration."
+  of their own kind: a peer cannot propose or approve an integration.
+
+  Built in piece 5d: `:manager-doors` (R-1.17f), what `peer` sets. The
+  owner or a manager (`roles/manager?`, judged for a person) pauses and
+  retires the row; `paused_by` says who paused it, and a pause by a
+  manager who is not the owner is a manager's to resume; only the owner
+  restates. `integration` does not set it, and its doors stay as they
+  were (R-1.23)."
   (:require [clojure.string :as str]
             [waymark10.declaration :as declaration]
             [waymark10.guards :as g]
@@ -126,7 +133,16 @@
      {:explain (str "The scope of this " noun " is wider than the grants of the person who "
                     "approves it; nobody gives more than they hold.")
       :open (str "Make the scope narrower with restate, or ask an administrator to approve "
-                 one " whose audience is the engine.")}}))
+                 one " whose audience is the engine.")}
+     :the-owner-or-a-manager
+     {:open "No door clears it."
+      :explain (str "Only the owner of this " noun " or a manager can pause or retire it.")}
+     :a-managers-pause-is-a-managers
+     {:open "Ask a manager to resume it."
+      :explain (str "A manager paused this " noun ". Only a manager can resume it.")}
+     :only-the-owner-restates
+     {:open "No door clears it."
+      :explain (str "Only the owner of this " noun " can change it. A manager can pause it or retire it.")}}))
 
 (defn- default-door-words [noun]
   {:approve {:display {:label "Approve" :style :primary :order 1
@@ -152,7 +168,9 @@
    :allowed_by {:label "Allowed by"
                 :help "The person whose tap ran an agent's held proposal. Engine-written."}
    :approved_by {:label "Approved by"
-                 :help "The person whose tap made its grant. Engine-written."}})
+                 :help "The person whose tap made its grant. Engine-written."}
+   :paused_by {:label "Paused by"
+               :help "Who paused it. When a manager who is not the owner paused it, only a manager can resume it. Engine-written."}})
 
 (defn- default-shown [noun]
   (fn [row _ctx]
@@ -211,6 +229,20 @@
                   (when-some [fd (:find ctx)]
                     (first (fd :member {:subject pid} {:limit 1}))))
               :id str not-empty))))
+
+(defn- a-manager?
+  "A person for whom `roles/manager?` is true (R-1.17f). An agent is no
+  manager here, though bare `roles/manager?` passes one that acts for
+  nobody."
+  [ctx]
+  (and (a-person? ctx) (roles/manager? ctx)))
+
+(defn- the-owner?
+  "Is the caller the row's `owner`, by its principal id or its member id?"
+  [row ctx]
+  (let [owner (some-> (get-in row [:data :owner]) str not-empty)
+        p (:principal ctx)]
+    (boolean (and owner (or (= owner (str (:id p))) (= owner (member-id p ctx)))))))
 
 (defn- live-scopes
   "The scopes of the live grants addressed to any of `audiences`:
@@ -346,7 +378,41 @@
                                      '(fn [_row _inp ctx]
                                         (if (= :system (get-in ctx [:principal :type]))
                                           (t/allow)
-                                          (t/deny))))})))})
+                                          (t/deny))))})))
+
+   :the-owner-or-a-manager
+   ;; the manager's doors (R-1.17f): the owner of the row, or a manager,
+   ;; pauses and retires it
+   (fn [w _]
+     (g/guard (merge {:name :the-owner-or-a-manager :reads [:principal :member :domain]}
+                     (texts w :the-owner-or-a-manager)
+                     {:check (stated (fn [row _inp ctx]
+                                       (if (or (the-owner? row ctx) (a-manager? ctx)) (t/allow) (t/deny)))
+                                     '(fn [row _inp ctx]
+                                        (if (or (the-owner? row ctx) (a-manager? ctx)) (t/allow) (t/deny))))})))
+
+   :a-managers-pause-is-a-managers
+   ;; a pause written by someone who is not the owner is a manager's:
+   ;; only a manager resumes it, and the owner is refused
+   (fn [w _]
+     (g/guard (merge {:name :a-managers-pause-is-a-managers :reads [:principal :member :domain]}
+                     (texts w :a-managers-pause-is-a-managers)
+                     {:check (stated (fn [row _inp ctx]
+                                       (let [by (some-> (get-in row [:data :paused_by]) str not-empty)
+                                             owner (some-> (get-in row [:data :owner]) str not-empty)]
+                                         (if (or (nil? by) (= by owner) (a-manager? ctx)) (t/allow) (t/deny))))
+                                     '(fn [row _inp ctx]
+                                        (let [by (some-> (get-in row [:data :paused_by]) str not-empty)
+                                              owner (some-> (get-in row [:data :owner]) str not-empty)]
+                                          (if (or (nil? by) (= by owner) (a-manager? ctx)) (t/allow) (t/deny)))))})))
+
+   :only-the-owner-restates
+   ;; a manager pauses and retires; the row's content is its owner's
+   (fn [w _]
+     (g/guard (merge {:name :only-the-owner-restates :reads [:principal :member]}
+                     (texts w :only-the-owner-restates)
+                     {:check (stated (fn [row _inp ctx] (if (the-owner? row ctx) (t/allow) (t/deny)))
+                                     '(fn [row _inp ctx] (if (the-owner? row ctx) (t/allow) (t/deny))))})))})
 
 (defn- guard-words [words]
   (merge-with merge (default-guard-words (:noun words)) (:guards words)))
@@ -438,6 +504,12 @@
 (defhandler note-the-widening [row inp _ctx]
   (update row :data assoc :widened_by (:widened_by inp)))
 
+(defhandler note-the-pause [row _inp ctx]
+  (update row :data assoc :paused_by (str (get-in ctx [:principal :id]))))
+
+(defhandler clear-the-pause [row _inp _ctx]
+  (update row :data dissoc :paused_by))
+
 (defn- restater
   "The expanded `restate` handler of a scope a person writes (R-1.18,
   R-1.19). The input names the scope, and the `:when` field when the key
@@ -484,7 +556,7 @@
 ;; ── the expansion ───────────────────────────────────────────────────
 
 (def ^:private parameters
-  #{:prefix :scope :grant :when :decider :guards :before-grant :shown :words})
+  #{:prefix :scope :grant :when :decider :manager-doors :guards :before-grant :shown :words})
 
 (def ^:private door-guards
   "Each expanded door and its expanded guards, in their sequence."
@@ -499,19 +571,28 @@
 (defn- doors-of
   "The expanded doors of this key and their expanded guards: `rescope`
   for a scope the law writes, `restate` for one a person writes
-  (R-1.18), and on `approve` the guards of its `:decider` (R-1.17)."
-  [{:keys [scope decider]}]
+  (R-1.18), on `approve` the guards of its `:decider` (R-1.17), and with
+  `:manager-doors` the guards of a manager (R-1.17f)."
+  [{:keys [scope decider manager-doors]}]
   (cond-> (dissoc door-guards (if (= :person (:author scope)) :rescope :restate))
     (= :owner-bounded decider)
-    (assoc :approve [:a-person-or-their-agent-approves :serve-scope-within-owner])))
+    (assoc :approve [:a-person-or-their-agent-approves :serve-scope-within-owner])
+
+    manager-doors
+    (as-> dg (cond-> (-> dg
+                         (update :pause conj :the-owner-or-a-manager)
+                         (update :retire conj :the-owner-or-a-manager)
+                         (update :resume conj :a-managers-pause-is-a-managers))
+               (contains? dg :restate) (update :restate conj :only-the-owner-restates)))))
 
 (defn- field-names
   "The fields the expansion makes. A scope a person writes is the kind's
   own field (R-1.23c)."
-  [{:keys [scope grant]}]
+  [{:keys [scope grant manager-doors]}]
   (cond-> [grant]
     (= :law (:author scope)) (conj (:field scope))
-    true (into [:widened_by :created_by :allowed_by :approved_by])))
+    true (into [:widened_by :created_by :allowed_by :approved_by])
+    manager-doors (conj :paused_by)))
 
 (defn- entry-names [schema]
   (when (vector? schema)
@@ -558,6 +639,8 @@
         (no ":when names a field of the kind's own :schema")))
     (when-not (contains? #{:four-eyes :owner-bounded} decider)
       (no ":decider " (pr-str decider) " is no decider; they are :four-eyes and :owner-bounded"))
+    (when (and (contains? op :manager-doors) (not (boolean? (:manager-doors op))))
+      (no ":manager-doors is true or false"))
     (doseq [[k f] {:before-grant before-grant :shown shown}]
       (when (and (some? f) (not (fn? f))) (no k " is a function of [row ctx]")))
     (when (some? guards)
@@ -614,7 +697,7 @@
                     (dec (count entries))))]
     (into (vec head) (concat (take at entries) added (drop at entries)))))
 
-(defn- fields [{:keys [scope grant]} fw]
+(defn- fields [{:keys [scope grant manager-doors]} fw]
   (let [shown (fn [k] (select-keys (get fw k) [:label :help]))
         who (fn [k] [k {:optional true :x-ref {:principal true} :x-display (shown k)}
                      [:maybe [:string {:max 200}]]])]
@@ -627,7 +710,8 @@
       [:maybe grants/scope-schema]]
      (who :created_by)
      (who :allowed_by)
-     (who :approved_by)]))
+     (who :approved_by)
+     (when manager-doors (who :paused_by))]))
 
 (defn- fields-of [op fw]
   (filterv some? (fields op fw)))
@@ -653,7 +737,7 @@
   (check! rmap)
   (register-prefix! (get-in rmap [:outside-principal :prefix]))
   (let [{:keys [kind]} rmap
-        {:keys [prefix scope guards shown words] when-field :when :as op} (:outside-principal rmap)
+        {:keys [prefix scope guards shown words manager-doors] when-field :when :as op} (:outside-principal rmap)
         person? (= :person (:author scope))
         noun (:noun words)
         gw (guard-words words)
@@ -678,14 +762,16 @@
                       :handler (grant-maker op actor)})
                :pause
                (door dw :pause
-                     {:from #{:live} :to :paused
-                      :guards (slot :pause)
-                      :safety {:idempotent true :reversible true :confirm false}})
+                     (cond-> {:from #{:live} :to :paused
+                              :guards (slot :pause)
+                              :safety {:idempotent true :reversible true :confirm false}}
+                       manager-doors (assoc :handler note-the-pause)))
                :resume
                (door dw :resume
-                     {:from #{:paused} :to :live
-                      :guards (slot :resume)
-                      :safety {:idempotent true :reversible true :confirm false}})
+                     (cond-> {:from #{:paused} :to :live
+                              :guards (slot :resume)
+                              :safety {:idempotent true :reversible true :confirm false}}
+                       manager-doors (assoc :handler clear-the-pause)))
                :rescope
                (door dw :rescope
                      {:from #{:live :paused} :to :proposed
