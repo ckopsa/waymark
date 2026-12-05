@@ -63,6 +63,13 @@
   plan owner's go_live merges (ticket 43555c50)."
   #{"person" "org_plan_waits_go_live"})
 
+(def ^:private fact-values
+  "The values of a `person-holds` field that keep a row waiting for a
+  fact, not for a person (ticket 63fe84d7): `paths_unknown`, a change
+  whose touched paths the forge has not read yet. Its reason is said as
+  written, and no person's tap is named."
+  #{"paths_unknown"})
+
 (def ^:private seat-page
   "The most active seats one read takes."
   500)
@@ -138,6 +145,25 @@
             (let [r (fget data why)]
               (when (set-value? r) (text r)))))
         person-holds))
+
+(defn- waits-for
+  "Why this data says its row waits for a fact (`fact-values`), or nil."
+  [data]
+  (some (fn [[f why]]
+          (when (contains? fact-values (some-> (fget data f) text))
+            (let [r (fget data why)]
+              (when (set-value? r) (text r)))))
+        person-holds))
+
+(defn- kept-note
+  "The note of a row kept for a person (`kept`) or waiting for a fact
+  (`waits`), or nil. A kept reason that already says what it waits on
+  (`waits on a review of #N on GitHub`) is said as written, any other
+  after `waits on a person's tap: `; a fact's reason as written."
+  [kept waits]
+  (cond
+    kept (if (str/starts-with? kept "waits ") kept (str "waits on a person's tap: " kept))
+    waits waits))
 
 (defn- entered
   "The transition that put the row into `state`, from its log newest
@@ -260,14 +286,18 @@
       (some-> (f row opts) str not-empty))))
 
 (defn- verdict
-  "The one line, naming the holder `choose` picks."
-  [kind state doors walking for-words age-words held kept]
+  "The one line, naming the holder `choose` picks — or, for a row kept
+  for a person, the person who holds a door out (ticket 63fe84d7)."
+  [kind state doors walking for-words age-words held kept note]
   (let [{:keys [pick person source strays]} (choose doors walking)
         holds (if strays "walks this row to" "holds")]
     (str
      (cond
        (nil? doors)
        (str "nothing: " state " is where a " kind " row rests")
+
+       (and kept person)
+       (str "waiting on " (:seat person) " (holds " (some-of (:holds person)) ")")
 
        pick
        (str "waiting on " (:seat pick) " (holds " (some-of (:holds pick)) ", "
@@ -289,7 +319,7 @@
        (str "nobody: no active seat " holds " a door out of " state for-words))
      (when doors age-words)
      (when (seq held) (str "; held by " (str/join ", " (keys held))))
-     (when kept (str "; waits on a person's tap: " kept)))))
+     (when note (str "; " note)))))
 
 (defn- unmet-words
   "The first item not ok of a :checklist computed field whose states
@@ -356,6 +386,7 @@
                            expected (str " of " (span expected)))))
         held (held-by data)
         kept (kept-for data)
+        note (kept-note kept (waits-for data))
         reads {:tickets tickets :judgments judgments :breaches breaches}
         ;; a seat that names no walk and no judgment is narrowed by
         ;; neither, so its cadence alone may bring it to any row
@@ -377,18 +408,26 @@
                                     (addressee-of data)
                                     (when-not role-held (owner-of rdef state data)))))
         chosen (holder-of doors walking)
+        ;; a row kept for a person's tap waits on that person, not on a
+        ;; model seat whose side door only moves the break elsewhere: on
+        ;; a solo engine the owner, so it lands on their "Waiting on
+        ;; you" (ticket 63fe84d7)
+        kept-by (when (and kept doors (not card))
+                  (or owner
+                      (when-some [p (:person (choose doors walking))]
+                        {:type "person" :name (:seat p)})))
         ;; a row whose live lease a sitting holds is at work in that
         ;; sitting's seat now, where its doors would wait on a person or
         ;; nobody (ticket 87b5f37e). The lease is known here and not to
         ;; :holder-of, which reads data alone, so the choice is made here.
-        at-work (when (and doors (not addressed) (:sitting lease)
+        at-work (when (and doors (not addressed) (not kept-by) (:sitting lease)
                            (some-> (:seat lease) str not-empty)
                            (not= "seat" (:type chosen)))
                   (let [sid (str (:seat lease))]
                     {:type "seat"
                      :name (or (some #(when (= sid (str (:id %))) (seat-name %)) seat-rows)
                                sid)}))
-        holder (or addressed at-work chosen)]
+        holder (or addressed kept-by at-work chosen)]
     (cond-> {:state state
              :since (cond-> {}
                       at (assoc :at (str at))
@@ -404,12 +443,12 @@
                              (str "waiting on " (:name at-work) ": " (:name at-work)
                                   " is at work on this " kind " now" age-words)
                              :else
-                             (verdict kind state doors walking for-words age-words held kept))
+                             (verdict kind state doors walking for-words age-words held kept note))
                            (unmet-words rdef state data))}
       holder (assoc :holder holder)
       (seq held) (assoc :held_by held)
       lease (assoc :lease lease)
-      kept (assoc :note (str "waits on a person's tap: " kept)))))
+      note (assoc :note note))))
 
 (def ^:private lease-page
   "The most held leases one read of many rows takes."

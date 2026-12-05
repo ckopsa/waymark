@@ -46,3 +46,13 @@
 (def paths-unknown-reason
   "What a change that waits to learn its paths says on its row."
   "waits until the paths it touches are known: this repository's policy keeps some for a person")
+
+(defn review-reason
+  "What a change a person merges on GitHub says while its pull request
+  waits on a review there (`review_state` pending, ticket 63fe84d7), or
+  nil."
+  [change]
+  (when (= "pending" (some-> (get-in change [:data :review_state]) name))
+    (if-some [n (get-in change [:data :number])]
+      (str "waits on a review of #" n " on GitHub")
+      "waits on a review on GitHub")))

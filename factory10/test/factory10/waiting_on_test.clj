@@ -138,7 +138,20 @@
                     (change {:author "code-seat" :line_why "person" :line_reason reason}))]
     (is (= (str "waits on a person's tap: " reason) (:note w)))
     (is (str/ends-with? (:verdict w) (str "; held by line_why; waits on a person's tap: " reason))
-        (:verdict w)))
+        (:verdict w))
+    (is (= {:type "person" :name "mayor"} (:holder w))
+        "it waits on the person, so it is on their Waiting on you"))
+  (testing "a change waiting to learn its paths names no person's tap"
+    (let [reason "waits until the paths it touches are known: this repository's policy keeps some for a person"
+          w (read-row :change (conj models (fixture/mayor (main/resources)))
+                      (change {:author "code-seat" :line_why "paths_unknown" :line_reason reason}))]
+      (is (= reason (:note w)))
+      (is (not (str/includes? (:verdict w) "person's tap")) (:verdict w))))
+  (testing "a change waiting on a GitHub review says so in plain words"
+    (let [w (read-row :change (conj models (fixture/mayor (main/resources)))
+                      (change {:author "code-seat" :line_why "person"
+                               :line_reason "waits on a review of #12 on GitHub"}))]
+      (is (= "waits on a review of #12 on GitHub" (:note w)))))
   (testing "a line_why that is not person carries no note"
     (let [w (read-row :change models
                       (change {:line_why "parked" :line_reason "not mergeable"}))]

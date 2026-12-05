@@ -3424,7 +3424,7 @@
     (is (= 0 (bench/merge-green! eng))
         "the house does not merge a change whose paths it does not know")
     (is (empty? (calls-of state "bench__merge")))
-    (is (= "person" (get-in (change-row w) [:data :line_why])))
+    (is (= "paths_unknown" (get-in (change-row w) [:data :line_why])))
     (is (= "waits until the paths it touches are known: this repository's policy keeps some for a person"
            (get-in (change-row w) [:data :line_reason])))
     (observe! w {:mergeable "clean" :touched_paths ["terraform/keycloak_users.tf"]})
