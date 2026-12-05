@@ -3,7 +3,9 @@
   sibling of /api/-/feed.
 
   `GET /api/-/gate` — the affordance document: Gate's live tools ∩
-  the presented grant, reads as links and mutations as action forms.
+  the presented grant, reads as links and mutations as action forms,
+  with each mounted peer's tools the grant holds under `{peer}~`
+  (`peer-surface/powers-merged`) — waymark_powers' answer, verbatim.
   `POST /api/-/gate/{tool}` — the invoke: grant-checked in-process,
   then forwarded, Gate's payload answered verbatim.
 
@@ -36,6 +38,7 @@
   mirrored here; the tools a row offers are the row's own record, and
   every document is recomputed from the rows and the grant."
   (:require [waymark10.server.gate-proxy :as gate]
+            [waymark10.server.peer-surface :as peer-surface]
             [waymark10.server.problems :as p]
             [waymark10.server.router :as router]
             [waymark10.types :as t]))
@@ -52,11 +55,12 @@
       (throw (p/problem :not-found 404 "Not found"
                         {:detail "No such route."})))))
 
-(defn- affordance-doc [rpc]
+(defn- affordance-doc [eng rpc]
   (fn [req]
     (named! req)
-    (router/json-response
-     200 (gate/affordances-for rpc (router/visibility-of req)))))
+    (let [vis (router/visibility-of req)]
+      (router/json-response
+       200 (peer-surface/powers-merged eng vis (gate/affordances-for rpc vis))))))
 
 (defn- invoke-tool [rpc]
   (fn [req]
@@ -79,5 +83,5 @@
 (defn routes [eng]
   (let [rpc (gate/rpc-of eng)]
     {:module :gate
-     :static [["/api/-/gate" {:get (affordance-doc rpc)}]
+     :static [["/api/-/gate" {:get (affordance-doc eng rpc)}]
               ["/api/-/gate/:tool" {:post (invoke-tool rpc)}]]}))

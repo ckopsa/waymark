@@ -313,7 +313,8 @@
   "R-4.12: waymark_powers' document `doc`, as `vis` reads it, with each
   tool of each mounted peer whose `{peer}~` power `vis` holds, named
   `{peer}~tool`; a dark one is listed with available false and its
-  reason (`lit`). mcp/surface.clj's `powers` is the one call."
+  reason (`lit`). mcp/surface.clj's `powers` and routes/gate.clj's
+  GET /api/-/gate are its two calls, so the two surfaces agree."
   [eng vis doc]
   (reduce (fn [doc [row pub]]
             (let [pn (str (get-in row [:data :name]))]
