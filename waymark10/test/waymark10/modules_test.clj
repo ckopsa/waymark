@@ -362,6 +362,9 @@
                "/api/-/peers/:id/key"
                ;; …and piece 4: the surface a serving engine publishes
                "/api/-/peers/:id/surface"
+               ;; …and piece 8: the listen set a subscribing engine
+               ;; publishes to the peer that serves it
+               "/api/-/peers/:id/listen"
                ;; …and piece 5a: the link's poll, one call's answer,
                ;; the direct forward and the events both ways
                "/api/-/peers/:id/calls"

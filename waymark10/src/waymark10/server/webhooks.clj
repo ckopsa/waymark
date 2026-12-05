@@ -97,6 +97,7 @@
             [waymark10.server.invoke :as inv]
             [waymark10.server.listen :as listen]
             [waymark10.server.members :as members]
+            [waymark10.server.peering.events :as peer-events]
             [waymark10.schema :as schema]
             [waymark10.server.render :as render]
             [waymark10.server.scope :as scope]
@@ -1262,6 +1263,45 @@
   ([eng] (drain! eng (http-client) {}))
   ([eng client opts]
    (consumers/drain-family! eng family (family-spec eng client (drain-opts eng opts)))))
+
+;; ── remote kinds (docs/spec-peering.md R-14.1, piece 8) ──────────────
+
+(defn- remote-body
+  "The delivery body of what a peer's frame gave (peering.events): a
+  remote transition in the words of a local one, with its `peer` and
+  `seq`, or the one `resync` of a gap."
+  [{:keys [peer t gap]}]
+  (if gap
+    {:peer peer :resync true :kinds (:kinds gap) :from (:from gap) :to (:to gap)}
+    (cond-> {:peer peer :kind (:kind t) :id (:resource-id t) :action (:action t)
+             :from (:from-state t) :to (:to-state t) :at (:at t) :seq (:id t)}
+      (:wake t) (assoc :wake (:wake t)))))
+
+(defn- wake-on-remote!
+  "Deliver what a peer's frame gave to each active url subscription that
+  names its kind, one time each. A delivery that fails after its
+  attempts is logged and passed, as the skip policy passes one: the
+  frame is not kept for it."
+  [eng heard]
+  (when (contains? (inv/resources eng) :subscription)
+    (let [client (http-client)
+          opts (drain-opts eng {})
+          body (wire/write-json (remote-body heard))
+          event-id (str "peer:" (:peer heard) ":"
+                        (or (get-in heard [:t :id]) (get-in heard [:gap :to])))]
+      (doseq [sub (active-subscriptions eng)
+              :when (peer-events/hears-any? (listen/from-subscription (:data sub)) heard)
+              :let [secret (signing-key eng sub)]
+              :when (not= ::waiting secret)]
+        (when-some [failure (deliver-with-retries! client sub secret event-id body opts)]
+          (warn! "delivery of " event-id " to subscription " (:id sub) " failed: " failure))))))
+
+(peer-events/register!
+ :subscription
+ {:entries (fn [eng]
+             (when (contains? (inv/resources eng) :subscription)
+               (map #(listen/from-subscription (:data %)) (active-subscriptions eng))))
+  :wake! wake-on-remote!})
 
 ;; ── the deliverer lifecycle (engine start!/stop!) ───────────────────
 

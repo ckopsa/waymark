@@ -5,6 +5,7 @@
       GET  /api/-/peers/{id}/hello    the check, proved
       PUT  /api/-/peers/{id}/key      the other engine's new key, after a rotate
       PUT  /api/-/peers/{id}/surface  the other engine's surface (§ 4)
+      PUT  /api/-/peers/{id}/listen   what the other engine listens for here (R-14.3)
       GET  /api/-/peers/{id}/calls?wait=n    its long poll, in poll mode (R-2.4)
       POST /api/-/peers/{id}/calls/{call}    one call's answer (R-2.5)
       POST /api/-/peers/{id}/forward         one call, in direct mode (R-2.12)
@@ -30,6 +31,7 @@
             [waymark10.server.invoke :as inv]
             [waymark10.server.peer-calls :as peer-calls]
             [waymark10.server.peer-surface :as peer-surface]
+            [waymark10.server.peering.events :as peer-events]
             [waymark10.server.peering.owner :as owner]
             [waymark10.server.peering.remote :as remote]
             [waymark10.server.peering.rewrite :as rewrite]
@@ -215,26 +217,54 @@
         (invalid! "Send the call: {\"type\": \"request\", \"method\", \"path\", \"query\", \"headers\", \"body\"}."))
       (router/json-response 200 (peer-calls/serve! eng id doc)))))
 
+(defn- listen-put
+  "PUT /api/-/peers/{id}/listen — {set, hash}: what the other engine
+  listens for here (R-14.3, R-14.4) → {entries, hash}, or the 413 of a
+  set of more than 500 entries."
+  [eng]
+  (fn [{{:keys [id]} :path-params :as req}]
+    (let [{:keys [body]} (authenticate! eng req id)
+          doc (json-of body)]
+      (peers/seen! eng id (now-of eng))
+      (when-not (and (map? doc) (sequential? (:set doc)))
+        (invalid! "Send the listen set: {\"set\": [{\"kind\", \"actions\", \"fields\"}], \"hash\"}."))
+      (when (< (long peer-events/max-entries) (count (:set doc)))
+        (throw (p/problem :listen-too-large 413 "The listen set is too large"
+                          {:detail (str "A listen set has at most " peer-events/max-entries " entries.")})))
+      (router/json-response 200 (peer-events/listen! eng id (:set doc) (:hash doc))))))
+
 (defn- events-get
   "GET /api/-/peers/{id}/events?after=<seq>&wait=n — the reverse leg of
-  direct mode (R-14.6). It carries no frames yet (piece 8): it waits,
-  then answers none."
+  direct mode (R-14.6): `after` acknowledged (R-14.7), then {frames,
+  cursor}, the next batch of what the peer listens for, as soon as one
+  carries a frame or the wait ends."
   [eng]
   (fn [{{:keys [id]} :path-params :as req}]
     (authenticate! eng req id)
     (peers/seen! eng id (now-of eng))
     (let [after (some-> (query-param req "after") str str/trim parse-long)]
-      (Thread/sleep (* 1000 (long (wait-of req))))
-      (router/json-response 200 {:frames [] :after after}))))
+      (router/json-response 200 (remote/serve-events! eng id after (wait-of req) #(now-of eng))))))
 
 (defn- events-post
-  "POST /api/-/peers/{id}/events — {frames}: the reverse leg of poll mode
-  (R-14.6). It carries no frames yet (piece 8): it takes none."
+  "POST /api/-/peers/{id}/events — {frames, cursor, listen_hash}: the
+  reverse leg of poll mode (R-14.6) → {taken, cursor}, with `listen`
+  when what this engine listens for changed (R-14.3); or the 429 of
+  R-14.11."
   [eng]
   (fn [{{:keys [id]} :path-params :as req}]
-    (authenticate! eng req id)
-    (peers/seen! eng id (now-of eng))
-    (router/json-response 200 {:taken 0})))
+    (let [{:keys [row body]} (authenticate! eng req id)
+          doc (json-of body)]
+      (peers/seen! eng id (now-of eng))
+      (when-not (and (map? doc) (or (nil? (:frames doc)) (sequential? (:frames doc))))
+        (invalid! "Send the batch: {\"frames\": […], \"cursor\", \"listen_hash\"}."))
+      (let [out (remote/take-events! eng row doc)]
+        (if-some [s (:busy out)]
+          (throw (p/problem :peer-busy 429 "Too many frames wait here"
+                            {:detail (str "More than " peer-events/max-waiting
+                                          " frames from this peer wait for their wakes here; send again in "
+                                          s " seconds.")
+                             :waymark10/headers {"Retry-After" (str s)}}))
+          (router/json-response 200 out))))))
 
 ;; ── the mount (R-5.1, R-5.2, § 6) ──────────────────────────────────────
 
@@ -326,6 +356,7 @@
             ["/api/-/peers/:id/hello" {:get (hello-get eng)}]
             ["/api/-/peers/:id/key" {:put (key-put eng)}]
             ["/api/-/peers/:id/surface" {:put (surface-put eng)}]
+            ["/api/-/peers/:id/listen" {:put (listen-put eng)}]
             ["/api/-/peers/:id/calls" {:get (calls-get eng)}]
             ["/api/-/peers/:id/calls/:call" {:post (call-post eng)}]
             ["/api/-/peers/:id/forward" {:post (forward-post eng)}]

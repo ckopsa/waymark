@@ -20,7 +20,13 @@
   loop for each live peer row — hello, publish when it serves, then the
   long poll, each call it takes run through `peer-calls/serve!` and
   answered. A paused or retired row stops its loop; the next minute's
-  reckoning starts it again once the row is live."
+  reckoning starts it again once the row is live.
+
+  THE EVENTS ARE HERE TOO (§ 14.1, piece 8; waymark10.server.peering.events):
+  the engine that mounts sends what it listens for (`send-listen!`) and,
+  with the `url`, long-polls the frames (`pull-once!`); the engine that
+  serves answers that poll (`serve-events!`) or, with the `url`, posts
+  them (`push-once!`), and takes the listen set back on the answer."
   (:require [waymark10.resource :as res]
             [waymark10.server.discover :as discover]
             [waymark10.server.gate-proxy :as gate]
@@ -30,6 +36,7 @@
             [waymark10.server.outside-principal :as op]
             [waymark10.server.peer-calls :as peer-calls]
             [waymark10.server.peer-surface :as surface]
+            [waymark10.server.peering.events :as events]
             [waymark10.server.peers :as peers]
             [waymark10.server.secrets :as secrets]
             [waymark10.server.store :as store]
@@ -241,6 +248,197 @@
       (when (or (nil? f) (realized? f))
         (swap! dialers assoc k (future (try (dial! eng k stop?) (catch Throwable _ :failed))))))))
 
+;; ── events (§ 14.1, piece 8) ────────────────────────────────────────────
+
+(defn- key-of [eng d]
+  (some->> (:own_key d) (secrets/value-of eng) :value peers/private-key))
+
+(defn- read-body [resp]
+  (try (wire/read-json (str (:body resp))) (catch Exception _ nil)))
+
+(defonce ^:private listened
+  ;; peer id → {:hash :at} of the last listen set sent, and whether it was taken
+  (atom {}))
+
+(defn send-listen!
+  "Send peer `id` what this engine listens for there (R-14.3): when its
+  hash is not the last one the other engine took and 10 seconds passed
+  since the last send, or always with `force?` → the answer, or nil when
+  nothing was sent. Only to a peer this engine mounts and has the url
+  of: in poll mode the set rides the answer to the other engine's posts
+  (`take-events!`)."
+  ([eng id] (send-listen! eng id false))
+  ([eng id force?]
+   (let [row (peers/peer-row eng id)
+         d (:data row)
+         k (key-of eng d)
+         url (some-> (:url d) str not-empty)]
+     (when (and row (true? (:mount d)) k url (:remote_id d))
+       (let [ls (events/listen-set eng (:name d))
+             h (events/hash-of ls)
+             was (get @listened (str id))
+             now (System/currentTimeMillis)]
+         (when (or force?
+                   (and (not= h (:taken was))
+                        (<= (+ (long (:at was 0)) (long events/listen-every-ms)) now)))
+           (swap! listened assoc-in [(str id) :at] now)
+           (let [resp (peers/send! url :put (str "/api/-/peers/" (:remote_id d) "/listen")
+                                   k (wire/write-json {:set ls :hash h}))]
+             (when (peers/ok? resp)
+               (swap! listened assoc-in [(str id) :taken] h)
+               (peers/seen! eng id (Instant/now)))
+             resp)))))))
+
+(defn serve-events!
+  "The answer to peer `id`'s long poll of its frames after log seq
+  `after` (R-14.6, direct mode): `after` is acknowledged (R-14.7), then
+  the next batch is read each second until it carries a frame or
+  `wait-seconds` ran out → {:frames :cursor}. `now-fn` is the clock."
+  [eng id after wait-seconds now-fn]
+  (events/acknowledge! eng id after)
+  (let [until (+ (System/currentTimeMillis) (* 1000 (long wait-seconds)))]
+    (loop []
+      (let [row (peers/peer-row eng id)
+            vis (peer-calls/serve-visibility eng row)
+            out (events/batch! id #(events/frames-after eng row vis after (now-fn)))]
+        (if (or (seq (:frames out)) (<= until (System/currentTimeMillis)))
+          out
+          (recur))))))
+
+(defn take-events!
+  "The batch peer `row` posted (R-14.6, poll mode), {frames cursor
+  listen_hash} → {:taken :cursor}, with `listen` {set hash} when the hash
+  it holds is not the one of what this engine listens for there
+  (R-14.3); or {:busy seconds} (R-14.11)."
+  [eng row doc]
+  (let [out (events/take-frames! eng row (vec (:frames doc)) (:cursor doc))]
+    (if (:busy out)
+      out
+      (let [ls (events/listen-set eng (get-in row [:data :name]))
+            h (events/hash-of ls)]
+        (cond-> out
+          (not= h (:listen_hash doc)) (assoc :listen {:set ls :hash h}))))))
+
+(defn pull-once!
+  "One long poll of peer `id`'s frames, waiting at most `wait-seconds`
+  (R-14.6, direct mode), acknowledging this engine's cursor (R-14.7):
+  the frames are taken (events/take-frames!) → {:status :taken :cursor},
+  or {:status 0 :why}. While more than 5 000 frames wait here it does
+  not poll → {:status 429} (R-14.11)."
+  [eng id wait-seconds]
+  (let [row (peers/peer-row eng id)
+        d (:data row)
+        k (key-of eng d)
+        url (some-> (:url d) str not-empty)
+        remote (:remote_id d)]
+    (cond
+      (not (and row k url remote))
+      {:status 0 :why "This peer has no url, key or row there to poll."}
+
+      (events/busy? eng id)
+      {:status 429 :why "More than 5 000 frames from this peer wait for their wakes here."}
+
+      :else
+      (let [after (events/cursor-of eng id)
+            resp (peers/send! url :get (str "/api/-/peers/" remote "/events?wait=" wait-seconds
+                                            (when after (str "&after=" after)))
+                              k nil)
+            doc (when (peers/ok? resp) (read-body resp))]
+        (if-not (map? doc)
+          (assoc resp :taken 0)
+          (do (peers/seen! eng id (Instant/now))
+              (merge {:status (:status resp)}
+                     (events/take-frames! eng row (vec (:frames doc)) (:cursor doc)))))))))
+
+(defonce ^:private pushed
+  ;; peer id → when this engine last posted it a batch, in ms
+  (atom {}))
+
+(defn push-once!
+  "Post peer `id` the next batch of its frames (R-14.6, poll mode): when
+  it carries a frame, when a minute passed since the last post, or
+  always with `force?`; the answer acknowledges the cursor (R-14.7) and
+  may carry the listen set (R-14.3). A batch with no frame and no post
+  moves the cursor past what it read. → the answer, or nil when nothing
+  was posted. A 429 leaves the cursor where it was (R-14.11)."
+  ([eng id] (push-once! eng id false))
+  ([eng id force?]
+   (let [row (peers/peer-row eng id)
+         d (:data row)
+         vis (peer-calls/serve-visibility eng row)
+         k (key-of eng d)
+         url (some-> (:url d) str not-empty)
+         remote (:remote_id d)]
+     (when (and vis k url remote)
+       (let [{:keys [frames cursor]} (events/batch! id #(events/frames-after eng row vis nil (Instant/now)))
+             quiet? (< (System/currentTimeMillis) (+ (long (get @pushed (str id) 0)) 60000))]
+         (if (and (empty? frames) quiet? (not force?))
+           (do (events/acknowledge! eng id cursor) nil)
+           (let [resp (peers/send! url :post (str "/api/-/peers/" remote "/events") k
+                                   (wire/write-json {:frames frames :cursor cursor
+                                                     :listen_hash (:listen_hash d)}))
+                 doc (when (peers/ok? resp) (read-body resp))]
+             (swap! pushed assoc (str id) (System/currentTimeMillis))
+             (when (map? doc)
+               (peers/seen! eng id (Instant/now))
+               (events/acknowledge! eng id (:cursor doc))
+               (when (map? (:listen doc))
+                 (events/listen! eng id (:set (:listen doc)) (:hash (:listen doc)))))
+             resp)))))))
+
+(defn- pull!
+  "The events loop of a peer this engine mounts, in direct mode: send
+  the listen set when it changed, then the long poll, again and again."
+  [eng id stop?]
+  (loop [fails 0]
+    (if (or (stop?) (not (live? eng id)))
+      :stopped
+      (let [_ (try (send-listen! eng id) (catch Exception _ nil))
+            resp (try (pull-once! eng id poll-seconds)
+                      (catch Exception e {:status 0 :why (ex-message e)}))]
+        (cond
+          (peers/ok? resp) (recur 0)
+          (= 429 (:status resp)) (do (wait-out! eng id stop? 5) (recur fails))
+          :else (do (wait-out! eng id stop? (nth backoff-seconds (min fails (dec (count backoff-seconds)))))
+                    (recur (inc fails))))))))
+
+(defn- push!
+  "The events loop of a peer this engine serves, in poll mode: post its
+  batch, at most one each second."
+  [eng id stop?]
+  (loop [fails 0]
+    (if (or (stop?) (not (live? eng id)))
+      :stopped
+      (let [resp (try (push-once! eng id)
+                      (catch Exception e {:status 0 :why (ex-message e)}))]
+        (cond
+          (nil? resp) (do (wait-out! eng id stop? 1) (recur 0))
+          (peers/ok? resp) (recur 0)
+          (= 429 (:status resp)) (do (wait-out! eng id stop? 5) (recur fails))
+          :else (do (wait-out! eng id stop? (nth backoff-seconds (min fails (dec (count backoff-seconds)))))
+                    (recur (inc fails))))))))
+
+(defonce ^:private event-loops
+  ;; [peer id :pull|:push] → the future of its loop
+  (atom {}))
+
+(defn events-each!
+  "Start the events loop of each live peer with a url that runs none now:
+  the long poll of its frames when this engine mounts it, the posting of
+  its frames when this engine serves it."
+  [eng stop?]
+  (doseq [row (peer-rows eng)
+          :when (and (= "live" (some-> (:state row) name))
+                     (some-> (get-in row [:data :url]) str not-empty))
+          [side run want?] [[:pull pull! (true? (get-in row [:data :mount]))]
+                            [:push push! (true? (get-in row [:data :serve]))]]
+          :when want?]
+    (let [id (str (:id row))
+          k [id side]
+          f (get @event-loops k)]
+      (when (or (nil? f) (realized? f))
+        (swap! event-loops assoc k (future (try (run eng id stop?) (catch Throwable _ :failed))))))))
+
 (defn start!
   "The reckoning and the dialers, at boot and each minute after → its
   executor (the :peers module's hook). Its shutdown stops the loops."
@@ -250,7 +448,8 @@
               (newThread [_ r] (doto (Thread. ^Runnable r "peer-surface") (.setDaemon true)))))]
     (.scheduleWithFixedDelay ex ^Runnable (fn []
                                             (try (tick! eng) (catch Throwable _ nil))
-                                            (try (dial-each! eng #(.isShutdown ex)) (catch Throwable _ nil)))
+                                            (try (dial-each! eng #(.isShutdown ex)) (catch Throwable _ nil))
+                                            (try (events-each! eng #(.isShutdown ex)) (catch Throwable _ nil)))
                              0 60 TimeUnit/SECONDS)
     ex))
 

@@ -673,6 +673,15 @@
    (engine-written :surface_hash "Its surface's hash" "The sha256 this engine reckoned over that surface, without its times and liveness (R-4.9)."
                    [:maybe [:string {:max 100}]])
    (engine-written :surface_at "Published" "When its surface last changed." [:maybe :waymark/instant])
+   [:listen {:optional true
+             :x-display {:raw true
+                         :label "What it listens for"
+                         :help "The kinds and actions whose moves here cross to the other engine, as the listen set it last sent, in JSON (R-14.4). Engine-written."}}
+    [:maybe [:string {:max 400000}]]]
+   (engine-written :listen_hash "Its listen set's hash" "The hash the other engine sent with that listen set."
+                   [:maybe [:string {:max 100}]])
+   (engine-written :cursor "Its cursor" "The last seq of this engine's log the other engine acknowledged it read (R-14.7)."
+                   [:maybe :int])
    [:refused {:optional true
               :x-display {:widget "prose"
                           :label "What was refused"
