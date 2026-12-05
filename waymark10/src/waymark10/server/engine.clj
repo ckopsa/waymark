@@ -316,7 +316,9 @@
                                 ;; held-for-active-models refuses a typo
                                 (:oidc opts)
                                 (assoc :connector-clients
-                                       (vec (keys (:delegate-clients (:oidc opts))))))
+                                       (vec (distinct
+                                             (concat (keys (:delegate-clients (:oidc opts)))
+                                                     (map :id (:connector-clients (:oidc opts))))))))
                     :now-fn (or now-fn (fn [] (java.time.Instant/now)))
                     :deploy-mode (or deploy-mode :promote)
                     :lifecycle defs/lifecycle

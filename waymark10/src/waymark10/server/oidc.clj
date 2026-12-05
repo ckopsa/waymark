@@ -60,7 +60,7 @@
 
 (set! *warn-on-reflection* true)
 
-(declare key-map)
+(declare key-map connector-clients)
 
 (defn config
   "Validate the engine's :oidc opts at boot and add the JWKS cache —
@@ -85,9 +85,39 @@
     (doseq [k [:client-id :client-secret :app-url :session-secret]]
       (when (str/blank? (str (get rp k)))
         (throw (t/definition-error (str ":oidc :rp config declares no " k))))))
+  (let [connectors (:connector-clients opts)]
+    (when (and (some? connectors)
+               (not (and (sequential? connectors)
+                         (every? #(and (map? %)
+                                       (string? (:id %))
+                                       (not (str/blank? (:id %)))
+                                       (string? (:display %))
+                                       (sequential? (:redirect-uris %))
+                                       (seq (:redirect-uris %))
+                                       (every? string? (:redirect-uris %)))
+                                 connectors))))
+      (throw (t/definition-error
+              (str ":oidc :connector-clients must be a list of "
+                   "{:id :display :redirect-uris}, each holding one redirect URI or more"))))
+    (when-some [twice (some (fn [[id n]] (when (< 1 n) id))
+                            (frequencies (map :id connectors)))]
+      (throw (t/definition-error
+              (str ":oidc :connector-clients names the client " twice " twice"))))
+    ;; a redirect URI belongs to one client: registration answers the
+    ;; client that holds it, so two holders would be a guess
+    (when-some [twice (some (fn [[uri n]] (when (< 1 n) uri))
+                            (frequencies (mapcat :redirect-uris (connector-clients opts))))]
+      (throw (t/definition-error
+              (str ":oidc connector clients share the redirect URI " twice
+                   ": each redirect URI belongs to one client")))))
   (cond-> (merge {:roles-claim :roles :type-claim :actor_type}
                  opts
                  {:cache (atom (some-> jwks key-map))})
+    ;; each client of the set is a delegate client, displayed from the set
+    (seq (:connector-clients opts))
+    (assoc :delegate-clients (into (or delegate-clients {})
+                                   (map (juxt :id :display))
+                                   (:connector-clients opts)))
     rp (assoc :rp (merge {:cookie-name "waymark_session"
                           :session-ttl-s 28800}
                          rp))))
@@ -112,6 +142,23 @@
                      display (some-> display str/trim not-empty)]
                  [id (or display id)])))
         (parse-list s)))
+
+(defn- parse-connector-clients
+  "WAYMARK10_OIDC_CONNECTOR_CLIENTS → [{:id :display :redirect-uris
+  :confidential?}]: entries split by `;`, each
+  `client-id|Display|uri,uri|secret` — a blank Display displays as the
+  id, and the fourth field, the word `secret`, is there only for a
+  confidential client. Empty when the variable is unset."
+  [s]
+  (into []
+        (keep (fn [entry]
+                (let [[id display uris secret] (map str/trim (str/split entry #"\|" -1))]
+                  (when-not (str/blank? id)
+                    {:id id
+                     :display (if (str/blank? display) id display)
+                     :redirect-uris (parse-list uris)
+                     :confidential? (= "secret" (some-> secret str/lower-case))}))))
+        (remove str/blank? (map str/trim (str/split (str s) #";")))))
 
 (defn from-env
   "The :oidc engine opts off the process environment — nil when no
@@ -148,6 +195,18 @@
                                     and the owner enters the client ID
                                     and secret the operator hands out;
                                     default public
+    WAYMARK10_OIDC_CONNECTOR_CLIENTS
+                                    the connector clients beside Claude
+                                    (oidc/connector-clients): entries
+                                    split by \";\", each
+                                    \"client-id|Display|uri,uri|secret\":
+                                    the id, the name its delegate shows
+                                    (\"Gemini for Colton\"), the redirect
+                                    URIs it holds, matched exactly, and
+                                    \"secret\" only when it is
+                                    confidential. The three settings
+                                    above keep describing Claude's client;
+                                    unset, the door serves Claude alone
     WAYMARK10_FIRST_OWNERS          comma-separated IdP subjects born
                                     manager and recovery-admin when the
                                     store has no member, else ignored
@@ -181,6 +240,7 @@
            redirects (parse-list (env "WAYMARK10_OIDC_CONNECTOR_REDIRECT_URIS"))
            confidential? (= "1" (some-> (env "WAYMARK10_OIDC_CONNECTOR_CLIENT_SECRET_REQUIRED")
                                         str str/trim))
+           connectors (parse-connector-clients (env "WAYMARK10_OIDC_CONNECTOR_CLIENTS"))
            app-clients (parse-list (env "WAYMARK10_MCP_APP_CLIENTS"))
            undeclared (parse-list (env "WAYMARK10_MCP_APP_UNDECLARED_CLIENTS"))
            ticket-secret (some-> (env "WAYMARK10_MCP_APP_TICKET_SECRET")
@@ -204,6 +264,8 @@
          (assoc :connector-redirect-uris redirects)
          confidential?
          (assoc :connector-confidential? true)
+         (seq connectors)
+         (assoc :connector-clients connectors)
          (seq app-clients)
          (assoc :app-clients app-clients)
          (seq undeclared)
@@ -344,12 +406,17 @@
   ["https://claude.ai/api/mcp/auth_callback"])
 
 (defn connector-client
-  "The house's one pre-made connector client for Claude: the delegate
-  client whose display name is Claude, or nil."
+  "The house's pre-made connector client for Claude, the one the old
+  settings describe: the delegate client whose display name is Claude
+  and that :connector-clients does not name, or nil. Its delegate alone
+  is linked to the owner's mayor seat (grants/owner_mayor.clj)."
   [oidc]
-  (some (fn [[id display]]
-          (when (= "claude" (str/lower-case (str display))) id))
-        (sort (:delegate-clients oidc))))
+  (let [named (set (map :id (:connector-clients oidc)))]
+    (some (fn [[id display]]
+            (when (and (= "claude" (str/lower-case (str display)))
+                       (not (contains? named id)))
+              id))
+          (sort (:delegate-clients oidc)))))
 
 (defn connector-confidential?
   "True when the house's connector client is confidential
@@ -366,6 +433,55 @@
 
 (defn- connector-redirects [oidc]
   (vec (or (seq (:connector-redirect-uris oidc)) claude-callbacks)))
+
+(defn connector-clients
+  "Every connector client the door serves, as {:id :display
+  :redirect-uris :confidential?}: the Claude client of the old settings
+  first, when there is one, then each of :connector-clients
+  (WAYMARK10_OIDC_CONNECTOR_CLIENTS). A redirect URI belongs to one
+  client only — config refuses to boot otherwise — and is matched
+  whole, never as a prefix or a pattern: an address that carries one
+  person's connector id must not let another person's sign in."
+  [oidc]
+  (into (if-some [id (connector-client oidc)]
+          [{:id id
+            :display (str (get-in oidc [:delegate-clients id]))
+            :redirect-uris (connector-redirects oidc)
+            :confidential? (connector-confidential? oidc)}]
+          [])
+        (map (fn [c]
+               {:id (str (:id c))
+                :display (str (:display c))
+                :redirect-uris (mapv str (:redirect-uris c))
+                :confidential? (true? (:confidential? c))}))
+        (:connector-clients oidc)))
+
+(defn- client-named
+  "The connector client whose id is `id`, or nil."
+  [oidc id]
+  (some #(when (= id (:id %)) %) (connector-clients oidc)))
+
+(defn- unknown-client
+  "The sentence for a client_id the door does not serve. A house of one
+  client names it, as it always did; a house of several names none, so
+  a stranger learns no other client's id."
+  [clients named]
+  (let [named (if (str/blank? named) "none" named)]
+    (if (= 1 (count clients))
+      (str "This house's connector client is " (:id (first clients))
+           ", and this request named " named ".")
+      (str "This house has no connector client named " named "."))))
+
+(defn- auth-methods
+  "token_endpoint_auth_methods_supported over the clients: `none` when
+  one is public, the two secret methods when one is confidential, and
+  all three, `none` first, when the house has both."
+  [clients]
+  (cond-> []
+    (some (complement :confidential?) clients)
+    (conj "none")
+    (some :confidential? clients)
+    (into ["client_secret_basic" "client_secret_post"])))
 
 (defn- frontend-issuer [oidc]
   (or (get-in oidc [:rp :frontend-issuer]) (:issuer oidc)))
@@ -389,10 +505,10 @@
   authentication (the Authorization header, or client_secret in the
   form) through to the provider unchanged. nil — the provider stays
   the authorization server — when the engine knows no external base
-  URL or no delegate client named Claude."
+  URL or serves no connector client (connector-clients)."
   [oidc]
   (when-some [base (external-base oidc)]
-    (when (connector-client oidc)
+    (when-some [clients (seq (connector-clients oidc))]
       (do
         (cond-> {:issuer base
                  :authorization_endpoint (str base authorize-path)
@@ -402,35 +518,36 @@
                  :response_types_supported ["code"]
                  :grant_types_supported ["authorization_code" "refresh_token"]
                  :code_challenge_methods_supported ["S256"]
-                 :token_endpoint_auth_methods_supported
-                 (if (connector-confidential? oidc)
-                   ["client_secret_basic" "client_secret_post"]
-                   ["none"])}
+                 :token_endpoint_auth_methods_supported (auth-methods clients)}
           (seq (:resource-scopes oidc))
           (assoc :scopes_supported (vec (:resource-scopes oidc))))))))
 
 (defn register
   "Answer one RFC 7591 registration request → [status body]. It creates
-  nothing: every caller is handed the house's pre-made connector
-  client, as a PUBLIC client (PKCE, no secret), with the redirect URIs
-  that client holds, and what else the request asked for is ignored.
-  A request whose redirect_uris are not all among those is refused
-  with a sentence, because the provider would refuse the login
-  anyway. On a house whose client is confidential every request is
-  refused with `confidential-refusal`: the client ID and secret are the
-  operator's to hand out. Each answer is one line on *err*: the
-  evidence an owner's failed connect leaves."
+  nothing: the caller is handed the ONE connector client that holds
+  every redirect URI the request names (connector-clients), as a PUBLIC
+  client (PKCE, no secret), with the redirect URIs that client holds,
+  and what else the request asked for is ignored. A request no client
+  holds all of is refused with a sentence naming what it asked for,
+  because the provider would refuse the login anyway. When that client
+  is confidential — or no client holds the request and every client is
+  confidential — it is refused with `confidential-refusal`: the client
+  ID and secret are the operator's to hand out. Each answer is one line
+  on *err*: the evidence an owner's failed connect leaves."
   [oidc request]
-  (let [client (connector-client oidc)
-        held (connector-redirects oidc)
+  (let [clients (connector-clients oidc)
         asked (when (map? request) (:redirect_uris request))
         asked (when (sequential? asked) (mapv str asked))
-        confidential? (connector-confidential? oidc)
-        ok? (and (not confidential?) (seq asked) (every? (set held) asked))]
+        client (when (seq asked)
+                 (some #(when (every? (set (:redirect-uris %)) asked) %) clients))
+        confidential? (if client
+                        (:confidential? client)
+                        (boolean (and (seq clients) (every? :confidential? clients))))
+        ok? (and client (not confidential?))]
     (binding [*out* *err*]
       (println "waymark10 oauth: registration for"
                (pr-str (or asked []))
-               (cond ok? (str "answered client " client)
+               (cond ok? (str "answered client " (:id client))
                      confidential? "refused: the client is confidential"
                      :else "refused")))
     (cond
@@ -439,9 +556,9 @@
             :error_description confidential-refusal}]
 
       ok?
-      [201 {:client_id client
-            :client_name (str (get-in oidc [:delegate-clients client]))
-            :redirect_uris held
+      [201 {:client_id (:id client)
+            :client_name (:display client)
+            :redirect_uris (:redirect-uris client)
             :token_endpoint_auth_method "none"
             :grant_types ["authorization_code" "refresh_token"]
             :response_types ["code"]}]
@@ -449,10 +566,14 @@
       :else
       [400 {:error "invalid_redirect_uri"
             :error_description
-            (str "This house's connector client accepts only "
-                 (str/join ", " held)
-                 " as its redirect URI, and this registration asked for "
-                 (if (seq asked) (str/join ", " asked) "none") ".")}])))
+            (if (= 1 (count clients))
+              (str "This house's connector client accepts only "
+                   (str/join ", " (:redirect-uris (first clients)))
+                   " as its redirect URI, and this registration asked for "
+                   (if (seq asked) (str/join ", " asked) "none") ".")
+              (str "No connector client of this house holds every redirect URI "
+                   "this registration asked for: "
+                   (if (seq asked) (str/join ", " asked) "none") "."))}])))
 
 ;; ── the thin authorization server (ticket f7e1722d) ──────────────────
 ;;
@@ -540,8 +661,8 @@
 (defn- log! [& parts]
   (binding [*out* *err*] (apply println "waymark10 oauth:" parts)))
 
-(defn- wrap-state [oidc state redirect-uri]
-  (jwt/sign (cond-> {:aud state-audience :r redirect-uri
+(defn- wrap-state [oidc state redirect-uri client]
+  (jwt/sign (cond-> {:aud state-audience :r redirect-uri :c client
                      :exp (+ (now-secs) state-ttl-s)}
               (some? state) (assoc :s state))
             (state-secret oidc) {:alg :hs256}))
@@ -575,8 +696,8 @@
        (str/join " ")))
 
 (defn authorize
-  "GET authorize-path → a ring response. The client must be the house's
-  connector client and the redirect_uri one that client holds, both
+  "GET authorize-path → a ring response. The client must be one of the
+  house's connector clients and the redirect_uri one THAT client holds, both
   checked BEFORE any redirect, so a refusal there is a 400 and never a
   Location (no open redirect). Past them an error goes back to that
   redirect_uri as an OAuth error carrying the engine's iss; and a good
@@ -587,20 +708,18 @@
   (let [{:strs [client_id redirect_uri state response_type scope
                 code_challenge code_challenge_method]}
         (form-decode (:query-string req))
-        client (connector-client oidc)
-        held (connector-redirects oidc)
+        client (client-named oidc client_id)
+        held (:redirect-uris client)
         back (fn [error description]
                (log! "authorize refused:" error)
                (found (with-query redirect_uri
                         {"error" error "error_description" description
                          "state" state "iss" (external-base oidc)})))]
     (cond
-      (or (nil? client) (not= client client_id))
+      (nil? client)
       (do (log! "authorize refused: unknown client" (pr-str client_id))
           (oauth-error 400 "invalid_client"
-                       (str "This house's connector client is " client
-                            ", and this request named "
-                            (if (str/blank? client_id) "none" client_id) ".")))
+                       (unknown-client (connector-clients oidc) client_id)))
 
       (not (contains? (set held) redirect_uri))
       (do (log! "authorize refused: redirect" (pr-str redirect_uri))
@@ -615,26 +734,28 @@
       (back "invalid_request" "PKCE is required: send a code_challenge with code_challenge_method=S256.")
 
       :else
-      (do (log! "authorize: to the provider for client" client)
+      (do (log! "authorize: to the provider for client" (:id client))
           (found (with-query (provider-auth-endpoint oidc)
                    {"response_type" "code"
-                    "client_id" client
+                    "client_id" (:id client)
                     "redirect_uri" (callback-url oidc)
                     "scope" (with-offline scope)
-                    "state" (wrap-state oidc state redirect_uri)
+                    "state" (wrap-state oidc state redirect_uri (:id client))
                     "code_challenge" code_challenge
                     "code_challenge_method" "S256"}))))))
 
 (defn callback
   "GET callback-path → a ring response: the wrapped state verified (and
-  its redirect_uri checked against the allow-list again), then a 302 to
+  its redirect_uri checked again against the list of the client it
+  names), then a 302 to
   Claude's redirect_uri with the provider's code unchanged — or its
   error, as an OAuth error — Claude's own state, and iss = the engine."
   [oidc req]
   (let [params (form-decode (:query-string req))
         wrapped (unwrap-state oidc (get params "state"))
         r (:r wrapped)]
-    (if-not (and wrapped (contains? (set (connector-redirects oidc)) r))
+    (if-not (and wrapped
+                 (contains? (set (:redirect-uris (client-named oidc (:c wrapped)))) r))
       (do (log! "callback refused: the state is missing, altered or expired")
           (oauth-error 400 "invalid_request"
                        (str "This sign-in's state is missing, altered or expired: "
@@ -664,15 +785,14 @@
   (let [form (form-decode (body-string req))
         grant (get form "grant_type")
         client-id (get form "client_id")
-        client (connector-client oidc)]
+        clients (connector-clients oidc)]
     (cond
       (not (contains? carried-grants grant))
       (oauth-error 400 "unsupported_grant_type"
                    "This engine carries authorization_code and refresh_token grants only.")
 
-      (and (some? client-id) (not= client client-id))
-      (oauth-error 401 "invalid_client"
-                   (str "This house's connector client is " client "."))
+      (and (some? client-id) (not-any? #(= client-id (:id %)) clients))
+      (oauth-error 401 "invalid_client" (unknown-client clients client-id))
 
       :else
       (let [form (cond-> form

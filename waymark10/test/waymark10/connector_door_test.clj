@@ -15,6 +15,7 @@
             [waymark10.resource :as r]
             [waymark10.server.engine :as engine]
             [waymark10.server.grants :as grants]
+            [waymark10.server.grants.owner-mayor :as owner-mayor]
             [waymark10.server.invoke :as inv]
             [waymark10.server.mcp :as mcp]
             [waymark10.server.mcp-servers :as servers]
@@ -449,6 +450,88 @@
     (testing "a token from a client nobody named is the person, unchanged"
       (is (= 200 (:status (GET h "/api/meals" (bearer (assoc colton :azp "the-ui"))))))
       (is (= 1 (count (delegates-of eng "colton"))) "no second delegate row"))))
+
+;; ── a second connector client (ticket 77dff7fb) ───────────────────────
+
+(def ^:private gemini-callback
+  "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-57a235c34e4cf437809db686")
+
+(def ^:private gemini
+  {:id "gemini-connector" :display "Gemini" :redirect-uris [gemini-callback]})
+
+(deftest a-second-connector-client-signs-in-as-itself
+  (let [eng (fresh-engine {:oidc (oidc-opts {:connector-clients [gemini]})})
+        h (engine/handler eng)
+        as-gemini (str/replace authorize-query "client_id=connector" "client_id=gemini-connector")]
+    (testing "registration answers the client that holds the request's redirect"
+      (is (= "connector"
+             (:client_id (json (POST h "/api/-/oauth/register"
+                                     {:redirect_uris [claude-callback]})))))
+      (let [resp (POST h "/api/-/oauth/register" {:redirect_uris [gemini-callback]})
+            doc (json resp)]
+        (is (= 201 (:status resp)))
+        (is (= "gemini-connector" (:client_id doc)))
+        (is (= "Gemini" (:client_name doc)))
+        (is (= [gemini-callback] (:redirect_uris doc)))))
+    (testing "one redirect of each client is refused, naming what it asked for"
+      (let [resp (POST h "/api/-/oauth/register"
+                       {:redirect_uris [claude-callback gemini-callback]})
+            doc (json resp)]
+        (is (= 400 (:status resp)))
+        (is (= "invalid_redirect_uri" (:error doc)))
+        (is (str/includes? (str (:error_description doc)) gemini-callback))))
+    (testing "a prefix of Gemini's redirect is not Gemini's"
+      (is (= 400 (:status (POST h "/api/-/oauth/register"
+                                {:redirect_uris ["https://oauth-redirect.googleusercontent.com/r/"]})))))
+    (testing "authorize with the Gemini client and Claude's callback is refused, naming Gemini's list only"
+      (let [resp (GET-q h "/api/-/oauth/authorize" as-gemini)
+            said (str (:error_description (json resp)))]
+        (is (= 400 (:status resp)))
+        (is (nil? (get-in resp [:headers "Location"])))
+        (is (str/includes? said gemini-callback))
+        (is (not (str/includes? said claude-callback)))))
+    (testing "with its own callback Gemini goes to the provider as itself, and comes back to Gemini"
+      (let [[_ params] (location-params
+                        (GET-q h "/api/-/oauth/authorize"
+                               (str/replace as-gemini (enc claude-callback) (enc gemini-callback))))
+            [to _] (location-params
+                    (GET-q h "/api/-/oauth/callback"
+                           (str "code=c&state=" (enc (get params "state")))))]
+        (is (= "gemini-connector" (get params "client_id")))
+        (is (= gemini-callback to))))
+    (testing "the metadata answers, public"
+      (is (= ["none"] (:token_endpoint_auth_methods_supported
+                       (json (GET h "/.well-known/oauth-authorization-server" {}))))))
+    (testing "a Gemini token is a Gemini delegate, and the mayor stays Claude's"
+      (let [token (bearer (assoc colton :azp "gemini-connector"))
+            p (oidc/resolve-principal (:oidc eng) token)]
+        (is (= 200 (:status (GET h "/api/.well-known/waymark" token))))
+        (is (= "gemini-connector:colton" (str (:id p))))
+        (is (= "Gemini for Colton Kopsa" (:display p)))
+        (is (= "connector" (oidc/connector-client (:oidc eng))))
+        (is (nil? (owner-mayor/link! eng p)))
+        (is (nil? (grants/standing-grant-for eng "gemini-connector:colton")))))))
+
+(deftest a-house-with-public-and-confidential-clients-names-both-auth-methods
+  (let [h (engine/handler
+           (fresh-engine {:oidc (oidc-opts {:connector-clients
+                                            [(assoc gemini :confidential? true)]})}))]
+    (is (= ["none" "client_secret_basic" "client_secret_post"]
+           (:token_endpoint_auth_methods_supported
+            (json (GET h "/.well-known/oauth-authorization-server" {})))))
+    (testing "Claude still registers, and the confidential client is refused for its secret"
+      (is (= 201 (:status (POST h "/api/-/oauth/register" {:redirect_uris [claude-callback]}))))
+      (is (= "invalid_client_metadata"
+             (:error (json (POST h "/api/-/oauth/register"
+                                 {:redirect_uris [gemini-callback]}))))))))
+
+(deftest two-clients-holding-one-redirect-stop-the-boot
+  (is (thrown? Exception
+               (fresh-engine {:oidc (oidc-opts {:connector-clients
+                                               [(assoc gemini :redirect-uris [claude-callback])]})})))
+  (is (thrown? Exception
+               (fresh-engine {:oidc (oidc-opts {:connector-clients
+                                               [gemini (assoc gemini :id "gemini-two")]})}))))
 
 (deftest a-delegate-wearing-a-grant-keeps-the-vocabulary-to-ask-for-more
   ;; waymark-kkx.6: a presented grant narrows well-known and the agent
