@@ -184,7 +184,10 @@
              :curtain :presence :intents
              ;; the integrations' applier (docs/spec-integrations.md
              ;; § 3): integration_event is always enrolled, so it runs
-             :integration-applier}
+             :integration-applier
+             ;; the peers' published surface (peering epic 8785ee87,
+             ;; piece 4): peer is always enrolled, so it runs
+             :peer-surface}
            (runtime/surfaces *eng*)))
     (is (nil? (runtime/surface *eng* :discovery))
         "no kind here declares a :mirror, so the mirror module's
