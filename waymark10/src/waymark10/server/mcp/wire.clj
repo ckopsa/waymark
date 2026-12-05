@@ -442,8 +442,8 @@
   (when (:remote rdef)
     (throw (p/problem :method-not-allowed 405 "Not a read"
                       {:detail (str tool " on a peer's kind is not built yet: "
-                                    "waymark_schema, waymark_query, waymark_get and "
-                                    "waymark_history read it.")}))))
+                                    "waymark_schema, waymark_query, waymark_get, "
+                                    "waymark_history and waymark_resolve read it.")}))))
 
 (defn declared-action
   "The DECLARED action keyword for a name an agent typed. Both

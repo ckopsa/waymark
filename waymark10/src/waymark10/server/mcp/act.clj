@@ -1138,13 +1138,39 @@
          sort
          vec)))
 
+(def ^:private query-suffix
+  "The suffixed params `collections/query-input-schema` advertises
+  beside a field's own — ranges, negation, presence, substring — none
+  of which is a key."
+  #"_(ne|gte|lte|after|before|set|contains|has)$")
+
+(defn- remote-resolvable
+  "R-5.4: a peer's kind has no declaration here, so the fields it may
+  be resolved BY are read off the query input its collection
+  advertises through the mount (`actions.query.input`): every plain
+  param — not state, id, sort, a page param or a suffixed one. A
+  param that is not a field the items carry (a :narrows) is harmless:
+  the match is read back off `fields` and lands in unmatched. →
+  {:props {wire-name prop}} or {:refusal resp}, the mount's own."
+  [call session rdef]
+  (let [resp (call (request session :get (mcp-wire/collection-href rdef)
+                            {:query (query-string {"page[size]" "1"})}))]
+    (if-not (<= 200 (:status resp 500) 299)
+      {:refusal resp}
+      {:props (into {}
+                    (remove (fn [[k _]]
+                              (or (#{"state" "id" "sort"} k)
+                                  (str/starts-with? k "page[")
+                                  (re-find query-suffix k))))
+                    (get-in (verbatim-json resp)
+                            ["actions" "query" "input" "properties"]))})))
+
 (defn- not-resolvable
   "The refusal in this namespace's own voice, beside the confirm gate:
   a field the declaration did not make a key. It names the fields
   that ARE — the whole vocabulary, so the next call needs no guess."
-  [rdef by]
-  (let [names (resolvable-fields rdef)]
-    (p/problem
+  [rdef by names]
+  (p/problem
      :not-resolvable 422 "Not a resolvable field"
      {:detail (str (name (:kind rdef)) " cannot be resolved by " (pr-str by)
                    " — it is not declared filterable by :eq or :in. "
@@ -1157,7 +1183,7 @@
       :remedies (if (seq names)
                   [(str "Call waymark_resolve again with by: one of "
                         (pr-str names) ".")]
-                  ["Ask the kind's author to declare the key field :filter #{:eq :in}."])})))
+                  ["Ask the kind's author to declare the key field :filter #{:eq :in}."])}))
 
 (defn- resolved-row
   "One collection item through `row-summary` — the same projection
@@ -1188,7 +1214,7 @@
                              "page[size]" (str coll/page-size-max))
                  (seq picked) (assoc "fields" (str/join "," picked)))]
     (loop [n 1 acc []]
-      (let [resp (call (request session :get (str "/api/" (:plural rdef))
+      (let [resp (call (request session :get (mcp-wire/collection-href rdef)
                                 {:query (query-string
                                          (assoc params "page[number]" (str n)))}))]
         (if-not (<= 200 (:status resp 500) 299)
@@ -1212,17 +1238,30 @@
   inherited like every other tool's — and the answer is the set
   difference: a value one row carries is matched to that row's
   summary, a value several carry is ambiguous, the rest unmatched.
-  Concealed rows are unmatched rows; the description says so."
+  Concealed rows are unmatched rows; the description says so. A peer's
+  kind (R-5.4) is the same reads sent through the mount, its
+  vocabulary read off the query input it advertises there."
   [eng call session {:keys [kind by values filter fields]}]
   (let [rdef (rdef-of eng kind)
-        _ (mcp-wire/local-only! rdef "waymark_resolve")
-        by (str by)]
-    (if-not (contains? (set (resolvable-fields rdef)) by)
-      (refusal (not-resolvable rdef by))
+        by (str by)
+        remote (when (:remote rdef) (remote-resolvable call session rdef))
+        names (if remote
+                (vec (sort (keys (:props remote))))
+                (resolvable-fields rdef))]
+    (cond
+      (:refusal remote)
+      (pass-through (:refusal remote))
+
+      (not (contains? (set names) by))
+      (refusal (not-resolvable rdef by names))
+
+      :else
       (let [wanted (into [] (comp (map str) (map str/trim)
                                   (remove str/blank?) (distinct))
                          (if (sequential? values) values [values]))
-            in? (contains? (set (get (:filterable rdef) (keyword by))) :in)
+            in? (if remote
+                  (true? (get-in remote [:props by "x-in"]))
+                  (contains? (set (get (:filterable rdef) (keyword by))) :in))
             askable (if in? (remove #(str/includes? % ",") wanted) wanted)
             filter (dissoc (or filter {}) (keyword by) by)
             wire-by (p/wire-key by)
