@@ -290,10 +290,15 @@
    (str "The events your seat's inbox names since your last pull, oldest "
         "first — the lines of GET /api/-/sittings/inbox: kind, id, action, "
         "from, to, summary, actor, actor_name, at, event, and cue when a "
-        "cue of the seat matches. At most 50 an answer: `more` says when "
-        "more wait and `remaining` how many. `after` in each answer is "
+        "cue of the seat matches. At most 50 an answer. `more: false` means "
+        "the read reached the log's end and nothing waits. `remaining` is how "
+        "many wait past this answer, given only when the engine knows it; "
+        "`remaining_at_least` is a floor when it does not. An empty page is "
+        "the end (`more: false`), or carries `read_limit`: the read reached "
+        "its limit of work first, so call again. `after` in each answer is "
         "the cursor the next call may pass; with none, a call goes on from "
-        "your last pull. It answers at once and never waits. Call it when "
+        "your last pull. A hint's `new` with `at_least: true` is a floor. "
+        "It answers at once and never waits. Call it when "
         "an answer carries `inbox_hint`. A session has an inbox when it "
         "sits in a seat or when its grant cites one.")
    :input-schema
