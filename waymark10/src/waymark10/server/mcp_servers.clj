@@ -490,9 +490,12 @@
       (with-entry hit (entry-for (:row hit) (:bare hit))))))
 
 (defn resolve-tool
-  "`resolve-among`, over every row of this engine that is not retired."
+  "`resolve-among`, over every row of this engine that is not retired.
+  A `~` name is a peer's tool and resolves to nothing here
+  (docs/spec-peering.md R-3.3)."
   [eng tool]
-  (resolve-among (rows eng) tool))
+  (when-not (str/includes? (str tool) "~")
+    (resolve-among (rows eng) tool)))
 
 (defn capability-of
   "The power token a prefixed tool name is bound to, or nil."

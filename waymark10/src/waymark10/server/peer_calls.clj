@@ -18,11 +18,16 @@
   not live or wears no approved serve grant.
 
   IN MEMORY, as the relay's calls are: a forward does not outlive the
-  caller that waits on it."
+  caller that waits on it.
+
+  POWERS (§ 7): `power!` forwards `waymark_power` on `{peer}~{tool}` to
+  the peer's own power door, and gives a held answer on with its
+  `held_call` named under the peer (R-7.3, R-7.4)."
   (:require [clojure.string :as str]
             [waymark10.server.grants :as grants]
             [waymark10.server.outside-principal :as op]
             [waymark10.server.peer-attempts :as attempts]
+            [waymark10.server.peering.owner :as owner]
             [waymark10.server.peers :as peers]
             [waymark10.server.problems :as p]
             [waymark10.server.relay-calls :as relay-calls]
@@ -322,6 +327,91 @@
             k (ambiguous row k)
             :else (dissoc answer ::timed-out)))
         (finally (leave-place! id))))))
+
+;; ── powers (R-7.3, R-7.4) ──────────────────────────────────────────────
+
+(defn- tool-entry
+  "The entry publication `pub` lists `tool` under, in its powers' links
+  or actions, or nil."
+  [pub tool]
+  (some (fn [sect]
+          (some (fn [[k e]]
+                  (when (and (map? e) (= tool (if (keyword? k) (name k) (str k)))) e))
+                (get-in pub [:powers sect])))
+        [:links :actions]))
+
+(defn- tokens-of
+  "Each power token entry `e` names, under `{pn}~`, as a grant names it."
+  [pn e]
+  (->> (list* (:capability e) (:token e) (map :capability (:powers e)))
+       (keep #(some-> % str not-empty))
+       (map #(str pn "~" %))))
+
+(defn held
+  "R-7.4: the peer `pn`'s answer as this engine gives it on. A held call
+  is an answer, not a refusal: it keeps its shape, its `held_call` reads
+  `{pn}~held_call:<id>`, and it gains `peer`. Any other answer is the
+  peer's, verbatim."
+  [pn answer]
+  (if (and (map? answer) (true? (:held answer)))
+    (cond-> (assoc answer :peer pn)
+      (some? (:held_call answer)) (update :held_call #(str pn "~held_call:" %)))
+    answer))
+
+(defn- refused
+  "The refusal `body` the peer `pn` answered with `status`, as this
+  engine's problem, naming the peer."
+  [pn status body]
+  (let [body (if (map? body) body {})
+        type (or (some-> (:type body) str (str/split #"/") last not-empty) "peer-refused")]
+    (p/problem (keyword type) status (or (some-> (:title body) str not-empty) "Refused")
+               (-> body (dissoc :type :status :title) (assoc :peer pn)))))
+
+(defn power!
+  "R-7.3: `waymark_power` on `tool`, `{peer}~{tool}`, for `principal`
+  with `vis`, and `args` its arguments. This engine judges what is its
+  own to judge: a standing peer publishes the tool, the owner rule
+  admits the caller (R-10.6), and the grant holds a token whose
+  published tools include it — a 404 or a 403 otherwise, and nothing is
+  forwarded. It then forwards `POST /api/-/powers/{tool}` with
+  `{arguments, why}` (`forward!`), and the peer judges the rest under
+  its own law, as peer:<id>. Its answer comes back as the answer
+  (`held`); its refusal as a refusal (`refused`)."
+  [eng vis principal tool args]
+  (let [tool (str tool)
+        [pn bare] (owner/split tool)
+        row (when (and pn (not (str/includes? bare "~")))
+              (owner/peer-named (owner/finder eng) pn))
+        e (some-> row owner/publication-of (tool-entry bare))
+        tokens (when e (tokens-of pn e))]
+    (when-not (and e (owner/admits? row (owner/caller-of eng principal vis)))
+      (throw (p/problem :not-found 404 "Not found"
+                        {:detail (str "No power tool " (pr-str tool) ".")})))
+    (when-not (and vis (some #(grants/capability-entry vis %) tokens))
+      (throw (p/problem :gate-not-granted 403 "Not granted"
+                        {:detail (str "Invoking " tool " is the " (first tokens)
+                                      " capability, and this request wears no live grant that names it.")
+                         :remedies [(str "POST /api/approval_requests with scope "
+                                         "[{\"kind\": \"" (first tokens) "\", \"actions\": []}]")]})))
+    (let [args (if (map? args) args {})
+          why (some-> (:why args) str str/trim not-empty)
+          caller (into {}
+                       (keep (fn [[k v]] (when-some [s (some-> v str str/trim not-empty)] [k s])))
+                       {:principal (:id principal)
+                        :seat (get-in vis [:seat :id])
+                        :acts_for (:acts-for principal)
+                        :why why})
+          answer (forward! eng (str (:id row))
+                           {:method :post
+                            :path (str "/api/-/powers/" bare)
+                            :headers {"content-type" "application/json"}
+                            :body (wire/write-json (cond-> {:arguments args} why (assoc :why why)))
+                            :caller caller})
+          status (long (or (:status answer) 502))
+          body (some-> (:body answer) json-of)]
+      (if (<= 200 status 299)
+        (held pn body)
+        (throw (refused pn status body))))))
 
 ;; ── the serving engine ─────────────────────────────────────────────────
 

@@ -12,7 +12,11 @@
   (`:waymark10.server.mcp/dropped`, `:waymark10.server.mcp/status`), so
   a result shaped here and counted there reads the same key it did
   before the carve."
-  (:require [waymark10.text :as text])
+  (:require [clojure.string :as str]
+            [waymark10.server.gate-proxy :as gate-proxy]
+            [waymark10.server.mcp-servers :as servers]
+            [waymark10.server.peer-calls :as peer-calls]
+            [waymark10.text :as text])
   (:import (java.nio.charset StandardCharsets)))
 
 (def powers-tool
@@ -216,3 +220,23 @@
         (true? (:isError out))
         (let [status (:waymark10.server.mcp/status (meta out))]
           (not (and (number? status) (<= 500 (long status))))))))
+
+;; ── a peer's tools (docs/spec-peering.md R-3.3, R-7.3) ────────────────
+
+(defn remote-tool?
+  "R-3.3: does `tool` name a peer's tool, `{peer}~{tool}`? The `~`
+  decides before any name resolves: `laptop~emila__read` would split at
+  `__` and fall to the `gate` row, so a `~` name never gets to
+  `resolve-tool`."
+  [tool]
+  (str/includes? (str tool) "~"))
+
+(defn invoke
+  "The power door the MCP dispatch calls, as gate-proxy/invoke-for is
+  called: a peer's tool goes to that peer's power door
+  (peer-calls/power!, R-7.3), which judges the rest; every other name
+  is gate-proxy's."
+  [rpc vis tool args who]
+  (if (remote-tool? tool)
+    (peer-calls/power! (servers/engine-of rpc) vis (:principal who) (str tool) args)
+    (gate-proxy/invoke-for rpc vis tool args who)))
