@@ -43,6 +43,7 @@
             [waymark10.schema :as schema]
             [waymark10.server.authority-purposes :as purposes]
             [waymark10.server.grants :as grants]
+            [waymark10.server.peering.owner :as po]
             [waymark10.server.roles :as roles]
             [waymark10.types :as t]))
 
@@ -174,6 +175,7 @@
                    grants/model-may-sit
                    grants/scope-names-real-kinds
                    grants/scope-names-real-actions
+                   po/scope-peer-kinds-are-whole
                    grants/scope-filters-are-filterable
                    grants/scope-omits-private-kinds
                    grants/scope-ends-are-stated]
@@ -397,7 +399,12 @@
   ;; model-may-sit reads :services, so a full ask for the mayor seat
   ;; from a delegate of a client whose flag is on passes it. Re-pinned
   ;; from the bench's run 47507120581, where this hash alone moved.
-  "eb83fbce67435c0d0ab72357aa35b1c36946005202a888d83146ab454edc42a6")
+  ;;
+  ;; A GRANT NAMES A REMOTE KIND (ticket 2fa1ddd0): scope-names-real-kinds
+  ;; reads `~` kinds against a live peer's published list, and
+  ;; scope-peer-kinds-are-whole (R-8.2, R-8.6) guards the ask. Re-pinned
+  ;; from the bench's run 47547406320.
+  "aeaa19a2c9b973f8f861a2b5424a9c52099386e698e80337435f22c311c64b26")
 
 (deftest the-decision-sugar-moved-not-one-byte-of-law
   (is (= (fp/fingerprint-hash (r/fingerprint split))
