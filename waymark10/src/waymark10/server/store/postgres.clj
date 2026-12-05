@@ -740,17 +740,23 @@
   (let [table (table-for tables kind)]
     (map (fn [{:keys [op target field from] :as c}]
            (if (= :no-row op)
-             (let [side (fn [t tgt f]
+             (let [side (fn [t tgt f cols]
                           (if (= :id tgt)
                             (str t ".id")
-                            (str t ".data->>'"
-                                 (store/definition-checked-name f) "'")))
+                            ;; a text column is the very text the document
+                            ;; carries, so its index can serve the join
+                            ;; (38248c89); a typed one would compare apart
+                            (let [fname (store/definition-checked-name f)]
+                              (if (= "text" (get cols (keyword fname)))
+                                (str t ".f_" fname)
+                                (str t ".data->>'" fname "'")))))
                    parts (map #(cond-sql (get @promoted (:kind from)) %)
                               (:conds from))]
                [(str "NOT EXISTS (SELECT 1 FROM "
                      (table-for tables (:kind from)) " AS j WHERE "
-                     (side "j" (:target from) (:field from))
-                     " = " (side table target field)
+                     (side "j" (:target from) (:field from)
+                           (get @promoted (:kind from)))
+                     " = " (side table target field (get @promoted kind))
                      (when (seq parts)
                        (str " AND " (str/join " AND " (map first parts))))
                      ")")
@@ -765,6 +771,72 @@
         (keep (fn [{col :name :keys [type generated?]}]
                 (when generated? [(keyword (subs col 2)) type])))
         (:columns (store/kind-projection rmap))))
+
+(defn- where-column
+  "How a `where` names one data field, as [column placeholder]: the
+  kind's promoted column when it has one, the parameter cast to that
+  column's type, so the column's index can serve the predicate — the
+  planner never matches an index on f_x to the expression it derives
+  by (ticket 38248c89). The column derives by that very expression,
+  so the rows answered are the same. A field the kind does not promote
+  reads the document's text, as before; so does a money field, whose
+  f_ column is its amount and not the text its document carries. cols
+  is the kind's promoted columns, {field sql-type}."
+  [cols f]
+  (let [fname (store/definition-checked-name f)
+        t (get cols (keyword fname))]
+    (if (and (contains? safe-casts t)
+             (not (contains? cols (keyword (str fname "_currency")))))
+      [(str "f_" fname)
+       (case t
+         "text" "?"
+         "date" "waymark10_date(?)"
+         "timestamptz" "waymark10_ts(?)"
+         (str "(?)::" t))]
+      [(str "data->>'" fname "'") "?"])))
+
+(defn- query-rows-sql
+  "query-rows' statement, [sql & params], over `table` for a kind that
+  promotes cols ({field sql-type}): each `where` field and the
+  :order-by field read the promoted column where there is one."
+  [table cols where opts]
+  (let [clauses (map (fn [[f v]]
+                       (cond
+                         (= f :state) "state = ?"
+                         ;; {:absent true}: the row carries no value
+                         (and (map? v) (:absent v))
+                         (str (first (where-column cols f)) " IS NULL")
+                         ;; {:has v}: array membership, the ?| operator
+                         ;; (JDBC-escaped ??|) the :in-any cond spells
+                         (and (map? v) (contains? v :has))
+                         (str "data->'" (store/definition-checked-name f) "' ??| ARRAY[?]")
+                         :else
+                         (let [[col p] (where-column cols f)]
+                           (str col " = " p))))
+                     where)
+        params (keep (fn [[f v]]
+                       (cond (= f :state) (name v)
+                             (and (map? v) (:absent v)) nil
+                             (map? v) (str (:has v))
+                             :else (str v)))
+                     where)
+        sql (str "SELECT * FROM " table
+                 (when (seq clauses) (str " WHERE " (str/join " AND " clauses)))
+                 " ORDER BY " (if-some [o (:order-by opts)]
+                                (let [oname (store/definition-checked-name o)]
+                                  (if (contains? cols (keyword oname))
+                                    (str "f_" oname)
+                                    oname))
+                                "created_at")
+                 ;; :newest-first — the LIMIT must bite the fresh
+                 ;; end of a long table, not its oldest rows (the
+                 ;; own-surface window, waymark-tti.3 L6). The
+                 ;; keyword is the caller's, never the client's, and
+                 ;; contributes no SQL text beyond this literal.
+                 (when (:newest-first opts) " DESC")
+                 (when-some [n (store/page-limit opts)] (str " LIMIT " n))
+                 (when-some [o (:offset opts)] (str " OFFSET " (long o))))]
+    (into [sql] params)))
 
 (defrecord PostgresStorage [^HikariDataSource ds tables sealed promoted]
   store/Storage
@@ -861,41 +933,10 @@
       (assoc row :updated-at (->inst (:updated_at res)))))
 
   (query-rows [_ tx kind where opts]
-    (let [table (table-for tables kind)
-          clauses (map (fn [[f v]]
-                         (cond
-                           (= f :state) "state = ?"
-                           ;; {:absent true}: the row carries no value
-                           (and (map? v) (:absent v))
-                           (str "data->>'" (store/definition-checked-name f) "' IS NULL")
-                           ;; {:has v}: array membership, the ?| operator
-                           ;; (JDBC-escaped ??|) the :in-any cond spells
-                           (and (map? v) (contains? v :has))
-                           (str "data->'" (store/definition-checked-name f) "' ??| ARRAY[?]")
-                           :else
-                           (str "data->>'" (store/definition-checked-name f) "' = ?")))
-                       where)
-          params (keep (fn [[f v]]
-                        (cond (= f :state) (name v)
-                              (and (map? v) (:absent v)) nil
-                              (map? v) (str (:has v))
-                              :else (str v)))
-                      where)
-          sql (str "SELECT * FROM " table
-                   (when (seq clauses) (str " WHERE " (str/join " AND " clauses)))
-                   " ORDER BY " (if-some [o (:order-by opts)]
-                                  (store/definition-checked-name o)
-                                  "created_at")
-                   ;; :newest-first — the LIMIT must bite the fresh
-                   ;; end of a long table, not its oldest rows (the
-                   ;; own-surface window, waymark-tti.3 L6). The
-                   ;; keyword is the caller's, never the client's, and
-                   ;; contributes no SQL text beyond this literal.
-                   (when (:newest-first opts) " DESC")
-                   (when-some [n (store/page-limit opts)] (str " LIMIT " n))
-                   (when-some [o (:offset opts)] (str " OFFSET " (long o))))]
-      (mapv #(opened sealed kind (row->map %))
-            (jdbc/execute! tx (into [sql] params) jdbc-opts))))
+    (mapv #(opened sealed kind (row->map %))
+          (jdbc/execute! tx (query-rows-sql (table-for tables kind)
+                                            (get @promoted kind) where opts)
+                         jdbc-opts)))
 
   (external-ids [_ tx kind]
     (let [table (table-for tables kind)]
@@ -1260,9 +1301,13 @@
                           (str "jsonb_array_elements_text(CASE WHEN"
                                " jsonb_typeof(data->'" f "') = 'array'"
                                " THEN data->'" f "' ELSE '[]'::jsonb END)"))
-                 :else (let [col (str "data->>'"
-                                      (store/definition-checked-name field)
-                                      "'")]
+                 ;; a text column is the document's own text, grouped
+                 ;; the same; a typed one would key its facets apart
+                 :else (let [fname (store/definition-checked-name field)
+                             col (if (= "text" (get (get @promoted kind)
+                                                    (keyword fname)))
+                                   (str "f_" fname)
+                                   (str "data->>'" fname "'"))]
                          (if (some? absent)
                            (str "coalesce(" col ", ?)")
                            col)))
@@ -1364,8 +1409,8 @@
                          (case f
                            :state "state = ?"
                            :law-revision "law_revision = ?"
-                           (str "data->>'" (store/definition-checked-name f)
-                                "' = ?")))
+                           (let [[col p] (where-column (get @promoted kind) f)]
+                             (str col " = " p))))
                        where)
           params (map (fn [[f v]]
                         (case f
