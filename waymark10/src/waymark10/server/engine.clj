@@ -207,6 +207,11 @@
                                       :role-retry-ms :law-refresh-debounce-ms
                                       :report-pass
                                       :members :collab-heartbeat-ms
+                                      ;; the peer limits (docs/spec-peering.md
+                                      ;; R-10.7): {:per-member n
+                                      ;; :engine-limit n}, read by
+                                      ;; peers.clj's guards through the ctx
+                                      :peering
                                       :presence-heartbeat-ms
                                       :collab-ticket-ttl-ms
                                       :intents-heartbeat-ms
