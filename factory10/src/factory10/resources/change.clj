@@ -1947,7 +1947,6 @@
    ;; handlers moves it; `subscriptions` walks its doors after each move.
    :subscriptions subscriptions
    :handlers {:merge complete-the-task-it-was-born-from
-              :link link-and-follow-the-pull-request
               :close drop-the-wait
               :fail fail-the-change
               :recover clear-the-failing-checks
@@ -2542,4 +2541,8 @@
                the-person-closes-a-change-with-no-pull-request
                a-change-with-a-pull-request-is-closed-at-github]})
 
-(defresource change (kit/build kit/core factory10s-own))
+(defresource change
+  ;; the core's `link` keeps its handler, and factory10's wraps it: a
+  ;; pull request born with its facts lends them to the link (ticket b565ffa6)
+  (kit/build (assoc-in kit/core [:actions :link :handler] link-and-follow-the-pull-request)
+             factory10s-own))
