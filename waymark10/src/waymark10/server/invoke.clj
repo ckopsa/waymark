@@ -568,11 +568,10 @@
                              (some-> (get (resources engine)
                                           (keyword target-kind))
                                      action-names))
-             ;; the registry consult (views as resources, waymark-rla):
-             ;; a kind token or a collection plural → the assembled
-             ;; rdef, nil when this engine serves no such kind — how
-             ;; the saved_view write gate validates a user-authored
-             ;; view against the target kind's own declared law
+             ;; a remote ref, read as this caller (spec-peering R-14.15)
+             :ref-state #((requiring-resolve 'waymark10.server.peering.refs/ref-state)
+                          engine {:principal principal :grant grant} %)
+             ;; the registry consult (waymark-rla): token → rdef, or nil
              :rdef-of (fn [token]
                         (let [rs (resources engine)
                               t (name token)]
