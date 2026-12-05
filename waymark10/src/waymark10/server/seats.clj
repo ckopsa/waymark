@@ -144,6 +144,7 @@
             [waymark10.resource :refer [defresource defhandler]]
             [waymark10.server.delegation :as delegation]
             [waymark10.server.grants :as grants]
+            [waymark10.server.peering.owner :as peer-owner]
             [waymark10.server.invoke :as inv]
             [waymark10.server.keys :as keys]
             ;; the key primitives: hash, compare, live entry, fire text
@@ -1433,6 +1434,7 @@
                    one-seat-spelling
                    grants/scope-names-real-kinds
                    grants/scope-names-real-actions
+                   peer-owner/scope-peer-kinds-are-whole
                    grants/scope-filters-are-filterable
                    grants/scope-omits-private-kinds
                    grants/scope-ends-are-stated
@@ -1649,6 +1651,7 @@
               key-not-written-by-hand
               grants/scope-names-real-kinds
               grants/scope-names-real-actions
+              peer-owner/scope-peer-kinds-are-whole
               grants/scope-filters-are-filterable
               grants/scope-omits-private-kinds
               grants/scope-ends-are-stated

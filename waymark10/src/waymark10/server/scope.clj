@@ -89,6 +89,22 @@
   is that such a box wears the declaration's own reason."
   "No form can list another kind's field names, so this pair is typed: write the field name, then the value it must equal. The field is `state`, or one that kind declares filterable.")
 
+(defn edit-distance
+  "The Levenshtein distance between two strings: how many single
+  letters inserted, dropped or changed turn a into b. grants.clj's
+  nearest kinds read it."
+  [a b]
+  (peek
+   (reduce (fn [prev [i ca]]
+             (reduce (fn [row [j cb]]
+                       (conj row (min (inc (peek row))
+                                      (inc (nth prev (inc j)))
+                                      (+ (nth prev j) (if (= ca cb) 0 1)))))
+                     [(inc i)]
+                     (map-indexed vector b)))
+           (vec (range (inc (count b))))
+           (map-indexed vector a))))
+
 ;; The scope form is where a person decides whether to trust an agent,
 ;; so it is the last form in this codebase that should have been a
 ;; blank JSON textarea. Since waymark-8sg the two vocabularies it is

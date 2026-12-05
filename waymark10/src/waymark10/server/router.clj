@@ -793,7 +793,7 @@
           resources (cond->> (inv/resources eng)
                       (and vis (not (:vocabulary-open? vis)))
                       (filter (fn [[k _]] ((:kind? vis) k))))]
-      (json-response 200 (ps/merged eng vis (cond-> {:waymark "10"
+      (json-response 200 (ps/merged eng vis principal (cond-> {:waymark "10"
                 ;; the engine's own name (engine's :name option), so a
                 ;; reader can tell a demo engine from a working one
                 :name (or (:name eng) "waymark")

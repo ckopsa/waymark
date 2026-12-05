@@ -24,6 +24,7 @@
   (:require [clojure.string :as str]
             [waymark10.server.grants :as grants]
             [waymark10.server.invoke :as inv]
+            [waymark10.server.peering.owner :as owner]
             [waymark10.server.peers :as peers]
             [waymark10.server.problems :as p]
             [waymark10.server.store :as store]
@@ -234,17 +235,18 @@
     (sequential? v) (mapv #(remote-names % peer served) v)
     :else v))
 
-(defn- admits? [vis k]
-  (or (nil? vis) (:vocabulary-open? vis) (boolean ((:kind? vis) k))))
-
 (defn- with-peer
-  "`doc` with the kinds of one peer that `vis` admits (R-4.4, R-4.5)."
-  [doc vis now [row pub]]
+  "`doc` with the kinds of one peer that `caller` sees (R-4.4, R-4.5):
+  the ones its grant names by name, when the owner rule admits it
+  (R-8.3, R-10.6). The open vocabulary names no remote kind."
+  [doc vis caller now [row pub]]
   (let [pn (str (get-in row [:data :name]))
         pre #(str pn "~" (text %))
         disc (:discovery pub)
         served (set (map text (:kinds disc)))
-        ks (filterv #(admits? vis (keyword (pre %))) (sort served))
+        ks (if (owner/admits? row caller)
+             (filterv #(owner/named? vis (pre %)) (sort served))
+             [])
         own (set ks)
         link {:name pn
               :state (if (= "connected" (peers/link-of row now)) "connected" "away")
@@ -266,11 +268,13 @@
                                              (:decisions disc)))))))))
 
 (defn merged
-  "R-4.5: the well-known document `doc`, as `vis` reads it, with the
-  kinds of each peer that publishes here. router.clj's one call."
-  [eng vis doc]
-  (let [now (now-of eng)]
-    (reduce #(with-peer %1 vis now %2) doc (mounted eng))))
+  "R-4.5: the well-known document `doc`, as `principal` with `vis` reads
+  it, with the kinds of each peer that publishes here that the caller
+  sees (owner/sees?'s rule, R-10.6). router.clj's one call."
+  [eng vis principal doc]
+  (let [now (now-of eng)
+        caller (owner/caller-of eng principal vis)]
+    (reduce #(with-peer %1 vis caller now %2) doc (mounted eng))))
 
 ;; ── the ask vocabulary and the powers ─────────────────────────────────
 
