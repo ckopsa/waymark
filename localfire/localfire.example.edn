@@ -118,6 +118,18 @@
  ;;         :token-file "/keys/marco-pull-token"
  ;;         :mcp        {:name "Marco"}}]
 
+ ;; :relay (docs/spec-relay.md, README "Run it as a relay"): publish MCP
+ ;; servers on this machine to the engine and carry its door calls to
+ ;; them, every request signed with the key in :key-file
+ ;; (`clojure -M:serve relay-key` makes it). A server is stdio (:command,
+ ;; :args, :env) or http (:url, optional :headers). With :relay and no
+ ;; :routines nor :pull, localfire runs as a relay alone.
+ ;; :relay {:engine-url "https://work.kopsa.info"
+ ;;         :relay-id   "<the relay row's id>"
+ ;;         :key-file   "/keys/relay.key"
+ ;;         :servers [{:name "notes" :command "python3" :args ["-m" "notes"] :env {}}
+ ;;                   {:name "rig" :url "http://127.0.0.1:9000/mcp"}]}
+
  ;; one routine per CLI model — the local copy of "one Routine for each
  ;; model" (docs/routines/ci-classifier.md). :model is required;
  ;; :max-concurrent defaults to 1, :max-run-seconds to 3600, and
