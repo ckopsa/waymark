@@ -8,7 +8,9 @@
   (:require [clojure.test :refer [deftest is testing]]
             [waymark10.server.engine :as engine]
             [waymark10.server.invoke :as inv]
+            [waymark10.server.members :as members]
             [waymark10.server.peers :as peers]
+            [waymark10.server.roles :as roles]
             [waymark10.server.store.memory :as memory]
             [waymark10.test.db]
             [waymark10.types :as t])
@@ -161,3 +163,103 @@
     (is (some? (refusal #(inv/create! eng :peer {:name "Not Plain"} {:principal colton}))))
     (is (some? (refusal #(inv/create! eng :peer {:name "plain" :url "http://example.com"}
                                      {:principal colton}))))))
+
+;; ── the peer rules (R-10.7) and a manager's doors (R-1.17f) ──────────
+
+(defn- member! [eng id data]
+  (inv/create! eng :member (merge {:display id :actor_type "human"} data)
+               {:principal members/registrar :id id}))
+
+(defn- solo
+  "An engine of one, `opts` beside its storage, with Colton's member
+  row, whose handle is `colton`."
+  ([] (solo {}))
+  ([opts]
+   (let [eng (engine/engine (merge {:storage (memory/storage) :resources []} opts))]
+     (member! eng "colton" {:handle "colton"})
+     eng)))
+
+(defn- peer! [eng p nm]
+  (:row (inv/create! eng :peer {:name nm :mount true :serve false} {:principal p})))
+
+(defn- refused-by [r]
+  (some-> (:guard r) name))
+
+(deftest a-member-at-the-limit-is-refused
+  (let [eng (solo {:peering {:per-member 2}})
+        one (str (:id (peer! eng colton "one")))]
+    (peer! eng colton "two")
+    (testing "a member's third peer is refused under `:per-member 2`"
+      (is (= "peer-limit-for-the-member"
+             (refused-by (refusal #(peer! eng colton "three"))))))
+    (testing "another member's peers are counted apart"
+      (is (some? (peer! eng sam "four"))))
+    (testing "a retired peer does not count"
+      (inv/invoke! eng :peer one :retire {} {:principal colton})
+      (is (= "retired" (state-of eng one)))
+      (is (some? (peer! eng colton "three"))))))
+
+(deftest a-name-in-use-is-refused-with-a-free-one
+  (let [eng (solo)]
+    (peer! eng colton "laptop")
+    (let [r (refusal #(peer! eng colton "laptop"))]
+      (is (= "peer-name-is-free" (refused-by r)))
+      (is (re-find #"colton_laptop" (pr-str r)) "it offers {handle}_{name}"))))
+
+(defn- managed
+  "An engine whose factory domain Olive owns, where Mara holds
+  `manager` and Colton holds no role, with Colton's live peer `laptop`."
+  []
+  (let [eng (solo)
+        as #(t/principal {:id % :display %})
+        id (str (:id (peer! eng colton "laptop")))]
+    (roles/ensure-factory-roles! eng)
+    (member! eng "olive" {})
+    (member! eng "mara" {:roles ["manager"]})
+    (let [d (:row (inv/create! eng :domain {:name "factory"
+                                            :charter "The engine's own work."
+                                            :budget_usd_per_week 40M}
+                               {:principal (as "olive")}))]
+      (inv/invoke! eng :domain (str (:id d)) :restate {:owner "olive"}
+                   {:principal (as "olive")
+                    :if-match (inv/etag :domain (str (:id d)) (:version d))}))
+    {:eng eng :id id}))
+
+(deftest a-managers-pause-is-a-managers
+  (let [{:keys [eng id]} (managed)
+        mara (t/principal {:id "mara" :display "Mara"})
+        pause! #(inv/invoke! eng :peer id :pause {} {:principal %})
+        resume! #(inv/invoke! eng :peer id :resume {} {:principal %})]
+    (testing "a manager who is not the owner pauses, and the pause is theirs"
+      (pause! mara)
+      (is (= "paused" (state-of eng id)))
+      (is (= "mara" (some-> (get-in (row-of eng id) [:data :paused_by]) str))))
+    (testing "the owner cannot resume a manager's pause"
+      (is (= "a-managers-pause-is-a-managers" (refused-by (refusal #(resume! colton)))))
+      (is (= "paused" (state-of eng id))))
+    (testing "a manager can"
+      (resume! mara)
+      (is (= "live" (state-of eng id))))
+    (testing "an owner's pause is resumed by the owner"
+      (pause! colton)
+      (is (= "paused" (state-of eng id)))
+      (resume! colton)
+      (is (= "live" (state-of eng id))))
+    (testing "a manager cannot restate"
+      (let [row (row-of eng id)]
+        (is (= "only-the-owner-restates"
+               (refused-by (refusal #(inv/invoke! eng :peer id :restate {:serve false}
+                                                  {:principal mara
+                                                   :if-match (inv/etag :peer id (:version row))})))))))))
+
+(defn- guard-names [rdef]
+  (into #{} (map (comp name :name))
+        (concat (:create-guards rdef) (mapcat :guards (vals (:actions rdef))))))
+
+(deftest an-integration-carries-none-of-the-managers-guards
+  ;; R-1.23: the three guards are the peer's, through `:manager-doors`
+  (let [rdefs (inv/resources (solo))
+        three #{"the-owner-or-a-manager" "a-managers-pause-is-a-managers" "only-the-owner-restates"}]
+    (is (= three (into #{} (filter three) (guard-names (:peer rdefs)))) "the peer carries all three")
+    (is (some? (:integration rdefs)))
+    (is (empty? (filter three (guard-names (:integration rdefs)))))))
