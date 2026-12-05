@@ -18,6 +18,12 @@
 
 (set! *warn-on-reflection* true)
 
+(defonce ^{:doc "What serves the `:ref-state` hook, (fn [engine caller ref]), or
+  nil. waymark10.server.peering.refs fills it when it loads: invoke
+  does not require that namespace, which reaches up the server layers
+  (docs/server-layers.md)."}
+  reader (atom nil))
+
 (defn remote-ref
   "`v` as a remote ref, {:peer :kind :id :full}, or nil: a local id
   holds no `~`."

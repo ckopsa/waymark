@@ -195,10 +195,13 @@
   "The wall on `unblock` (R-14.16): it keeps `:refuse`. An ask that
   waits on a remote ask its peer cannot answer stays blocked, and the
   refusal says to try again when the peer is connected. The release
-  (`:within`) and a ctx with no read pass it."
+  (`:within`) and a ctx with no read pass it. It declares `:principal`
+  and reads the `:ref-state` ctx hook, like the receiving mayor's
+  guards: with no hook it allows, so `unblock`'s scenarios stay in the
+  check tier."
   (g/guard
    {:name :the-remote-blockers-are-read
-    :reads [:storage :within]
+    :reads [:principal :within]
     :vars [:which]
     :explain "{which}."
     :open "No door clears this one. The ask it waits on is on a peer that is away; when the peer is connected the read answers, and the door opens."

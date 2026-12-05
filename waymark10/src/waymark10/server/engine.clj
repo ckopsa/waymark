@@ -70,6 +70,7 @@
             [waymark10.server.members.first-owners :as first-owners]
             [waymark10.server.modules-off :as modules-off]
             [waymark10.server.oidc :as oidc]
+            [waymark10.server.peering.refs]
             [waymark10.server.render :as render]
             [waymark10.server.router :as router]
             [waymark10.server.runtime :as runtime]

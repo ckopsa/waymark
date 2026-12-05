@@ -151,6 +151,7 @@
             [waymark10.guards :as g]
             [waymark10.machine :as machine]
             [waymark10.money :as money]
+            [waymark10.ref-wall :as ref-wall]
             [waymark10.retention :as retention]
             [waymark10.schema :as schema]
             [waymark10.server.decision :as decision]
@@ -569,8 +570,8 @@
                                           (keyword target-kind))
                                      action-names))
              ;; a remote ref, read as this caller (spec-peering R-14.15)
-             :ref-state #((requiring-resolve 'waymark10.server.peering.refs/ref-state)
-                          engine {:principal principal :grant grant} %)
+             :ref-state (when-some [f @ref-wall/reader]
+                          #(f engine {:principal principal :grant grant} %))
              ;; the registry consult (waymark-rla): token → rdef, or nil
              :rdef-of (fn [token]
                         (let [rs (resources engine)

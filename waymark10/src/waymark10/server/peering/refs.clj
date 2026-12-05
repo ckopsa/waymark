@@ -65,3 +65,5 @@
                         :version (some-> (or (get-in doc [:meta :version]) (:version doc)) str)}
             (contains? #{403 404 410} status) {:ref :gone :peer peer}
             :else {:ref :unknown :peer peer}))))))
+
+(reset! ref-wall/reader #'ref-state)
