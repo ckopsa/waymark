@@ -736,7 +736,7 @@
             ;; refusal of its filter (docs/spec-peering.md R-14.4a)
             [:listen_refused {:optional true
                               :x-display
-                              {:widget "prose"
+                              {:raw true
                                :label "Why its peer refused the filter"
                                :help "For a subscription on a remote kind: the sentence of the engine that serves that kind, when it cannot judge this filter for this engine — a field it does not let this engine filter on. Nothing crosses for this subscription while it stands. Written by the engine. Not yours to fill in."}}
              [:maybe [:string {:max 480}]]]

@@ -45,6 +45,7 @@
             [waymark10.server.collections :as collections]
             [waymark10.server.invoke :as inv]
             [waymark10.server.listen :as listen]
+            [waymark10.server.members :as members]
             [waymark10.server.peer-attempts :as attempts]
             [waymark10.server.store :as store]
             [waymark10.server.store.postgres]
@@ -220,7 +221,7 @@
           seat (v :seat)]
       (cond-> #{}
         p (conj p)
-        seat (conj (if (str/starts-with? seat "seat:") seat (str "seat:" seat)))))))
+        seat (conj (str "seat:" (or (members/seat-id seat) seat)))))))
 
 (defn hears?
   "Does listener `entry` hear the remote transition `t`? It must name
