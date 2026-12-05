@@ -1879,3 +1879,95 @@
         (is (empty? (:events doc))
             "a sitting begins at the log's newest event, not a day back")
         (is (nil? (:note doc)))))))
+
+;; ── an inbox far behind the log, and a restart (ticket 869cb8bb) ─────
+
+(defn- restart!
+  "What a restart forgets: the cursors this process holds in memory.
+  The store stays, as a new process on the same database finds it."
+  []
+  (reset! @#'seat-routes/hint-cursors {}))
+
+(deftest a-pull-reads-past-a-long-run-of-events-it-does-not-name
+  (with-redefs [seat-routes/inbox-hint-window-ms 0
+                seat-routes/inbox-pages 2]
+    (let [[eng h sid _] (inboxing!)]
+      (pull! h sid {})
+      (dotimes [n 2000] (meal! eng (str "Plain " n)))
+      (let [meals (mapv #(meal! eng %) ["Soup" "Tea" "Pie"])]
+        (doseq [m meals] (move! eng m :accept))
+        (let [doc (pull! h sid {})]
+          (is (= (mapv #(str (:id %)) meals) (mapv :id (:events doc)))
+              "the three, past 2,000 events the inbox does not name")
+          (is (false? (:more doc)))))
+      (testing "a reader at the end of the log reads an empty page that says so"
+        (let [doc (pull! h sid {})]
+          (is (= [] (:events doc)))
+          (is (false? (:more doc)))
+          (is (nil? (:read_limit doc)))
+          (is (nil? (:remaining doc))))))))
+
+(deftest a-pull-that-reaches-its-limit-of-work-says-so
+  (with-redefs [seat-routes/inbox-hint-window-ms 0
+                seat-routes/inbox-pages 1
+                seat-routes/pull-pages-max 2]
+    (let [[eng h sid _] (inboxing!)]
+      (pull! h sid {})
+      (dotimes [n 2000] (meal! eng (str "Plain " n)))
+      (let [soup (meal! eng "Soup")]
+        (move! eng soup :accept)
+        (let [docs (loop [docs []]
+                     (let [doc (pull! h sid {})
+                           docs (conj docs doc)]
+                       (if (or (seq (:events doc)) (> (count docs) 20))
+                         docs
+                         (recur docs))))]
+          (is (= [(str (:id soup))] (mapv :id (:events (peek docs)))))
+          (is (< 1 (count docs)) "2,000 events are more than one read's work")
+          (doseq [doc (pop docs)]
+            (is (true? (:more doc)))
+            (is (string? (:read_limit doc))
+                "an empty page before the end names the limit it reached")
+            (is (nil? (:remaining doc)))))))))
+
+(deftest remaining-is-what-the-next-pulls-give
+  (with-redefs [seat-routes/inbox-hint-window-ms 0]
+    (let [[eng h sid _] (inboxing!)]
+      (doseq [n (range 60)]
+        (move! eng (meal! eng (str "Dish " n)) :accept))
+      (let [first-doc (pull! h sid {:limit 20})
+            later (loop [docs []]
+                    (let [doc (pull! h sid {})
+                          docs (conj docs doc)]
+                      (if (and (:more doc) (< (count docs) 10)) (recur docs) docs)))]
+        (is (= 40 (:remaining first-doc)))
+        (is (= (:remaining first-doc) (reduce + (map (comp count :events) later))))))))
+
+(deftest a-chats-hint-only-grows-between-pulls-across-a-restart
+  (with-redefs [seat-routes/inbox-hint-window-ms 0]
+    (let [eng (fresh-engine)
+          [h _] (chatting! eng)
+          one (chat! h)]
+      (pull! h one {})
+      (move! eng (meal! eng "Soup") :accept)
+      (is (= 1 (:new (hint-of (ask! h one)))))
+      (move! eng (meal! eng "Tea") :accept)
+      (is (= 2 (:new (hint-of (ask! h one)))))
+      (restart!)
+      (move! eng (meal! eng "Pie") :accept)
+      (is (= 3 (:new (hint-of (ask! h one))))
+          "the count begins at the last pull, which the store kept"))))
+
+(deftest a-chats-cursor-survives-a-restart
+  (with-redefs [seat-routes/inbox-hint-window-ms 0]
+    (let [eng (fresh-engine)
+          [h _] (chatting! eng)
+          one (chat! h)
+          soup (meal! eng "Soup")
+          tea (meal! eng "Tea")]
+      (move! eng soup :accept)
+      (is (= [(str (:id soup))] (mapv :id (:events (pull! h one {})))))
+      (restart!)
+      (move! eng tea :accept)
+      (is (= [(str (:id tea))] (mapv :id (:events (pull! h one {}))))
+          "the same delegate under the same grant begins after the last event it read"))))
