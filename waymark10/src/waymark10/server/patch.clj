@@ -25,6 +25,18 @@
     keys over the stored ones, nested maps the same way, to any depth.
     A nested {\"add\", \"remove\"} over a stored list is a list delta
     and resolves as a top-level one does, `patch-miss` and all.
+  - A MAP DROPS A KEY BY NAME (ticket 1567104d). A given map, at any
+    depth, may carry the entry `\"$remove\": [keys]`: each named key
+    leaves the stored map at that level, matched by name, before the
+    map's other given keys merge over what is left. A key the stored
+    map does not hold refuses `patch-miss`, as a list delta does.
+    Not `null`: a map field may store `null` (a seat's `inbox` is
+    `[:maybe [:map ...]]`, its `held_call` `[:maybe [:enum ...]]`),
+    so `null` must stay a value. And not a marker value under the key
+    itself: a key's value may be any map. `$` begins no kind, field or
+    action name, so no declared key reads as the form; a map whose keys
+    are free text cannot set a key spelled `$remove` by a patch, and
+    sets it whole, without `patch`.
   - THE FENCE NAMES THE FIELDS. A caller that presents the version it
     read (If-Match, `if_version`) and is stale refuses `stale`, naming
     the prefill fields that moved since, read from the retained
@@ -116,19 +128,45 @@
                      (listed action field (pick :remove)))]
     (into kept (listed action field (pick :add)))))
 
+(defn- removal?
+  "Whether a given map's key is the `$remove` form, however spelled."
+  [k]
+  (= "$remove" (if (keyword? k) (name k) (str k))))
+
+(defn- unkeyed
+  "The stored map without each key `names` lists, matched by name; a key
+  it does not hold refuses `patch-miss`."
+  [action path stored names]
+  (reduce (fn [m entry]
+            (let [c (canon entry)]
+              (if-some [k (first (filter #(= c (canon %)) (keys m)))]
+                (dissoc m k)
+                (throw (patch-miss action (str/join "." (map name path)) entry)))))
+          stored
+          names))
+
 (defn- merged
   "The stored value with the given one over it: maps key by key, to any
-  depth, and a delta over a stored list resolved in place. `path` names
-  the field down to here, for a miss to say where."
+  depth, less the keys a `$remove` names, and a delta over a stored list
+  resolved in place. `path` names the field down to here, for a miss to
+  say where."
   [action path stored given]
   (cond
     (and (sequential? stored) (delta? given))
     (resolve-list action (str/join "." (map name path)) stored given)
 
-    (and (map? stored) (map? given))
-    (reduce-kv (fn [m k v] (assoc m k (merged action (conj path k) (get stored k) v)))
-               stored
-               given)
+    (map? given)
+    (let [gone (some (fn [[k v]] (when (removal? k) [v])) given)
+          base (cond-> (if (map? stored) stored {})
+                 gone (as-> m (unkeyed action path m
+                                       (listed action (str/join "." (map name path))
+                                               (first gone)))))]
+      (reduce-kv (fn [m k v]
+                   (if (removal? k)
+                     m
+                     (assoc m k (merged action (conj path k) (get base k) v))))
+                 base
+                 given))
 
     :else given))
 
@@ -151,7 +189,7 @@
                         :list (cond-> b
                                 (delta? v) (assoc f (resolve-list action f s v)))
                         :map (cond-> b
-                               (and (map? v) (map? s)) (assoc f (merged action [f] s v)))
+                               (map? v) (assoc f (merged action [f] s v)))
                         b)))))
               body
               (prefill defn')))))
@@ -310,6 +348,12 @@
     (if (empty? fields)
       js
       (let [lists (filter #(array? (prop %)) fields)
+            object? (fn object? [p]
+                      (let [t (:type p)]
+                        (or (= "object" t)
+                            (and (sequential? t) (some #{"object"} t))
+                            (some object? (concat (:anyOf p) (:oneOf p))))))
+            maps (filter #(object? (prop %)) fields)
             prose (str "An edit. Send \"patch\": true and a field you leave out "
                        "keeps its stored value, so name only what changes ("
                        (str/join ", " (map name fields)) ")."
@@ -324,6 +368,13 @@
                               " and not the whole list: a list sent whole that "
                               "changes a few entries refuses advisorily "
                               "(list-sent-whole), naming the delta to send."))
+                       (when (seq maps)
+                         (str " A map field (" (str/join ", " (map name maps))
+                              ") merges key by key, to any depth. To remove a key, "
+                              "name it in \"$remove\" at its level: {\"patch\": true, \""
+                              (name (first maps))
+                              "\": {\"$remove\": [\"a key\"]}}; a key the map does "
+                              "not hold refuses patch-miss."))
                        " Without patch the input is whole, as stated."
                        " With it, pass the version you read as if_version "
                        "(If-Match over HTTP) and a stale write refuses, naming "
@@ -335,5 +386,6 @@
             (assoc-in [:properties :patch]
                       {:type "boolean"
                        :description (str "true: a field you leave out keeps its "
-                                         "stored value, and a list takes "
-                                         "{add, remove}.")}))))))
+                                         "stored value, a list takes "
+                                         "{add, remove}, and a map drops "
+                                         "the keys a \"$remove\" names.")}))))))

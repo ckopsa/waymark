@@ -7,6 +7,7 @@
   Memory storage, real rows through the engine."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [clojure.walk :as walk]
             [waymark10.resource :as r]
             [waymark10.server.engine :as engine]
             [waymark10.server.held-calls :as held]
@@ -49,9 +50,68 @@
                :safety {:idempotent true :reversible false :confirm false
                         :one-way "An archived jot rests."}}}}))
 
+(r/defhandler desk-restate [row inp _ctx]
+  (update row :data merge (select-keys inp [:title :inbox])))
+
+(def ^:private only-schema
+  "The shape of a seat's `inbox`: `only` maps a kind to its actions."
+  [:maybe [:map [:only {:optional true}
+                 [:map-of :keyword [:vector [:string {:min 1 :max 64}]]]]]])
+
+(def desk
+  "A seat in small: an `inbox` whose `only` is a map field."
+  (r/resource
+   {:kind :desk
+    :states [:open :archived]
+    :initial :open
+    :terminal #{:archived}
+    :summary "{data.title} · {state}"
+    :retain {:data true}
+    :schema [:map
+             [:title [:string {:min 1 :max 40}]]
+             [:inbox {:optional true} only-schema]]
+    :actions
+    {:restate {:from #{:open} :to :open
+               :input [:map
+                       [:title [:string {:min 1 :max 40}]]
+                       [:inbox {:optional true} only-schema]]
+               :edit {:prefill [:title :inbox]}
+               :safety {:idempotent true :reversible true :confirm false}
+               :handler desk-restate}
+     :archive {:from #{:open} :to :archived
+               :safety {:idempotent true :reversible false :confirm false
+                        :one-way "An archived desk rests."}}}}))
+
+(r/defhandler shelf-relabel [row inp _ctx]
+  (update row :data merge (select-keys inp [:title :labels])))
+
+(def shelf
+  "One more kind with a map field, so the rule is not for seats only."
+  (r/resource
+   {:kind :shelf
+    :states [:open :archived]
+    :initial :open
+    :terminal #{:archived}
+    :summary "{data.title} · {state}"
+    :retain {:data true}
+    :schema [:map
+             [:title [:string {:min 1 :max 40}]]
+             [:labels {:optional true} [:maybe [:map-of :keyword [:string {:max 20}]]]]]
+    :actions
+    {:relabel {:from #{:open} :to :open
+               :input [:map
+                       [:title [:string {:min 1 :max 40}]]
+                       [:labels {:optional true} [:maybe [:map-of :keyword [:string {:max 20}]]]]]
+               :edit {:prefill [:title :labels]}
+               :safety {:idempotent true :reversible true :confirm false}
+               :handler shelf-relabel}
+     :archive {:from #{:open} :to :archived
+               :safety {:idempotent true :reversible false :confirm false
+                        :one-way "An archived shelf rests."}}}}))
+
 (def ^:private colton (t/principal {:id "colton" :display "Colton"}))
 
-(defn- world [] (engine/engine {:storage (memory/storage) :resources [jot]}))
+(defn- world [] (engine/engine {:storage (memory/storage) :resources [jot desk shelf]}))
 
 (defn- born! [eng data]
   (str (:id (:row (inv/create! eng :jot data {:principal colton})))))
@@ -72,6 +132,21 @@
 
 (defn- refusal [f]
   (try (f) nil (catch clojure.lang.ExceptionInfo e (ex-data e))))
+
+(defn- patched!
+  "A row's data after one patch through `action`, on any kind, fenced at
+  the version it stands at."
+  [eng kind id action body]
+  (let [st (:storage eng)
+        v (:version (store/with-tx st #(store/load-row st % kind id {})))]
+    (walk/stringify-keys
+     (:data (:row (inv/invoke! eng kind id action (assoc body :patch true)
+                               {:principal colton
+                                :if-match (inv/etag kind id v)}))))))
+
+(defn- desk! [eng only]
+  (str (:id (:row (inv/create! eng :desk {:title "mayor" :inbox {:only only}}
+                               {:principal colton})))))
 
 (deftest a-patch-names-only-what-changes
   (let [eng (world)
@@ -109,6 +184,66 @@
     (is (str/includes? (:detail e) "nope"))
     (testing "and nothing moved"
       (is (= ["p" "q"] (:tags (revise! eng id {})))))))
+
+(deftest a-patch-removes-a-key-of-a-map
+  (let [eng (world)
+        id (desk! eng {:sitting [] :ticket []})]
+    (is (= {"ticket" ["create"]}
+           (get-in (patched! eng :desk id :restate
+                             {:inbox {:only {:$remove ["sitting"] :ticket ["create"]}}})
+                   ["inbox" "only"]))
+        "sitting is gone, ticket is set, and the title kept its value")
+    (is (= "mayor" (get (patched! eng :desk id :restate {}) "title")))))
+
+(deftest a-removal-of-an-absent-key-refuses-patch-miss
+  (let [eng (world)
+        id (desk! eng {:ticket []})
+        e (refusal #(patched! eng :desk id :restate
+                              {:inbox {:only {"$remove" ["change"]}}}))]
+    (is (= :patch-miss (:waymark10/problem e)))
+    (is (str/includes? (:detail e) "change") (:detail e))
+    (is (str/includes? (:detail e) "inbox.only") (:detail e))
+    (testing "and nothing moved"
+      (is (= {"ticket" []}
+             (get-in (patched! eng :desk id :restate {}) ["inbox" "only"]))))))
+
+(deftest a-nested-key-without-a-removal-merges-as-before
+  (let [eng (world)
+        id (desk! eng {:ticket [] :seat []})]
+    (is (= {"ticket" [] "seat" ["park"]}
+           (get-in (patched! eng :desk id :restate {:inbox {:only {:seat ["park"]}}})
+                   ["inbox" "only"])))))
+
+(deftest a-removal-works-on-a-map-field-of-any-kind
+  (let [eng (world)
+        id (str (:id (:row (inv/create! eng :shelf {:title "top" :labels {:a "x" :b "y"}}
+                                        {:principal colton}))))]
+    (is (= {"b" "y" "c" "z"}
+           (get (patched! eng :shelf id :relabel {:labels {:$remove ["a"] :c "z"}})
+                "labels")))
+    (is (= :patch-miss
+           (:waymark10/problem
+            (refusal #(patched! eng :shelf id :relabel {:labels {:$remove ["a"]}})))))))
+
+(deftest a-held-removal-shows-the-map-without-the-key
+  (let [eng (world)
+        id (desk! eng {:sitting [] :ticket []})
+        row (held/hold-door! eng {:kind :desk :action :restate :id id
+                                  :body {:patch true :inbox {:only {"$remove" ["sitting"]}}}
+                                  :caller "seat:jotter" :owner "colton"
+                                  :why "Stop hearing sittings."
+                                  :if-match (inv/etag :desk id 1)})
+        change (walk/stringify-keys (get-in row [:data :changes :inbox]))]
+    (is (= {"only" {"sitting" [] "ticket" []}} (get change "before")) (pr-str change))
+    (is (= {"only" {"ticket" []}} (get change "after")) (pr-str change))))
+
+(deftest the-door-shows-a-key-removal
+  (let [input (patch/door-js {:type "object"
+                              :properties {:title {:type "string"}
+                                           :inbox {:type ["object" "null"]}}}
+                             {:edit {:prefill [:title :inbox]}})]
+    (is (str/includes? (:description input) "A map field (inbox)"))
+    (is (str/includes? (:description input) "{\"patch\": true, \"inbox\": {\"$remove\""))))
 
 (deftest a-stale-version-names-the-moved-field
   (let [eng (world)
