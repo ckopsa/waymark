@@ -970,8 +970,24 @@ and otherwise at the log's newest event, never at the sitting's start.
 most 50 events, fewer with `limit`; when more wait it says
 `more: true` and `remaining`. It answers at once and never waits. A pull
 begins the hint's count again, and the hint on an MCP answer says to
-call `waymark_inbox`. A session that sits in no seat is answered
-`You sit in no seat, so you have no inbox.` and no events.
+call `waymark_inbox`.
+
+A session bound to no sitting, with no open sitting under its grant,
+whose grant cites a seat (a chat that holds a seat from a seat ask)
+has that seat's inbox (ticket b17a1915). `waymark_inbox` answers it
+under the same match and with the same fields, and its answers carry
+the same hint under the same window. The engine opens no sitting for
+it: a chat has no end, and a sitting's budget, judge and health checks
+are a run's. Each connector session keeps its own cursor, so two chats
+of one person each see an event. A session's first read begins where
+the last chat of the same delegate under the same grant pulled
+through, and otherwise 24 hours back on the engine's clock. The
+cursors live in the engine's memory beside the hint's: a restart
+forgets them, and past 1000 the table starts over, so the next read
+begins as a first read does. A session that sits in no seat and whose
+grant cites none is answered `You sit in no seat and your grant cites
+none, so you have no inbox. A session has an inbox when it sits in a
+seat or when its grant cites one.` and no events.
 
 The hook reads no variable and no credential from the environment,
 so an environment that takes the repository only is enough: the
