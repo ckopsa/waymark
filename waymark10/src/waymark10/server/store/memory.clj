@@ -122,6 +122,10 @@
                            (some-> (:id row) str)
                            (json-text (get-in row [:data (keyword field)])))))
 
+    ;; the log's semi-join, its other side already read (`bind-conds`)
+    (= :changed-after op)
+    (contains? held (some-> (:id row) str))
+
     (= :in-any op)
     (let [arr (get-in row [:data (keyword field)])]
       (boolean (and (sequential? arr)
@@ -167,14 +171,29 @@
   [row conds]
   (matches-all? row conds))
 
+(defn- changed-after
+  "The ids, as text, of the rows of a :changed-after cond's kind with a
+  transition after its time, read off the log `st` holds — the subquery
+  of the Postgres spelling (updated_after, R-14.9)."
+  [st {:keys [kind value]}]
+  (let [t (parse-instant (str value))]
+    (into #{}
+          (comp (filter #(= (name kind) (name (:kind %))))
+                (filter #(.isAfter ^Instant (:at %) t))
+                (map #(str (:resource-id %))))
+          (:transitions st []))))
+
 (defn- bind-conds
   "The conds, each :no-row one carrying as :held what the other kind's
   rows under its own conds hold in the named place — the subquery of
-  the Postgres spelling, read one time for the whole filter."
-  [tables conds]
-  (if (some #(= :no-row (:op %)) conds)
+  the Postgres spelling, read one time for the whole filter — and each
+  :changed-after one carrying as :held the ids `changed-after` reads.
+  `st` is the store's state: its tables and its log."
+  [st conds]
+  (if (some #(#{:no-row :changed-after} (:op %)) conds)
     (mapv (fn [{:keys [op from] :as c}]
-            (if (= :no-row op)
+            (case op
+              :no-row
               (assoc c :held
                      (into #{}
                            (comp (filter #(matches-all? % (:conds from)))
@@ -182,7 +201,8 @@
                                           (some-> (:id %) str)
                                           (json-text
                                            (get-in % [:data (keyword (:field from))])))))
-                           (vals (get tables (:kind from)))))
+                           (vals (get (:tables st) (:kind from)))))
+              :changed-after (assoc c :held (changed-after st c))
               c))
           conds)
     conds))
@@ -494,7 +514,7 @@
   ;; ── phase 6 ─────────────────────────────────────────────────────────
 
   (count-matching [_ _tx kind conds]
-    (let [conds (bind-conds (:tables @state) conds)]
+    (let [conds (bind-conds @state conds)]
       (count (filter #(matches-all? % conds)
                      (vals (get-in @state [:tables kind]))))))
 
@@ -514,7 +534,7 @@
   (sum-amounts [_ _tx kind of conds]
     ;; every matching row, no page: money per currency, a bare number
     ;; under :number, anything else adds nothing — as the SQL twin
-    (let [conds (bind-conds (:tables @state) conds)]
+    (let [conds (bind-conds @state conds)]
       (reduce (fn [acc row]
                 (let [v (money/from-wire (get-in row [:data of]) nil)]
                   (cond (money/money? v) (update acc (:currency v) (fnil + 0M) (:amount v))
@@ -525,7 +545,7 @@
                       (vals (get-in @state [:tables kind]))))))
 
   (ids-matching [_ _tx kind conds limit]
-    (let [conds (bind-conds (:tables @state) conds)]
+    (let [conds (bind-conds @state conds)]
       (into []
             (take limit)
             (sort (map :id (filter #(matches-all? % conds)
@@ -565,7 +585,7 @@
   ;; ── phase 7 ─────────────────────────────────────────────────────────
 
   (search-rows [_ _tx kind conds {:keys [order-by desc magnitude then-by offset] :as opts}]
-    (let [conds (bind-conds (:tables @state) conds)
+    (let [conds (bind-conds @state conds)
           rows (filter #(matches-all? % conds)
                        (vals (get-in @state [:tables kind])))]
       (into []
@@ -574,7 +594,7 @@
             (order-rows rows order-by desc magnitude then-by))))
 
   (facet-counts [_ _tx kind field conds array? absent-as]
-    (let [conds (bind-conds (:tables @state) conds)
+    (let [conds (bind-conds @state conds)
           rows (filter #(matches-all? % conds)
                        (vals (get-in @state [:tables kind])))
           vals* (if (= :state field)

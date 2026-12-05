@@ -7,7 +7,11 @@
   (:contains, case-insensitive substring), field_has= (:has, every
   whitespace-split word a case-insensitive substring, in any order —
   one :contains cond per word), state= always, id= always
-  (one row's id, or a comma list of ids; ticket ba123a99), vocab-array
+  (one row's id, or a comma list of ids; ticket ba123a99),
+  updated_after= always (an RFC 3339 time: the rows with a transition
+  logged after it, read off the transition log — R-14.9 of
+  docs/spec-peering.md; a kind that declares a param of that name keeps
+  its own; the grant's sight applies as to every filter), vocab-array
   membership via JSONB containment — ordered by
   the declared :sortable fields over their promoted columns, paged
   1-based (size cap 100, default 25). The envelope carries the items
@@ -313,6 +317,24 @@
                 (if (and n (<= 1 n))
                   (assoc-in acc [:page :number] n)
                   (update acc :errors assoc pname ["must be a positive integer"])))
+
+              ;; built in on every kind (R-14.9 of docs/spec-peering.md):
+              ;; the rows with a transition after the time, read off the
+              ;; log by the store. :target :id, so the grant's oracle
+              ;; judges no field for it — it narrows a read the caller
+              ;; already has
+              (and (= "updated_after" pname) (not (contains? g pname)))
+              (cond
+                (str/blank? raw) acc
+
+                (schema/filter-value-problem :waymark/instant raw)
+                (update acc :errors assoc pname
+                        [(schema/filter-value-problem :waymark/instant raw)])
+
+                :else (-> acc
+                          (update :conds conj {:target :id :op :changed-after
+                                               :kind (:kind rdef) :value raw})
+                          (update :filters assoc pname raw)))
 
               :else
               (if-some [e (get g pname)]

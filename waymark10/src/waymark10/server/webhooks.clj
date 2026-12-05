@@ -1277,10 +1277,12 @@
 (defn- remote-body
   "The delivery body of what a peer's frame gave (peering.events): a
   remote transition in the words of a local one, with its `peer` and
-  `seq`, or the one `resync` of a gap."
+  `seq`, or the one `resync` of a gap, with the `ids` its catch-up found
+  for each kind (R-14.9)."
   [{:keys [peer t gap]}]
   (if gap
-    {:peer peer :resync true :kinds (:kinds gap) :from (:from gap) :to (:to gap)}
+    (cond-> {:peer peer :resync true :kinds (:kinds gap) :from (:from gap) :to (:to gap)}
+      (:found gap) (assoc :ids (:found gap)))
     (cond-> {:peer peer :kind (:kind t) :id (:resource-id t) :action (:action t)
              :from (:from-state t) :to (:to-state t) :at (:at t) :seq (:id t)}
       (:wake t) (assoc :wake (:wake t)))))
@@ -1335,7 +1337,8 @@
                (map #(listen/from-subscription (:data %)) (active-subscriptions eng))))
   :wake! wake-on-remote!
   :refused! note-refused!
-  :kinds #{:subscription}})
+  :kinds #{:subscription}
+  :catch-up true})
 
 ;; ── the deliverer lifecycle (engine start!/stop!) ───────────────────
 

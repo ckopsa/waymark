@@ -452,3 +452,41 @@
         (is (= 403 (:status a)) (pr-str a)))
       (is (nil? (listen-hash laptop other))))))
 
+(defn- a-gap-catches-up [direct?]
+  (let [{:keys [hosted laptop hid lid tid] :as p} (paired direct?)
+        rcv (receiver!)]
+    (try
+      (subscribe! hosted (:url rcv))
+      ;; the catch-up finds the kind's collection in the laptop's
+      ;; publication, as the mount does
+      (is (peers/ok? (remote/publish! laptop lid true)))
+      (reckoning p (atom (not direct?))
+        (fn []
+          (if direct?
+            (do (remote/send-listen! hosted hid true)
+                (remote/pull-once! hosted hid 0))
+            (remote/push-once! laptop lid true))
+          (testing "the first take keeps a time beside the cursor (R-14.9)"
+            (is (some? (peer-events/cursor-of hosted hid)))
+            (is (some? (peer-events/cursor-time hosted hid))))
+          (close! laptop tid)
+          (let [[row vis] (serving laptop lid)
+                later (.plusSeconds (Instant/now) (* 25 3600))
+                {:keys [frames cursor]} (peer-events/frames-after laptop row vis
+                                                                  (peer-events/cursor-of hosted hid) later)]
+            (is (some? (:gap (first frames))) (pr-str frames))
+            (let [a (peer-events/take-frames! hosted (peers/peer-row hosted hid) frames cursor)]
+              (is (= 1 (:taken a)) (pr-str a)))
+            (let [[b :as all] (bodies rcv)]
+              (testing "the subscription wakes one time, with resync"
+                (is (= 1 (count all)) (pr-str all))
+                (is (true? (:resync b))))
+              (testing "its catch-up, a forwarded query with updated_after, found the row that changed in the gap"
+                (is (= [tid] (get-in b [:ids (keyword "laptop~ticket")])) (pr-str b)))))))
+      (finally (http/server-stop! (:server rcv))))))
+
+(deftest in-direct-mode-a-gap-catches-up-the-rows-that-changed
+  (a-gap-catches-up true))
+
+(deftest in-poll-mode-a-gap-catches-up-the-rows-that-changed-through-the-link
+  (a-gap-catches-up false))

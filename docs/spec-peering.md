@@ -1646,7 +1646,21 @@ engine. The design filters at the source.
   each contributor on a kind in the gap, it runs the catch-up of that
   contributor: a forwarded query with `updated_after` the time of the
   cursor. A subscription then wakes one time with `resync: true`, not
-  one time for each lost transition.
+  one time for each lost transition; its body carries `ids`, the ids
+  the catch-up found for each kind (at most 1 000 for one kind). The
+  local engine keeps the time of the cursor beside its seq: the `at` of
+  the newest frame it took, or the time of its first take. A gap mark
+  is stored with the time before the batch that brought it.
+  `updated_after` (an RFC 3339 time) is a built-in param of the
+  collection query of every kind: it names the rows with a transition
+  logged after that time, and the other filters and the sight of the
+  caller apply as to any filter. The serving engine reads it off its
+  transition log (`waymark10_transitions`, index `ix_wm10_t_at`), so no
+  kind's table carries a new column or index for it, and no kind gets a
+  new fingerprint. The log is not pruned, so every time has an answer.
+  A write that changes a row without a transition (the maintainer's
+  derived facts, `update-data!`) is not in the answer; no frame is sent
+  for it either.
 - **R-14.10** *What the local engine stores.* It stores a frame in
   `peer_event` until the wake runs, then deletes it. It stores no other
   data of the frame. A frame with no contributor is not stored.

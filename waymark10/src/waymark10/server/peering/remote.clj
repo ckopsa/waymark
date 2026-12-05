@@ -54,6 +54,8 @@
 
 (set! *warn-on-reflection* true)
 
+(events/set-forwarder! #'peer-calls/forward!)
+
 (defn dark-tools
   "Each mirrored tool whose server is dark now: `dark` on the hello
   answer (R-4.12)."
