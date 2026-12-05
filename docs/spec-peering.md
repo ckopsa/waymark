@@ -1264,7 +1264,22 @@ routes only. R-5.9 names the change.
   - At `approve`, the guard `serve-scope-within-owner` refuses a
     `serve_scope` that the grant of the owner does not permit. The owner
     approves it (D-18). An agent of the owner proposes it, held for the
-    owner's tap.
+    owner's tap. The bound is on kinds, actions and powers, and it has
+    two cases:
+    - The person who approves holds one live grant or more: the bound
+      is those grants, whatever the role of that person.
+    - The person who approves holds no live grant: the bound is what
+      the role of that person lets them reach, judged as the engine
+      judges that person on a read (`roles/role-scope-in`). No grant
+      never means each kind by itself. A member whose role sees only
+      their own tickets (`requester`) can serve only those tickets. No
+      role gives a power: a person with no grant serves none.
+    Example: the owner of a house holds no grant and sees each ticket
+    by the owner role. The owner approves "this laptop can read
+    `ticket`", and it is approved. A delegate, a seat, an integration
+    and a peer are not persons: with no live grant they hold nothing,
+    and each serve scope is refused. The refusal names the kinds past
+    the bound.
   - At each request, the serving engine judges the call as `peer:<id>`
     under the serve grant, *and* under the current grant of the owner.
     The call must pass the two. Thus a member who loses a permission

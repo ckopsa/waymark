@@ -34,6 +34,7 @@
             [waymark10.holds :as holds]
             [waymark10.resource :refer [defhandler]]
             [waymark10.server.grants :as grants]
+            [waymark10.server.roles :as roles]
             [waymark10.types :as t]))
 
 (set! *warn-on-reflection* true)
@@ -212,6 +213,22 @@
                   (map #(vec (get-in % [:data :scope]))))
             ((:find ctx) :grant {:audience audience} {:limit 100})))))
 
+(defn- serve-bound
+  "The scopes that bound a serve scope `me` approves (R-10.8): those of
+  the live grants `me` holds; and for a PERSON who holds none, the one
+  scope their roles give them (`roles/role-scope-in`), so an owner who
+  sees every kind by role serves what they see. No grant never means
+  every kind by itself: a member whose role sees only tickets serves
+  only tickets. Any other principal with no live grant holds nothing,
+  as before. nil for a probe ctx with no :find hook."
+  [me ctx]
+  (when-some [held (live-scopes me ctx)]
+    (if (and (empty? held) (a-person? ctx))
+      (if-some [role (roles/role-scope-in ctx (:principal ctx))]
+        [role]
+        held)
+      held)))
+
 (def ^:private builders
   "Each expanded guard, by the name it has always had: a fn of the
   guard texts and {:kind :prefix :noun :shown}."
@@ -278,11 +295,12 @@
 
    :serve-scope-within-owner
    ;; the owner-bounded wall (R-10.8): the person who approves gives no
-   ;; more than the live grants they hold admit. A row whose audience is
+   ;; more than the live grants they hold admit, or, holding none, than
+   ;; their roles let them reach (`serve-bound`). A row whose audience is
    ;; the engine is no member's to bound: it falls back to four-eyes, and
    ;; a person who did not propose it decides.
    (fn [w {:keys [field]}]
-     (g/guard (merge {:name :serve-scope-within-owner :reads [:principal :grant]}
+     (g/guard (merge {:name :serve-scope-within-owner :reads [:principal :grant :member :domain]}
                      (texts w :serve-scope-within-owner)
                      {:check (stated
                               (fn [row _inp ctx]
@@ -291,7 +309,7 @@
                                     (if (= me (str (get-in row [:data :created_by])))
                                       (t/deny {:evidence {:four-eyes true}})
                                       (t/allow))
-                                    (if-some [held (live-scopes me ctx)]
+                                    (if-some [held (serve-bound me ctx)]
                                       (if-some [beyond (scope-beyond (get-in row [:data field]) held)]
                                         (t/deny {:evidence {:beyond (mapv :kind beyond)}})
                                         (t/allow))
