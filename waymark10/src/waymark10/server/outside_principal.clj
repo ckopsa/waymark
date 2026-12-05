@@ -22,7 +22,11 @@
   Built in piece 1: `:scope :author :law` and `:decider :four-eyes`,
   what `integration` needs. `:author :person` with its `restate`
   (R-1.18), `:when` (R-1.19) and `:decider :owner-bounded` (R-10.8)
-  refuse until the pieces that need them build them."
+  refuse until the pieces that need them build them.
+
+  Built in piece 2: the registry of prefixes and `outside-principal?`
+  (R-1.25). The guards refuse every outside principal, not only a row
+  of their own kind: a peer cannot propose or approve an integration."
   (:require [clojure.string :as str]
             [waymark10.declaration :as declaration]
             [waymark10.guards :as g]
@@ -52,6 +56,25 @@
   "Is this principal a row of the kind with this prefix?"
   [prefix p]
   (str/starts-with? (str (:id p)) prefix))
+
+(defonce ^:private prefixes
+  ;; `peer:` is D-12's before the peer kind is declared (piece 3); each
+  ;; kind's `:prefix` joins when it expands
+  (atom #{"peer:"}))
+
+(defn register-prefix!
+  "Name `prefix` the id prefix of an outside principal (R-1.25).
+  `expand` calls it with each kind's `:prefix`."
+  [prefix]
+  (swap! prefixes conj prefix)
+  prefix)
+
+(defn outside-principal?
+  "Is this principal a row of an outside kind, an integration or a
+  peer: any prefix of the registry (R-1.25)? Such a principal is an
+  :agent with no person behind it, whatever `acts-for` it carries."
+  [p]
+  (boolean (some #(prefixed? % p) @prefixes)))
 
 (defn engine-actor
   "The system actor of `:words :actor`: it accepts the grant an approve
@@ -133,11 +156,13 @@
   (= :human (get-in ctx [:principal :type])))
 
 (defn- for-a-person?
-  "An agent that acts for a person, and is no row of this kind: the
-  one caller whose call is held for its person's tap."
+  "An agent that acts for a person, and is no row of this kind nor any
+  other outside principal: the one caller whose call is held for its
+  person's tap."
   [prefix p]
   (and (= :agent (:type p))
        (not (prefixed? prefix p))
+       (not (outside-principal? p))
        (some-> (:acts-for p) str str/trim not-empty)))
 
 (defn- stated
@@ -163,7 +188,7 @@
    ;; the create door's wall. A person passes; an agent that acts for a
    ;; person is HELD (the router mints the held call), and the one agent
    ;; call this admits is the engine's replay of the call its person
-   ;; allowed. An agent acting for nobody, and a row of this kind, are
+   ;; allowed. An agent acting for nobody, and an outside principal, are
    ;; refused outright: there is nobody to hold the call for.
    (fn [w {:keys [kind prefix]}]
      (let [refused (get-in w [:a-person-or-their-agent-proposes :refused])]
@@ -184,7 +209,7 @@
    ;; the approve door's wall. A person passes; an agent that acts for a
    ;; person is HELD, and the Allow replays it as the person, so the
    ;; four-eyes wall reads the person who decided. An agent acting for
-   ;; nobody, and a row of this kind, are refused outright.
+   ;; nobody, and an outside principal, are refused outright.
    (fn [w {:keys [prefix noun shown]}]
      (let [refused (get-in w [:a-person-or-their-agent-approves :refused])
            shown (or shown (default-shown noun))]
@@ -432,6 +457,7 @@
   `:on-create` stay; the expanded birth step runs before its own."
   [rmap]
   (check! rmap)
+  (register-prefix! (get-in rmap [:outside-principal :prefix]))
   (let [{:keys [kind]} rmap
         {:keys [prefix guards shown words] :as op} (:outside-principal rmap)
         noun (:noun words)
