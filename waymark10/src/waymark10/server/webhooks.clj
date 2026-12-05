@@ -1301,7 +1301,8 @@
  {:entries (fn [eng]
              (when (contains? (inv/resources eng) :subscription)
                (map #(listen/from-subscription (:data %)) (active-subscriptions eng))))
-  :wake! wake-on-remote!})
+  :wake! wake-on-remote!
+  :kinds #{:subscription}})
 
 ;; ── the deliverer lifecycle (engine start!/stop!) ───────────────────
 

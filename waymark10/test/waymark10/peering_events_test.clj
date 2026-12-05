@@ -10,11 +10,13 @@
             [org.httpkit.server :as http]
             [waymark10.resource :as r]
             [waymark10.server.engine :as engine]
+            [waymark10.server.events :as bus]
             [waymark10.server.invoke :as inv]
             [waymark10.server.peer-calls :as peer-calls]
             [waymark10.server.peering.events :as peer-events]
             [waymark10.server.peering.remote :as remote]
             [waymark10.server.peers :as peers]
+            [waymark10.server.store :as store]
             [waymark10.server.store.memory :as memory]
             [waymark10.test.db]
             [waymark10.types :as t]
@@ -207,3 +209,109 @@
         (testing "the newest 10 000 are replayed, a batch at a time"
           (is (= 100 (count more)))
           (is (every? #(= "create" (:action %)) more) (pr-str (first more))))))))
+
+;; ── the listen set, reckoned on a change (R-14.2, R-14.3) ──────────────
+
+(defn- listen-hash [laptop lid]
+  (get-in (peers/peer-row laptop lid) [:data :listen_hash]))
+
+(defn- arrives?
+  "Does the laptop keep `h` as the listen_hash of `lid` in less than 5
+  seconds?"
+  [laptop lid h]
+  (let [until (+ (System/currentTimeMillis) 5000)]
+    (loop []
+      (cond
+        (= h (listen-hash laptop lid)) true
+        (<= until (System/currentTimeMillis)) false
+        :else (do (Thread/sleep 100) (recur))))))
+
+(defn- age!
+  "Peer `id` on `eng` last heard from ten minutes ago."
+  [eng id]
+  (let [st (:storage eng)]
+    (store/with-tx st
+      (fn [tx]
+        (let [row (store/load-row st tx :peer id {:for-update true})]
+          (store/maintain! :stamp st tx :peer id
+                           (assoc (:data row) :seen_at (str (.minusSeconds (Instant/now) 600)))
+                           (:next-flip-at row)))))))
+
+(defn- reckoning
+  "`f` while the hosted engine's dispatcher and its listen reckoner run,
+  and the laptop long-polls its calls whenever `polling` holds true."
+  [{:keys [hosted laptop lid]} polling f]
+  (let [d (bus/dispatcher hosted {:poll-ms 200})
+        l (remote/start-listener! hosted d)
+        stop (atom false)
+        poller (future (while (not @stop)
+                         (if @polling
+                           (try (remote/poll-once! laptop lid 1) (catch Exception _ nil))
+                           (Thread/sleep 100))))]
+    (try (f)
+         (finally (reset! stop true)
+                  (deref poller 5000 nil)
+                  (remote/stop-listener! l)
+                  (bus/stop! d)))))
+
+(defn- the-set-crosses-on-a-change [direct?]
+  (let [{:keys [hosted laptop lid] :as p} (paired direct?)
+        rcv (receiver!)]
+    (try
+      (reckoning p (atom (not direct?))
+        (fn []
+          (let [sub (subscribe! hosted (:url rcv))
+                want (peer-events/hash-of (peer-events/listen-set hosted "laptop"))]
+            (testing "a new subscription on laptop~ticket changes the laptop's listen_hash in less than 5 seconds"
+              (is (seq (peer-events/listen-set hosted "laptop")))
+              (is (arrives? laptop lid want)))
+            ;; the least time between two sends (R-14.3)
+            (Thread/sleep peer-events/listen-every-ms)
+            (inv/invoke! hosted :subscription (str (:id sub)) :pause {} {:principal colton})
+            (testing "the pause of the last subscription on the kind takes it out in the same time"
+              (is (= [] (peer-events/listen-set hosted "laptop")))
+              (is (arrives? laptop lid (peer-events/hash-of [])))))))
+      (finally (http/server-stop! (:server rcv))))))
+
+(deftest in-direct-mode-a-new-subscription-sends-the-listen-set
+  (the-set-crosses-on-a-change true))
+
+(deftest in-poll-mode-a-new-subscription-sends-the-listen-set-through-the-link
+  (the-set-crosses-on-a-change false))
+
+(deftest while-the-laptop-is-away-the-set-waits-and-crosses-when-it-polls-again
+  (let [{:keys [hosted laptop hid lid] :as p} (paired false)
+        rcv (receiver!)
+        polling (atom false)]
+    (try
+      (age! hosted hid)
+      (reckoning p polling
+        (fn []
+          (subscribe! hosted (:url rcv))
+          (let [want (peer-events/hash-of (peer-events/listen-set hosted "laptop"))]
+            (Thread/sleep 1500)
+            (testing "nothing crosses while the laptop is away"
+              (is (not= want (listen-hash laptop lid))))
+            (reset! polling true)
+            (testing "the set crosses once it polls again"
+              (is (arrives? laptop lid want))))))
+      (finally (http/server-stop! (:server rcv))))))
+
+(deftest a-peer-sets-its-own-listen-set-and-no-other
+  (let [{:keys [laptop lid]} (paired false)
+        other (str (:id (:row (inv/create! laptop :peer {:name "other" :mount true :serve false}
+                                            {:principal colton}))))
+        put! (fn [id]
+               (peer-calls/serve! laptop lid {:type "request" :method "PUT"
+                                              :path (str "/api/-/peers/" id "/listen")
+                                              :headers {"content-type" "application/json"}
+                                              :body (wire/write-json {:set [{:kind "ticket" :actions "*"}]
+                                                                      :hash "h1"})}))]
+    (testing "a PUT through the link, as peer:<id>, sets the listen set of that id"
+      (let [a (put! lid)]
+        (is (= 200 (:status a)) (pr-str a)))
+      (is (= "h1" (listen-hash laptop lid))))
+    (testing "and not the listen set of a different peer"
+      (let [a (put! other)]
+        (is (= 403 (:status a)) (pr-str a)))
+      (is (nil? (listen-hash laptop other))))))

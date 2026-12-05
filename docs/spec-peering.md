@@ -1560,13 +1560,28 @@ engine. The design filters at the source.
   jobs, quests and walkthroughs, and the refs of § 14.2. `actions` is a
   list of action names, or `*`.
 - **R-14.2** One function, `listen-set`, calculates it. Each feature
-  registers a contributor. The function runs when a contributing row
-  changes, and at boot.
+  registers a contributor, with the local kinds whose rows hold its
+  entries (`kinds`; `subscription` for webhooks). A thread on the
+  dispatcher hears those kinds: when a contributing row changes it
+  calculates the set for each live peer the engine mounts and sends it
+  (R-14.3). It calculates it again each minute, and before each long
+  poll of the frames.
 - **R-14.3** The local engine sends the listen set with
   `PUT /api/-/peers/{id}/listen` `{"set": […], "hash"}`. It sends it
-  only when the hash changes, at most one time each 10 seconds. The set
-  has at most 500 entries; the remote engine refuses a larger set with
-  413.
+  only when the hash changes, at most one time each 10 seconds; a set
+  held back by the 10 seconds is sent when they end, not dropped. The
+  set has at most 500 entries; the remote engine refuses a larger set
+  with 413. *The channel.* In direct mode the PUT goes signed to the
+  remote engine's url. In poll mode it goes through the link of § 2: the
+  same PUT, forwarded (R-2.4), so the remote engine's long poll takes it
+  and runs it as `peer:<id>`. The remote engine takes that request only
+  for the listen set of that same `<id>`, and refuses any other with
+  403. It is a protocol request, not a read of a kind: the serve scope
+  does not name it, and a serve scope with no kinds permits it. While the
+  remote engine is away (R-2.10) nothing is sent; the set is sent when it
+  polls again. The answer to the remote engine's `POST …/events` still
+  carries the set when its `listen_hash` is not current, as a second
+  way.
 - **R-14.4** The serving engine stores the listen set on its peer row
   (`listen`, engine-written, not logged). It sends a transition only
   when its kind and action are in the set *and* the serve grant permits
