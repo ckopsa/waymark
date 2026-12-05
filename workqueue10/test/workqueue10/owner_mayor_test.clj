@@ -13,6 +13,7 @@
             [waymark10.server.domains :as domains]
             [waymark10.server.engine :as engine]
             [waymark10.server.grants :as grants]
+            [waymark10.server.grants.owner-mayor :as om]
             [waymark10.server.invoke :as inv]
             [waymark10.server.mcp :as mcp]
             [waymark10.server.oidc :as oidc]
@@ -22,7 +23,8 @@
             [waymark10.server.store.memory :as memory]
             [waymark10.types :as t]
             [waymark10.wire :as wire]
-            [workqueue10.main :as main]))
+            [workqueue10.main :as main])
+  (:import (java.time Instant)))
 
 (def ^:private params
   {:owner "tim"
@@ -122,3 +124,67 @@
       (inv/invoke! eng :grant (str (:id g)) :revoke {} {:principal grants/approvals-actor}))
     (call eng who "waymark_discover" {})
     (is (= ["revoked"] (mapv #(name (:state %)) (grants-of eng who))))))
+
+;; ticket 327e6937: the mayor grant expired while a personal grant of the
+;; same delegate stood, and no request minted it again.
+
+(defn- seat-grants [eng who]
+  (filterv #(seq (str (get-in % [:data :seat]))) (grants-of eng who)))
+
+(defn- personal!
+  "A grant of `who`'s own that cites no seat, approved as an ask's is."
+  [eng who]
+  (inv/create! eng :grant {:audience (str (:id who))
+                           :scope [{:kind "org_plan" :actions ["write_brief"]}]}
+               {:principal grants/approvals-actor :mint? true}))
+
+(defn- ask-seat
+  "The seat discover names on the ask door for `who`, or nil."
+  [eng who]
+  (let [{:keys [ok text]} (call eng who "waymark_discover" {})]
+    (is ok text)
+    (get-in (wire/read-json text) [:doors :ask :seat :name])))
+
+(deftest an-expired-link-is-minted-again-beside-a-personal-grant
+  (let [eng (seeded)
+        who (delegate claude "tim")
+        mayor (named eng :seat "mayor")]
+    ;; the link as it stood: held for the client, ending in an hour
+    (is (@#'om/hold-for-client! eng mayor claude))
+    (inv/create! eng :grant {:audience (str (:id who)) :seat (str (:id mayor))
+                             :substitute false
+                             :expires_at (str (.plusSeconds (Instant/now) 3600))}
+                 {:principal grants/approvals-actor})
+    (personal! eng who)
+    (testing "while both stand, the delegate wears the seat grant"
+      (is (= "mayor" (ask-seat eng who)))
+      (is (= 1 (count (seat-grants eng who)))))
+    (let [later (assoc eng :now-fn (constantly (.plusSeconds (Instant/now) 7200)))]
+      (testing "once it expired, the next request mints a new one and wears it"
+        (is (= "mayor" (ask-seat later who)))
+        (let [gs (seat-grants later who)]
+          (is (= 2 (count gs)) (pr-str gs))
+          (is (= 1 (count (filter #(pos? (compare (str (get-in % [:data :expires_at]))
+                                                  (str ((:now-fn later)))))
+                                  gs)))
+              "one stands on the later clock: the new one")))
+      (testing "a seat grant that stands gets no second one"
+        (is (= "mayor" (ask-seat later who)))
+        (is (= 2 (count (seat-grants later who))))))))
+
+(deftest a-revoked-link-stays-revoked-beside-a-personal-grant
+  (let [eng (seeded)
+        who (delegate claude "tim")]
+    (call eng who "waymark_discover" {})
+    (inv/invoke! eng :grant (str (:id (first (grants-of eng who)))) :revoke {}
+                 {:principal grants/approvals-actor})
+    (personal! eng who)
+    (is (nil? (ask-seat eng who)))
+    (is (= ["revoked"] (mapv #(name (:state %)) (seat-grants eng who))))))
+
+(deftest another-clients-delegate-gets-no-seat-grant-beside-a-personal-grant
+  (let [eng (seeded)
+        who (delegate other "tim")]
+    (personal! eng who)
+    (is (nil? (ask-seat eng who)))
+    (is (empty? (seat-grants eng who)))))
