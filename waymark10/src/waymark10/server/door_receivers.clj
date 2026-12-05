@@ -13,6 +13,8 @@
             [waymark10.server.invoke :as inv]
             [waymark10.server.listen :as listen]
             [waymark10.server.members :as members]
+            [waymark10.server.peering.events :as peer-events]
+            [waymark10.server.peering.owner :as peer-owner]
             [waymark10.server.store :as store]
             [waymark10.server.wakes :as wakes]
             [waymark10.server.webhooks :as webhooks]
@@ -421,6 +423,68 @@
           (catch Exception x
             (warn! "could not resume subscription " (:id sub) ": "
                    (ex-message x))))))))
+
+;; ── remote kinds (docs/spec-peering.md R-14.1, piece 8) ──────────────
+
+(defn- seat-hears-remote?
+  "Does `seat` hear remote kind `k` (R-8.3, R-10.6): its scope names `k`
+  by name, and the owner rule of `k`'s peer admits it, as a sitter of a
+  seat its owner holds."
+  [eng seat k]
+  (boolean
+   (when-some [[pn _] (peer-owner/split k)]
+     (and (some #(= (str k) (some-> (:kind %) name)) (get-in seat [:data :scope]))
+          (when-some [peer (peer-owner/peer-named (peer-owner/finder eng) pn)]
+            (peer-owner/admits? peer {:principal {:type :agent :id (str "seat:" (:id seat))}
+                                      :seat-person (some-> (get-in seat [:data :owner]) str)}))))))
+
+(defn- remote-entry
+  "The listener entry of seat subscription `sub`, narrowed to the remote
+  kinds its seat hears; nil when it hears none, so a seat the peer does
+  not admit adds nothing to the listen set. A count receiver counts rows
+  this engine holds, so it hears no remote kind."
+  [eng sub]
+  (let [receiver (get-in sub [:data :receiver])
+        seat (stored-row eng :seat (str (:id receiver)))
+        e (listen/from-subscription (:data sub))
+        ks (when (and seat (not (contains? #{:retired :merged} (:state seat)))
+                      (nil? (:at_least receiver)) (nil? (:at_most receiver)))
+             (filterv #(seat-hears-remote? eng seat %) (map str (:kinds e))))]
+    (when (seq ks) (assoc e :kinds ks))))
+
+(defn- seat-subscriptions [eng]
+  (remove webhooks/walk-receiver? (door-rows eng)))
+
+(defn- seat-of-caller
+  "The seat id a remote transition's `peer_caller` names, or nil."
+  [t]
+  (some-> (get-in t [:peer-caller :seat]) str not-empty (str/replace-first #"^seat:" "")))
+
+(defn- wake-on-remote!
+  "Run what a local transition runs (`deliver!`) for each seat whose
+  subscription hears what a peer's frame gave; a skip is written as a
+  local one's. A gap is one `resync` wake (R-14.9). A seat that moved
+  the row through the peer does not wake on its own move. The
+  transition's id is the peer's, so no local log seq stands for it."
+  [eng {:keys [peer t gap] :as heard}]
+  (doseq [sub (seat-subscriptions eng)
+          :let [e (remote-entry eng sub)]
+          :when (and e (peer-events/hears-any? e heard))
+          :when (not= (str (get-in sub [:data :receiver :id])) (seat-of-caller t))]
+    (let [lt (if gap
+               {:id (str "resync:" peer ":" (:to gap))
+                :kind (some (set (:kinds gap)) (:kinds e))
+                :action "resync" :resource-id ""}
+               (assoc t :id (str "peer:" peer ":" (:id t))))]
+      (try
+        (deliver! eng sub lt)
+        (catch clojure.lang.ExceptionInfo x
+          (if (::skip (ex-data x)) (record-skip! eng sub x) (throw x)))))))
+
+(peer-events/register!
+ :seat
+ {:entries (fn [eng] (keep #(remote-entry eng %) (seat-subscriptions eng)))
+  :wake! wake-on-remote!})
 
 (defn- spec-of [eng]
   {:kind :subscription

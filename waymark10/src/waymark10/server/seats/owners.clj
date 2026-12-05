@@ -10,6 +10,7 @@
             [waymark10.guards :as g]
             [waymark10.server.delegation :as delegation]
             [waymark10.server.grants :as grants]
+            [waymark10.server.peering.owner :as peer-owner]
             [waymark10.server.roles :as roles]
             [waymark10.types :as t]))
 
@@ -41,11 +42,21 @@
           (t/principal {:id o :display o}))
         (:principal ctx))))
 
+(defn- admitted-remote?
+  "Does the owner rule of remote entry `e`'s peer admit `owner`
+  (docs/spec-peering.md R-10.6)? A remote kind is no door this engine
+  serves, so the owner's effective scope never names it."
+  [ctx owner e]
+  (boolean
+   (when-some [[pn _] (peer-owner/split (:kind e))]
+     (when-some [peer (peer-owner/peer-named (:find ctx) pn)]
+       (peer-owner/admits? peer {:principal owner})))))
+
 (g/defguard scope-inside-the-owners
   {:judges [:scope]
    :reads [:principal :member :domain :seat :grant :held_call :within :services]
    :vars [:owner :entries]
-   :open "The owner's effective scope is every door this engine serves but the ones a manager holds; a manager's is the whole engine."
+   :open "The owner's effective scope is every door this engine serves but the ones a manager holds; a manager's is the whole engine. A peer's kind is inside it when that peer's owner rule admits the owner."
    :explain "A seat's scope is never wider than its owner's own, and {owner} may not walk {entries}. Drop those entries, or ask a manager to open the seat."}
   [row inp ctx]
   (let [before (into #{} (map entry-shape) (get-in row [:data :scope]))
@@ -59,7 +70,9 @@
       (t/allow)
       (if-some [owner (seat-owner row ctx)]
         (let [eff (roles/effective-scope-in ctx owner)
-              past (remove (fn [e] (some #(delegation/entry-fits? e %) eff))
+              past (remove (fn [e] (if (peer-owner/remote? (:kind e))
+                                     (admitted-remote? ctx owner e)
+                                     (some #(delegation/entry-fits? e %) eff)))
                            added)]
           (if (seq past)
             (t/deny {:vars {:owner (str (:id owner))

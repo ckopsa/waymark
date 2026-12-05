@@ -151,15 +151,29 @@
   [entries]
   (attempts/sha256 (wire/write-json entries)))
 
+(defn caller-addresses
+  "The addresses the caller of remote transition `t` answers to: the
+  principal of its `peer_caller`, and `seat:<id>` of its seat. Empty
+  when the move did not come through this peer (ticket 444b3564)."
+  [t]
+  (let [{:keys [principal seat]} (:peer-caller t)
+        seat (some-> seat text not-empty)]
+    (cond-> #{}
+      (some-> principal text not-empty) (conj (text principal))
+      seat (conj (if (str/starts-with? seat "seat:") seat (str "seat:" seat))))))
+
 (defn hears?
   "Does listener `entry` hear the remote transition `t`? It must name
   `t`'s kind; then its kinds, actions, from, to and ids are judged, and
-  its filter, domains and skipped actors are not: they read a row or an
-  actor this engine does not hold."
+  its skipped actors on the frame's `peer_caller` (ticket 444b3564): a
+  caller of this engine who moved the row through the peer. Its filter
+  and domains are not judged here: they read a row this engine does not
+  hold."
   [entry t]
   (boolean
    (and (some #(= (:kind t) %) (listed (:kinds entry)))
-        (listen/matches? nil (select-keys entry [:kinds :actions :from :to :ids]) t))))
+        (listen/matches? nil (select-keys entry [:kinds :actions :from :to :ids]) t)
+        (not (some (set (listed (:skip_actors entry))) (caller-addresses t))))))
 
 (defn hears-any?
   "Does listener `entry` hear `heard`: the transition of {:t}, or a kind
@@ -254,11 +268,26 @@
       (when (and (seq w) (<= (bytes-of w) (long wake-bytes)))
         w))))
 
+(defn- caller-of
+  "R-9.2: the caller `t` was moved for when it came through peer `row`
+  (its actor is peer:<id>), as the log keeps `peer_caller`, without this
+  engine's own name for the other engine; else nil. A move that did not
+  come through this peer names no actor of this engine (ticket 444b3564)."
+  [row t]
+  (let [a (:actor t)
+        at (fn [m k] (or (get m k) (get m (name k))))
+        pc (when (map? a) (at a :peer_caller))]
+    (when (and (map? pc) (= (str "peer:" (:id row)) (str (at a :id))))
+      (not-empty (into {}
+                       (keep (fn [k] (when-some [v (some-> (at pc k) text not-empty)] [k v])))
+                       [:principal :seat :acts_for :sitting])))))
+
 (defn- frame-of
   "Transition `t` as the frame of R-14.5 when the listen set `idx` names
   its kind and action and `vis`, the serve grant, reads its row; else
-  nil. With `wake?` its wake fields are read."
-  [eng vis idx t wake?]
+  nil. With `wake?` its wake fields are read. A move that came through
+  peer `row` carries its `peer_caller`."
+  [eng row vis idx t wake?]
   (let [kind (text (:kind t))
         id (text (:resource-id t))
         want (get idx kind)]
@@ -269,7 +298,8 @@
       (let [f (cond-> {:seq (:id t) :kind kind :id id :action (text (:action t))
                        :from (text (:from-state t)) :to (text (:to-state t))
                        :at (some-> (instant-of (:at t)) str)}
-                (some? (:version t)) (assoc :version (text (:version t))))
+                (some? (:version t)) (assoc :version (text (:version t)))
+                (some? (caller-of row t)) (assoc :peer_caller (caller-of row t)))
             w (when wake? (wake-of eng vis kind id (:fields want)))
             f (cond-> f w (assoc :wake w))]
         (if (<= (bytes-of f) (long frame-bytes)) f (dissoc f :wake))))))
@@ -285,7 +315,7 @@
           kept (java.util.ArrayDeque.)]
       (loop [c start]
         (let [batch (store/with-tx st #(store/transitions st % {:since c} {:limit 200 :settled true}))]
-          (doseq [t batch :when (frame-of eng vis idx t false)]
+          (doseq [t batch :when (frame-of eng nil vis idx t false)]
             (.addLast kept (:id t))
             (when (< (inc (long replay-frames)) (.size kept))
               (.removeFirst kept)))
@@ -322,13 +352,13 @@
                             (if (or (and at (.isBefore at cutoff))
                                     (and floor (<= (long (:id t)) (long floor))))
                               [(:id t) out
-                               (if-some [f (frame-of eng vis idx t false)]
+                               (if-some [f (frame-of eng row vis idx t false)]
                                  (-> (or gap {:from c :kinds (sorted-set)})
                                      (assoc :to (:id t))
                                      (update :kinds conj (:kind f)))
                                  gap)
                                false]
-                              (if-some [f (frame-of eng vis idx t true)]
+                              (if-some [f (frame-of eng row vis idx t true)]
                                 [(:id t) (conj out f) gap false]
                                 [(:id t) out gap false])))))
                       [cursor out gap false] batch)]
@@ -466,7 +496,8 @@
                  :action (text (:action f)) :from-state (text (:from f)) :to-state (text (:to f))
                  :at (text (:at f))}
           (:version f) (assoc :version (text (:version f)))
-          (map? (:wake f)) (assoc :wake (:wake f)))}))
+          (map? (:wake f)) (assoc :wake (:wake f))
+          (map? (:peer_caller f)) (assoc :peer-caller (:peer_caller f)))}))
 
 (defonce ^:private locks
   ;; peer id → the lock its wakes run under
