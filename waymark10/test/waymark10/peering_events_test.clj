@@ -190,3 +190,20 @@
         (is (peers/ok? a) (pr-str a)))
       (is (= ["close"] (mapv :action (bodies rcv))))
       (finally (http/server-stop! (:server rcv))))))
+
+(deftest ten-thousand-and-one-frames-behind-the-cursor-make-a-gap
+  (let [{:keys [laptop lid]} (paired true)]
+    (peer-events/listen! laptop lid [{:kind "ticket" :actions "*"}] nil)
+    (let [[row vis] (serving laptop lid)
+          start (:cursor (peer-events/frames-after laptop row vis nil (Instant/now)))]
+      (dotimes [i 10001]
+        (inv/create! laptop :ticket {:title (str "Row " i)} {:principal colton}))
+      (let [[row vis] (serving laptop lid)
+            {:keys [frames]} (peer-events/frames-after laptop row vis start (Instant/now))
+            [g & more] frames]
+        (testing "the oldest frame past the newest 10 000 is not replayed: one gap mark stands for it (R-14.8)"
+          (is (= ["ticket"] (get-in g [:gap :kinds])) (pr-str g))
+          (is (<= start (get-in g [:gap :from]) (get-in g [:gap :to])) (pr-str g)))
+        (testing "the newest 10 000 are replayed, a batch at a time"
+          (is (= 100 (count more)))
+          (is (every? #(= "create" (:action %)) more) (pr-str (first more))))))))

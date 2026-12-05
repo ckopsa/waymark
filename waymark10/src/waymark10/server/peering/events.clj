@@ -19,9 +19,9 @@
   THE CURSOR AND THE GAP (R-14.7 to R-14.9). The mounting engine keeps
   one cursor for each peer, the last log seq of the other engine that it
   read, and acknowledges it in its next request. A transition that
-  crosses but is older than 24 hours is not replayed: one gap mark
-  stands for all of them, and each contributor on a kind in it wakes one
-  time, with `resync`.
+  crosses but is older than 24 hours, or older than the newest 10 000
+  that cross, is not replayed: one gap mark stands for all of them, and
+  each contributor on a kind in it wakes one time, with `resync`.
 
   WHAT THE MOUNTING ENGINE STORES (R-14.10, R-14.11) is the frame, in
   `peer_event`, until its wakes ran; a frame no contributor hears is not
@@ -60,6 +60,8 @@
 (def wake-bytes "The most bytes of one frame's `wake` (R-14.5)." 256)
 
 (def replay-hours "How far back a replay reaches; past it, a gap (R-14.8)." 24)
+
+(def replay-frames "The most frames a replay carries; past them, a gap (R-14.8)." 10000)
 
 (def max-waiting "The most frames waiting for one peer here (R-14.11)." 5000)
 
@@ -272,20 +274,42 @@
             f (cond-> f w (assoc :wake w))]
         (if (<= (bytes-of f) (long frame-bytes)) f (dissoc f :wake))))))
 
+(defn- replay-floor
+  "The newest seq after `start` whose transition crosses, as `vis` reads
+  it through the listen set `idx`, but lies past the newest 10 000 that
+  cross (R-14.8); nil when no more than 10 000 cross. The log is read
+  only when it holds more than 10 000 transitions after `start`."
+  [eng vis idx start]
+  (when (< (long replay-frames) (- (long (head eng)) (long start)))
+    (let [st (:storage eng)
+          kept (java.util.ArrayDeque.)]
+      (loop [c start]
+        (let [batch (store/with-tx st #(store/transitions st % {:since c} {:limit 200 :settled true}))]
+          (doseq [t batch :when (frame-of eng vis idx t false)]
+            (.addLast kept (:id t))
+            (when (< (inc (long replay-frames)) (.size kept))
+              (.removeFirst kept)))
+          (if (= 200 (count batch))
+            (recur (:id (last batch)))
+            (when (< (long replay-frames) (.size kept))
+              (.peekFirst kept))))))))
+
 (defn frames-after
   "The next batch for peer `row` after log seq `after`, or after the
   cursor it keeps (R-14.5 to R-14.8), as `vis`, its serve grant, reads
   this engine's log at `now` → {:frames […] :cursor seq}: at most 100
   frames, and `cursor` the last seq read, which the other engine
   acknowledges next. A transition that crosses but is older than 24
-  hours is not sent: one gap mark, {\"gap\": {from, to, kinds}}, comes
-  first in its place. With no cursor, an empty listen set or no serve
-  grant, nothing crosses and the cursor is the newest seq."
+  hours, or older than the newest 10 000 that cross, is not sent: one
+  gap mark, {\"gap\": {from, to, kinds}}, comes first in its place. With
+  no cursor, an empty listen set or no serve grant, nothing crosses and
+  the cursor is the newest seq."
   [eng row vis after ^Instant now]
   (let [st (:storage eng)
         idx (listening row)
         cutoff (.minusSeconds now (* 3600 (long replay-hours)))
-        start (or (seq-of after) (seq-of (get-in row [:data :cursor])))]
+        start (or (seq-of after) (seq-of (get-in row [:data :cursor])))
+        floor (when (and start vis (seq idx)) (replay-floor eng vis idx start))]
     (if (or (nil? start) (nil? vis) (empty? idx))
       {:frames [] :cursor (head eng)}
       (loop [cursor start out [] gap nil]
@@ -295,7 +319,8 @@
                         (if (<= (long batch-frames) (count out))
                           (reduced [c out gap true])
                           (let [at (instant-of (:at t))]
-                            (if (and at (.isBefore at cutoff))
+                            (if (or (and at (.isBefore at cutoff))
+                                    (and floor (<= (long (:id t)) (long floor))))
                               [(:id t) out
                                (if-some [f (frame-of eng vis idx t false)]
                                  (-> (or gap {:from c :kinds (sorted-set)})
