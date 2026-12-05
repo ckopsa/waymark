@@ -17,9 +17,12 @@
 
   THE MERGE (R-4.4 to R-4.7). `merged` adds each mounted peer's kinds to
   the well-known document under `{peer}~`, as the caller's grant admits
-  them; router.clj calls it one time, in `well-known`. A dark power is
-  kept in memory from `hello` (R-4.12), never in the publication."
+  them; router.clj calls it one time, in `well-known`. `ask-merged` adds
+  their ask vocabulary to discover's `doors.ask`, and `powers-merged`
+  their tools to waymark_powers' document. A dark power is kept in
+  memory from `hello` (R-4.12), never in the publication."
   (:require [clojure.string :as str]
+            [waymark10.server.grants :as grants]
             [waymark10.server.invoke :as inv]
             [waymark10.server.peers :as peers]
             [waymark10.server.problems :as p]
@@ -268,3 +271,62 @@
   [eng vis doc]
   (let [now (now-of eng)]
     (reduce #(with-peer %1 vis now %2) doc (mounted eng))))
+
+;; ── the ask vocabulary and the powers ─────────────────────────────────
+
+(defn- prefixed
+  "Map `m` with each key under `{pn}~`."
+  [pn m]
+  (into {} (map (fn [[k v]] [(str pn "~" (text k)) v])) m))
+
+(defn ask-merged
+  "R-4.5: discover's ask vocabulary {:powers :constraints :globs} with
+  each mounted peer's `doors.ask` powers, constraints and
+  glob_constraints under `{peer}~`. The anchor and the seat stay this
+  engine's; mcp/surface.clj's `ask-door` is the one call."
+  [eng {:keys [powers constraints globs]}]
+  (reduce (fn [acc [row pub]]
+            (let [pn (str (get-in row [:data :name]))
+                  ask (get-in pub [:discovery :doors :ask])]
+              (-> acc
+                  (update :powers #(vec (sort (distinct (into % (map (fn [tk] (str pn "~" (text tk))))
+                                                              (:powers ask))))))
+                  (update :constraints into (prefixed pn (:constraints ask)))
+                  (update :globs into (prefixed pn (:glob_constraints ask))))))
+          {:powers (vec powers)
+           :constraints (into (sorted-map) constraints)
+           :globs (into (sorted-map) globs)}
+          (mounted eng)))
+
+(defn- remote-power
+  "Power entry `e` of peer `pn` as this engine lists it: its href through
+  the peer, and each power token it names under `{pn}~`."
+  [pn e]
+  (let [pre #(some->> % text (str pn "~"))]
+    (cond-> (remote-names e pn #{})
+      (some? (:capability e)) (update :capability pre)
+      (some? (:token e)) (update :token pre)
+      (sequential? (:powers e))
+      (update :powers (partial mapv #(cond-> % (some? (:capability %)) (update :capability pre)))))))
+
+(defn powers-merged
+  "R-4.12: waymark_powers' document `doc`, as `vis` reads it, with each
+  tool of each mounted peer whose `{peer}~` power `vis` holds, named
+  `{peer}~tool`; a dark one is listed with available false and its
+  reason (`lit`). mcp/surface.clj's `powers` is the one call."
+  [eng vis doc]
+  (reduce (fn [doc [row pub]]
+            (let [pn (str (get-in row [:data :name]))]
+              (reduce (fn [doc [sect tool e]]
+                        (let [e' (remote-power pn e)
+                              tokens (remove nil? (list* (:capability e') (:token e')
+                                                         (map :capability (:powers e'))))]
+                          (if (some #(grants/capability-entry vis %) tokens)
+                            (assoc-in doc [sect (str pn "~" (text tool))] (lit row tool e'))
+                            doc)))
+                      doc
+                      (for [sect [:links :actions]
+                            [tool e] (get-in pub [:powers sect])
+                            :when (map? e)]
+                        [sect tool e]))))
+          doc (mounted eng)))

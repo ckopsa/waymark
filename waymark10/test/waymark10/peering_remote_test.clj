@@ -153,6 +153,39 @@
     (is (zero? moves) "no publication, so no log entry")
     (is (= hash0 (get-in (row) [:data :surface_hash])))))
 
+(deftest a-remote-power-reaches-the-ask-and-the-powers
+  (let [{:keys [hosted hid]} (served-pair)
+        row #(peers/peer-row hosted hid)
+        pub (-> (publication ["mail__read"] "serving")
+                (assoc-in [:discovery :doors :ask] {:powers ["mail.read"]
+                                                    :constraints {"mail.read" ["folder"]}
+                                                    :glob_constraints {"mail.read" ["folder"]}})
+                (update-in [:powers :links "mail__read"] assoc
+                           :capability "mail.read" :href "/api/-/gate/mail__read"))
+        doc {:links {} :actions {}}
+        vis {:surface {"laptop~mail.read" {}}}
+        listed #(get-in (surface/powers-merged hosted vis doc) [:links "laptop~mail__read"])]
+    (is (= "mirrored" (:outcome (surface/publish! hosted (row) pub (Instant/now)))))
+    (testing "doors.ask names the laptop's vocabulary under laptop~ (R-4.5)"
+      (let [ask (surface/ask-merged hosted {:powers ["email.read"] :constraints {} :globs {}})]
+        (is (= ["email.read" "laptop~mail.read"] (:powers ask)))
+        (is (= ["folder"] (get (:constraints ask) "laptop~mail.read")))
+        (is (= ["folder"] (get (:globs ask) "laptop~mail.read")))))
+    (testing "a held laptop power is listed under laptop~, through the peer"
+      (let [e (listed)]
+        (is (= "laptop~mail.read" (:capability e)) (pr-str e))
+        (is (= "/api/-/via/laptop/-/gate/mail__read" (:href e)))
+        (is (true? (:available e)))))
+    (testing "a caller who holds no laptop power sees none of its tools"
+      (is (= doc (surface/powers-merged hosted {:surface {}} doc))))
+    (testing "a dark laptop power reads available false, with its reason (R-4.12)"
+      (swap! peers/dark assoc hid #{"mail__read"})
+      (try
+        (let [e (listed)]
+          (is (false? (:available e)))
+          (is (= "The server of this power on laptop is dark." (:reason e))))
+        (finally (swap! peers/dark dissoc hid))))))
+
 (deftest a-changed-surface-is-one-logged-move
   (let [{:keys [hosted hid]} (served-pair)
         row #(peers/peer-row hosted hid)
