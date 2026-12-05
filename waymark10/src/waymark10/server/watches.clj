@@ -493,8 +493,11 @@
       (inbox/cue-note cue (first (:actions cue)) row))))
 
 (defn- item [eng rdef row entry watch cue vis]
-  (let [k (text (:kind rdef))]
-    {:id (str (:id row))
+  (let [k (text (:kind rdef))
+        ;; what holds the row, as its waiting_on says it (ticket 63fe84d7)
+        why (some-> (get-in entry [:waiting_on :note]) str not-empty)]
+    (cond->
+     {:id (str (:id row))
      :kind k
      :state (text (:state row))
      :summary (or (some-> (:title cue) str not-empty)
@@ -507,7 +510,8 @@
                (when (seq (:states cue)) (some-> (first (:actions cue)) text not-empty)))
      :since (some-> (get-in entry [:waiting_on :since :at]) str)
      :watch {:id (str (:id watch)) :name (get-in watch [:data :name])}
-     :rank (rank cue k)}))
+     :rank (rank cue k)}
+      why (assoc :why why))))
 
 (defn- matches
   "Every row one cue of one watch holds, as items."

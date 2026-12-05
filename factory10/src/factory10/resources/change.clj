@@ -1821,9 +1821,10 @@
                            "parked" "The bench refused this head for good"
                            "held" "Its ticket merges after tickets that are not done yet, or it touches an open org plan's lane"
                            "person" "A person merges it on GitHub: the house does not merge this repository, and nobody is asked here"
+                           "paths_unknown" "Waits until the paths it touches are known"
                            "org_plan_waits_go_live" "An org plan not yet live names it: only its owner's go_live merges it"
                            "org_plan_retired" "A retired org plan names it or bore it: it is never merged"}}}
-     [:maybe [:enum "front" "behind" "red" "interrupted" "conflicted" "draft" "parked" "held" "person" "org_plan_waits_go_live" "org_plan_retired"]]]
+     [:maybe [:enum "front" "behind" "red" "interrupted" "conflicted" "draft" "parked" "held" "person" "paths_unknown" "org_plan_waits_go_live" "org_plan_retired"]]]
     [:line_reason {:optional true
                    :examples ["GitHub says it cannot merge"]
                    :x-display
@@ -2204,7 +2205,7 @@
              [:line_place {:optional true :x-display {:hidden true}}
               [:maybe [:int {:min 1}]]]
              [:line_why {:optional true :x-display {:hidden true}}
-              [:maybe [:enum "front" "behind" "red" "interrupted" "conflicted" "draft" "parked" "held" "person" "org_plan_waits_go_live" "org_plan_retired"]]]
+              [:maybe [:enum "front" "behind" "red" "interrupted" "conflicted" "draft" "parked" "held" "person" "paths_unknown" "org_plan_waits_go_live" "org_plan_retired"]]]
              [:line_reason {:optional true :x-display {:hidden true}}
               [:maybe [:string {:max 500}]]]]
      :waives #{:edit-shape}

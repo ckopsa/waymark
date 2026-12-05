@@ -621,9 +621,10 @@
 (defn person-marks
   "The mark of every change a person merges: one in a repository a
   person merges on GitHub (`person-merges-on-github?`) → {:line_why
-  \"person\"}, and one in a house-merged repository that touches a path
-  its policy keeps for a person (`person-path`) → the same, with that
-  path in its `line_reason`."
+  \"person\"} (`pp/review-reason` its reason), and one in a house-merged
+  repository that touches a path its policy keeps for a person
+  (`person-path`) → the same, with that path in its `line_reason`.
+  Unknown paths are a fact's wait: `paths_unknown`."
   [changes by-repo]
   (into {}
         (keep (fn [c]
@@ -631,12 +632,14 @@
                       path (when (house-pass-merges? policy) (pp/person-path c policy))]
                   (cond
                     (person-merges-on-github? policy)
-                    [(str (:id c)) {:line_why "person"}]
+                    [(str (:id c)) (if-some [why (pp/review-reason c)]
+                                     {:line_why "person" :line_reason why}
+                                     {:line_why "person"})]
                     path
                     [(str (:id c)) {:line_why "person"
                                     :line_reason (pp/person-path-reason path)}]
                     (and (house-pass-merges? policy) (pp/paths-unknown? c policy))
-                    [(str (:id c)) {:line_why "person"
+                    [(str (:id c)) {:line_why "paths_unknown"
                                     :line_reason pp/paths-unknown-reason}]))))
         changes))
 
@@ -1873,7 +1876,7 @@
 (def line-whys
   "Every word `line_why` may carry."
   ["front" "behind" "red" "interrupted" "conflicted" "draft" "parked" "held"
-   "person" "org_plan_waits_go_live" "org_plan_retired"])
+   "person" "paths_unknown" "org_plan_waits_go_live" "org_plan_retired"])
 
 (def ^:private reason-chars 500)
 
