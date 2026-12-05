@@ -202,9 +202,11 @@
     (is (thrown-with-msg? Exception #"makes already"
                           (op/expand (assoc-in thing [:outside-principal :guards]
                                                {:approve {:after [(op/guard words :the-creator-does-not-decide)]}})))))
-  (testing "what piece 1 does not build refuses rather than expanding wrong"
-    (is (thrown-with-msg? Exception #"not built"
-                          (op/expand (assoc-in thing [:outside-principal :decider] :owner-bounded))))))
+  (testing "a decider or an author the key does not know refuses rather than expanding wrong"
+    (is (thrown-with-msg? Exception #"no decider"
+                          (op/expand (assoc-in thing [:outside-principal :decider] :whoever))))
+    (is (thrown-with-msg? Exception #"no author"
+                          (op/expand (assoc-in thing [:outside-principal :scope :author] :whoever))))))
 
 (deftest the-registry-leaves-other-kinds-alone
   (is (= {:kind :other} (declaration/expand-keys {:kind :other}))))
@@ -247,6 +249,100 @@
       (let [v (judged proposes nil an-agent)]
         (is (t/deny? v))
         (is (nil? (get-in v [:evidence :refused])))))))
+
+;; ── a scope a person writes, :when and the owner's bound (piece 3) ─────
+
+(def ^:private served-fields
+  [[:name :string]
+   [:serve {:optional true} [:maybe :boolean]]
+   [:serve_scope {:optional true} [:maybe :any]]])
+
+(def ^:private served
+  {:kind :served
+   :schema (into [:map] served-fields)
+   :create-schema (into [:map] served-fields)
+   :outside-principal {:prefix "served:"
+                       :scope {:field :serve_scope :author :person}
+                       :grant :serve_grant
+                       :when :serve
+                       :decider :owner-bounded
+                       :words words}})
+
+(def ^:private colton {:id "colton" :type :human :display "Colton"})
+
+(defn- holding
+  "A ctx whose caller is `p`, holding one live grant of `scope`."
+  [p scope]
+  {:principal p
+   :find (fn [kind q _]
+           (when (and (= :grant kind) (= (:id p) (:audience q)))
+             [{:id "g-own" :state :accepted :data {:scope scope}}]))})
+
+(def ^:private tickets [{:kind "ticket" :actions ["read" "edit"]}])
+
+(deftest a-person-scoped-kind-expands
+  (let [x (op/expand served)]
+    (is (= #{:approve :pause :resume :restate :retire} (set (keys (:actions x)))))
+    (is (= [:a-person-or-their-agent-approves :serve-scope-within-owner]
+           (mapv :name (get-in x [:actions :approve :guards]))))
+    (is (= [:name :serve :serve_scope :serve_grant :widened_by :created_by :allowed_by :approved_by]
+           (mapv first (entries (:schema x)))))
+    (testing "a row whose :when is off is born live; one with it on is proposed (R-1.19)"
+      (is (= :live (:state ((:on-create x) {:state :proposed :data {:name "laptop"}} {:principal colton}))))
+      (is (= :proposed (:state ((:on-create x) {:state :proposed :data {:name "laptop" :serve true}}
+                                               {:principal colton})))))
+    (testing "the scope field is the kind's own: a kind that leaves it out refuses"
+      (is (thrown-with-msg? Exception #"declare it in :schema"
+                            (op/expand (assoc served :schema [:map [:name :string] [:serve :boolean]])))))))
+
+(deftest the-owner-approves-within-their-grant
+  (let [x (op/expand served)
+        [approves within] (get-in x [:actions :approve :guards])
+        row (fn [scope] {:id "s1" :state :proposed
+                         :data {:name "laptop" :serve true :serve_scope scope :created_by "colton"}})
+        ctx (holding colton tickets)]
+    (testing "the creator approves their own peer, within their grant (R-10.8)"
+      (is (t/allow? (judged approves (row [{:kind "ticket" :actions ["read"]}]) colton)))
+      (is (t/allow? ((:check within) (row [{:kind "ticket" :actions ["read"]}]) {} ctx))))
+    (testing "a serve scope wider than the approver's grant is refused at approve"
+      (is (t/deny? ((:check within) (row [{:kind "ticket" :actions ["read" "delete"]}]) {} ctx)))
+      (is (t/deny? ((:check within) (row [{:kind "member" :actions ["read"]}]) {} ctx))))
+    (testing "audience engine falls back to four-eyes"
+      (let [r (assoc-in (row [{:kind "member" :actions ["read"]}]) [:data :audience] "engine")]
+        (is (t/deny? ((:check within) r {} ctx)))
+        (is (t/allow? ((:check within) r {} (holding {:id "sam" :type :human} []))))))))
+
+(deftest restate-widens-to-proposed-and-narrows-at-once
+  (let [x (op/expand served)
+        restate (get-in x [:actions :restate :handler])
+        moves (atom [])
+        ctx {:principal colton
+             :create (fn [_ _] (swap! moves conj :create) {:row {:id "g2"}})
+             :invoke (fn [_ id action _ _] (swap! moves conj [action id]) nil)
+             :read (fn [_ id] (when (= "g1" id) {:id "g1" :state :accepted :data {:scope tickets}}))}
+        live {:id "s1" :state :live
+              :data {:name "laptop" :serve true :serve_grant "g1" :serve_scope tickets}}]
+    (testing "a wider scope moves to proposed and writes what is new to widened_by (R-1.18)"
+      (let [r (restate live {:serve_scope (conj tickets {:kind "member" :actions ["read"]})} ctx)]
+        (is (= :proposed (:state r)))
+        (is (= ["member"] (mapv :kind (get-in r [:data :widened_by]))))
+        (is (= "g1" (get-in r [:data :serve_grant])))
+        (is (empty? @moves))))
+    (testing "a narrower scope applies at once and narrows the grant"
+      (let [r (restate live {:serve_scope [{:kind "ticket" :actions ["read"]}]} ctx)]
+        (is (= :live (:state r)))
+        (is (= "g2" (get-in r [:data :serve_grant])))
+        (is (= [:create [:accept "g2"] [:revoke "g1"]] @moves))))
+    (testing "serve turned on from off is wider; turned off revokes the grant"
+      (reset! moves [])
+      (let [off (assoc live :data {:name "laptop" :serve false})
+            r (restate off {:serve true :serve_scope tickets} ctx)]
+        (is (= :proposed (:state r)))
+        (is (= tickets (get-in r [:data :widened_by]))))
+      (let [r (restate live {:serve false} ctx)]
+        (is (= :live (:state r)))
+        (is (nil? (get-in r [:data :serve_grant])))
+        (is (= [[:revoke "g1"]] @moves))))))
 
 (deftest stale-caller-still-refuses-a-peer
   (is (not (mirror/stale-caller? {:principal a-peer})))
