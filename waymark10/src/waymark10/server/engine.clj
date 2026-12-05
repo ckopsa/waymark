@@ -417,6 +417,13 @@
   [eng]
   (true? (:clone? eng)))
 
+(defn route-sets
+  "The assembled modules' route sets, as `handler` hands them to the
+  router. mcp/wire's `door` assembles with the same ones, so the MCP
+  tools and the HTTP API reach the same routes (spec-peering R-5.9)."
+  [eng]
+  (modules/route-sets eng (:modules eng)))
+
 (defn handler
   "The ring handler for an engine: core's routes plus the assembled
   modules'. THIS is where the two halves of the module table meet —
@@ -427,7 +434,7 @@
     ;; unclaimed: the claim page and the well-known door, 503 for the
     ;; rest, and this handler again once the owner is known
     (claim/handler eng handler)
-    (router/handler eng (modules/route-sets eng (:modules eng)))))
+    (router/handler eng (route-sets eng))))
 
 (defn ensure-default-calendar!
   "[business-days-no-calendar] (docs/spec-calendar-time.md §3, §7), at
