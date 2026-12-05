@@ -314,24 +314,28 @@
       (update :powers (partial mapv #(cond-> % (some? (:capability %)) (update :capability pre)))))))
 
 (defn powers-merged
-  "R-4.12: waymark_powers' document `doc`, as `vis` reads it, with each
-  tool of each mounted peer whose `{peer}~` power `vis` holds, named
+  "R-4.12: waymark_powers' document `doc`, as `principal` with `vis`
+  reads it, with each tool of each mounted peer whose `{peer}~` power
+  `vis` holds and whose owner rule admits the caller (R-10.6), named
   `{peer}~tool`; a dark one is listed with available false and its
   reason (`lit`). mcp/surface.clj's `powers` and routes/gate.clj's
   GET /api/-/gate are its two calls, so the two surfaces agree."
-  [eng vis doc]
-  (reduce (fn [doc [row pub]]
-            (let [pn (str (get-in row [:data :name]))]
-              (reduce (fn [doc [sect tool e]]
-                        (let [e' (remote-power pn e)
-                              tokens (remove nil? (list* (:capability e') (:token e')
-                                                         (map :capability (:powers e'))))]
-                          (if (some #(grants/capability-entry vis %) tokens)
-                            (assoc-in doc [sect (str pn "~" (text tool))] (lit row tool e'))
-                            doc)))
-                      doc
-                      (for [sect [:links :actions]
-                            [tool e] (get-in pub [:powers sect])
-                            :when (map? e)]
-                        [sect tool e]))))
-          doc (mounted eng)))
+  [eng vis principal doc]
+  (let [caller (owner/caller-of eng principal vis)]
+    (reduce (fn [doc [row pub]]
+              (let [pn (str (get-in row [:data :name]))]
+                (if-not (owner/admits? row caller)
+                  doc
+                  (reduce (fn [doc [sect tool e]]
+                            (let [e' (remote-power pn e)
+                                  tokens (remove nil? (list* (:capability e') (:token e')
+                                                             (map :capability (:powers e'))))]
+                              (if (some #(grants/capability-entry vis %) tokens)
+                                (assoc-in doc [sect (str pn "~" (text tool))] (lit row tool e'))
+                                doc)))
+                          doc
+                          (for [sect [:links :actions]
+                                [tool e] (get-in pub [:powers sect])
+                                :when (map? e)]
+                            [sect tool e])))))
+            doc (mounted eng))))

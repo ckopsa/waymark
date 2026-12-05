@@ -723,9 +723,10 @@
 
 (defn powers
   "waymark_powers' answer: gate-proxy's affordance document for `vis`,
-  with each mounted peer's tools it holds under `{peer}~` (R-4.12)."
-  [eng gate-rpc vis]
-  (peer-surface/powers-merged eng vis (gate/affordances-for gate-rpc vis)))
+  with each mounted peer's tools it holds under `{peer}~` (R-4.12),
+  as the owner rule admits `principal` (R-10.6)."
+  [eng gate-rpc vis principal]
+  (peer-surface/powers-merged eng vis principal (gate/affordances-for gate-rpc vis)))
 
 (defn kind-schema
   "The published schema, then the doors. The schema half is the real

@@ -164,7 +164,7 @@
                            :capability "mail.read" :href "/api/-/gate/mail__read"))
         doc {:links {} :actions {}}
         vis {:surface {"laptop~mail.read" {}}}
-        listed #(get-in (surface/powers-merged hosted vis doc) [:links "laptop~mail__read"])]
+        listed #(get-in (surface/powers-merged hosted vis colton doc) [:links "laptop~mail__read"])]
     (is (= "mirrored" (:outcome (surface/publish! hosted (row) pub (Instant/now)))))
     (testing "doors.ask names the laptop's vocabulary under laptop~ (R-4.5)"
       (let [ask (surface/ask-merged hosted {:powers ["email.read"] :constraints {} :globs {}})]
@@ -177,7 +177,9 @@
         (is (= "/api/-/via/laptop/-/gate/mail__read" (:href e)))
         (is (true? (:available e)))))
     (testing "a caller who holds no laptop power sees none of its tools"
-      (is (= doc (surface/powers-merged hosted {:surface {}} doc))))
+      (is (= doc (surface/powers-merged hosted {:surface {}} colton doc))))
+    (testing "a second member with the same grant does not see the owner's laptop power (R-10.6)"
+      (is (= doc (surface/powers-merged hosted vis sam doc))))
     (testing "a dark laptop power reads available false, with its reason (R-4.12)"
       (swap! peers/dark assoc hid #{"mail__read"})
       (try
