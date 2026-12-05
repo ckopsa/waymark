@@ -148,7 +148,8 @@
        "sessions are untouched. If your harness gives you a session id "
        "of your own, pass it as `session` — it pairs this wake's "
        "sitting with this run, so the hook that reports what you spent "
-       "closes yours and not another run's. "
+       "closes yours and not another run's. When an answer carries "
+       "`inbox_hint`, call waymark_inbox to read what is new. "
        "\n\n"
        "IF YOUR GRANT CITES A SEAT AND YOU DID NOT SIT WITH A KEY, "
        "read doors.ask.seat FIRST, before anything else you do: it "
@@ -605,8 +606,8 @@
   advertised the key would be a tool list that leaked which seats
   exist."
   [discover-tool schema-tool query-tool get-tool invoke-tool pursue-tool
-   history-tool resolve-tool in-flight-tool mcp-read/held-tool sit-tool powers-tool
-   power-tool])
+   history-tool resolve-tool in-flight-tool mcp-read/held-tool mcp-read/inbox-tool
+   sit-tool powers-tool power-tool])
 
 (defn listing
   "The `tools/list` payload — the MCP spelling of the fixed tools,

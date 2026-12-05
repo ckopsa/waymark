@@ -1685,7 +1685,8 @@
    "waymark_history" history
    "waymark_resolve" resolve-rows
    "waymark_in_flight" in-flight-read
-   "waymark_held" mcp-act/held-read})
+   "waymark_held" mcp-act/held-read
+   "waymark_inbox" mcp-served/inbox-read})
 
 (defn- attempt
   "One tool body, run behind the refusal boundary: a tagged problem —
@@ -1746,8 +1747,6 @@
 (def ^:private app-bodies mcp-surface/app-bodies)
 
 (def ^:private app-tool? mcp-surface/app-tool?)
-
-(def ^:private with-inbox-hint mcp-served/with-inbox-hint)
 
 (defn call-tool
   "One `tools/call`. `call` is a `door` for this engine; `gate-rpc`
@@ -1955,6 +1954,6 @@
              (record-call! eng session served (:arguments params) out)
              (count-refused! eng session (:name params) out)
              (mcp-served/count-rejected! eng session (:name params) out)
-               (rpc-result id (with-inbox-hint eng session out)))))
+             (rpc-result id (mcp-served/with-inbox-hint eng session out)))))
        (rpc-error id method-not-found
                   (str "Method not found: " method))))))
