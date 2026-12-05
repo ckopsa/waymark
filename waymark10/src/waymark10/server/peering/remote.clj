@@ -26,9 +26,17 @@
   the engine that mounts sends what it listens for (`send-listen!`) and,
   with the `url`, long-polls the frames (`pull-once!`); the engine that
   serves answers that poll (`serve-events!`) or, with the `url`, posts
-  them (`push-once!`), and takes the listen set back on the answer."
+  them (`push-once!`), and takes the listen set back on the answer.
+
+  THE LISTEN SET IS RECKONED ON A CHANGE (R-14.2, R-14.3): a thread on
+  the dispatcher (`start-listener!`) hears the kinds the contributors
+  name and sends each peer this engine mounts its set — signed to the
+  other engine's url in direct mode, through the link (`peer-calls/forward!`)
+  in poll mode. A set held back by the 10 seconds, or a peer away, is
+  sent later, not never."
   (:require [waymark10.resource :as res]
             [waymark10.server.discover :as discover]
+            [waymark10.server.events :as bus]
             [waymark10.server.gate-proxy :as gate]
             [waymark10.server.grants :as grants]
             [waymark10.server.invoke :as inv]
@@ -264,16 +272,20 @@
   "Send peer `id` what this engine listens for there (R-14.3): when its
   hash is not the last one the other engine took and 10 seconds passed
   since the last send, or always with `force?` → the answer, or nil when
-  nothing was sent. Only to a peer this engine mounts and has the url
-  of: in poll mode the set rides the answer to the other engine's posts
-  (`take-events!`)."
+  nothing was sent. Only to a peer this engine mounts. With its url the
+  PUT goes signed to the other engine; without it, in poll mode, the same
+  PUT goes through the link (`peer-calls/forward!`), and only while the
+  other engine is not away (R-2.10): an away peer is sent nothing and
+  waits for no 10 seconds. The answer to the other engine's posts
+  (`take-events!`) still carries the set as a second way."
   ([eng id] (send-listen! eng id false))
   ([eng id force?]
    (let [row (peers/peer-row eng id)
          d (:data row)
          k (key-of eng d)
          url (some-> (:url d) str not-empty)]
-     (when (and row (true? (:mount d)) k url (:remote_id d))
+     (when (and row (true? (:mount d)) (:remote_id d)
+                (if url k (not (peer-calls/away? row (Instant/now)))))
        (let [ls (events/listen-set eng (:name d))
              h (events/hash-of ls)
              was (get @listened (str id))
@@ -282,8 +294,13 @@
                    (and (not= h (:taken was))
                         (<= (+ (long (:at was 0)) (long events/listen-every-ms)) now)))
            (swap! listened assoc-in [(str id) :at] now)
-           (let [resp (peers/send! url :put (str "/api/-/peers/" (:remote_id d) "/listen")
-                                   k (wire/write-json {:set ls :hash h}))]
+           (let [path (str "/api/-/peers/" (:remote_id d) "/listen")
+                 body (wire/write-json {:set ls :hash h})
+                 resp (if url
+                        (peers/send! url :put path k body)
+                        (peer-calls/forward! eng (str id) {:method :put :path path
+                                                           :headers {"content-type" "application/json"}
+                                                           :body body}))]
              (when (peers/ok? resp)
                (swap! listened assoc-in [(str id) :taken] h)
                (peers/seen! eng id (Instant/now)))
@@ -439,10 +456,81 @@
       (when (or (nil? f) (realized? f))
         (swap! event-loops assoc k (future (try (run eng id stop?) (catch Throwable _ :failed))))))))
 
-(defn start!
-  "The reckoning and the dialers, at boot and each minute after → its
-  executor (the :peers module's hook). Its shutdown stops the loops."
+;; ── the listen set, reckoned on a change (R-14.2, R-14.3) ──────────────
+
+(defn listen-due?
+  "Does peer `id` wait for its listen set: a live row this engine mounts,
+  whose set's hash is not the last one the other engine took?"
+  [eng id]
+  (let [row (peers/peer-row eng id)
+        d (:data row)]
+    (boolean
+     (and row (= "live" (some-> (:state row) name)) (true? (:mount d))
+          (not= (events/hash-of (events/listen-set eng (:name d)))
+                (get-in @listened [(str id) :taken]))))))
+
+(defn- mounted
+  "The id of each live peer this engine mounts."
   [eng]
+  (set (for [row (peer-rows eng)
+             :when (and (= "live" (some-> (:state row) name)) (true? (get-in row [:data :mount])))]
+         (str (:id row)))))
+
+(defn reckon-listen!
+  "One turn of the reckoner: send each peer of `pending` its listen set
+  (`send-listen!`) → the ones still due. A set the 10 seconds held back,
+  or a peer away, stays for a later turn: later, not never."
+  [eng pending]
+  (into #{}
+        (filter (fn [id]
+                  (try (send-listen! eng id) (catch Exception _ nil))
+                  (try (listen-due? eng id) (catch Exception _ true))))
+        pending))
+
+(defn start-listener!
+  "The thread that reckons the listen set when a contributing row changes
+  (R-14.2): it hears the kinds the contributors name (events/kinds) on
+  `dispatcher`, and on a change sends each live peer this engine mounts
+  its set, in direct mode and in poll mode (R-14.3). What is still due is
+  tried again each second, and each minute every mounted peer is
+  reckoned again. → {:sub :thread :running :dispatcher}; stop-listener!
+  ends it."
+  [eng dispatcher]
+  (let [kinds (events/kinds)
+        sub (when (and dispatcher (seq kinds)) (bus/subscribe dispatcher {:kinds kinds}))
+        running (atom true)
+        t (Thread.
+           ^Runnable
+           (fn []
+             (try
+               (loop [pending #{} every (+ (System/currentTimeMillis) 60000)]
+                 (when @running
+                   (let [evt (if sub (bus/take-wake sub 1000) (do (Thread/sleep 1000) nil))]
+                     (when-not (= ::bus/closed evt)
+                       (let [now (System/currentTimeMillis)
+                             minute? (<= every now)
+                             due (cond-> pending
+                                   (or (some? evt) minute?) (into (try (mounted eng) (catch Exception _ nil))))
+                             left (try (reckon-listen! eng due) (catch Exception _ due))]
+                         (recur left (if minute? (+ now 60000) every)))))))
+               (catch InterruptedException _ nil)))
+           "peer-listen")]
+    (doto t (.setDaemon true) (.start))
+    {:sub sub :thread t :running running :dispatcher dispatcher}))
+
+(defn stop-listener! [l]
+  (when l
+    (reset! (:running l) false)
+    (when-some [sub (:sub l)]
+      (bus/unsubscribe (:dispatcher l) sub))
+    (some-> ^Thread (:thread l) .interrupt)
+    nil))
+
+(defn start!
+  "The reckoning and the dialers, at boot and each minute after, and the
+  listen set's reckoner on `dispatcher` → {:executor :listener} (the
+  :peers module's hook). stop! ends them."
+  [eng dispatcher]
   (let [ex (Executors/newSingleThreadScheduledExecutor
             (reify ThreadFactory
               (newThread [_ r] (doto (Thread. ^Runnable r "peer-surface") (.setDaemon true)))))]
@@ -451,7 +539,8 @@
                                             (try (dial-each! eng #(.isShutdown ex)) (catch Throwable _ nil))
                                             (try (events-each! eng #(.isShutdown ex)) (catch Throwable _ nil)))
                              0 60 TimeUnit/SECONDS)
-    ex))
+    {:executor ex :listener (start-listener! eng dispatcher)}))
 
-(defn stop! [ex]
-  (when ex (.shutdownNow ^ScheduledExecutorService ex)))
+(defn stop! [{:keys [executor listener]}]
+  (stop-listener! listener)
+  (when executor (.shutdownNow ^ScheduledExecutorService executor)))

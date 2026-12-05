@@ -93,7 +93,7 @@
 ;; ── the contributors (R-14.1, R-14.2) ──────────────────────────────────
 
 (defonce ^:private contributors
-  ;; name → {:entries (fn [eng]) :wake! (fn [eng heard])}
+  ;; name → {:entries (fn [eng]) :wake! (fn [eng heard]) :kinds #{…}}
   (atom {}))
 
 (defn register!
@@ -102,10 +102,19 @@
   row fields its wake reads. `wake!`, (fn [eng heard]), runs one frame:
   `heard` is {:peer :t}, `t` a transition whose kind is the remote
   kind's full name, or {:peer :gap} for a gap mark, whose `kinds` are
-  full names. A name registered again replaces the one before."
+  full names. `kinds` is the set of local kinds whose rows hold its
+  entries: a change on one of them reckons the listen set again
+  (peering.remote/start-listener!). A name registered again replaces
+  the one before."
   [k spec]
   (swap! contributors assoc k spec)
   k)
+
+(defn kinds
+  "The local kinds the contributors name (R-14.2): a change on one of
+  them may change a listen set."
+  []
+  (into #{} (mapcat (comp seq :kinds)) (vals @contributors)))
 
 (defn- entries-of [eng]
   (vec (for [[k {:keys [entries]}] @contributors
