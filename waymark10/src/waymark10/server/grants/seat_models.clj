@@ -48,6 +48,19 @@
                  (and (seq client) (str/starts-with? pid (str client ":"))))))
            held))))
 
+(defn- mayor-ask?
+  "True when a full ask for the seat named `mayor` comes from a delegate
+  of a connector client whose mayor flag is on (:services
+  :mayor-clients, ticket efccef57). Its approval by the person the
+  delegate acts for holds the seat for that client
+  (owner-mayor/after-approve!), so the list is not its wall here."
+  [seat substitute? ctx]
+  (and (not substitute?)
+       (= "mayor" (str (get-in seat [:data :name])))
+       (connector-admitted? (get-in ctx [:principal :id])
+                            (map #(str connector-token-prefix %)
+                                 (get-in ctx [:services :mayor-clients])))))
+
 (defn- model-name
   "One model ref as the identifier a harness declares, for a sentence
   a reader can act on; the ref itself when the row is gone, and a
@@ -69,7 +82,7 @@
 
 (g/defguard model-may-sit
   {:judges [:seat]
-   :reads [:principal :seat :model]
+   :reads [:principal :seat :model :services]
    :vars [:seat :model :list :which]
    :open "The models a seat is held for are that seat's own row, one GET away — and the list is a handful of refs, not a vocabulary this form could recite."
    :explain "The seat {seat} is held for {which}: {list}. This session declares {model}, which is not one of them — so a grant minted here would scope to nothing at its first request. Ask to sit as a substitute if the seat takes one, or start the session on a model the seat is held for."}
@@ -83,7 +96,8 @@
                          :id str))]
       (if (or (empty? wanted)
               (and mine (some #{mine} wanted))
-              (connector-admitted? (get-in ctx [:principal :id]) wanted))
+              (connector-admitted? (get-in ctx [:principal :id]) wanted)
+              (mayor-ask? seat substitute? ctx))
         (t/allow)
         (t/deny {:vars {:seat (get-in seat [:data :name])
                         :model (or claim "no model at all")

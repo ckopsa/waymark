@@ -256,8 +256,14 @@ the first, unchanged: `WAYMARK10_OIDC_DELEGATE_CLIENTS`,
 `WAYMARK10_OIDC_CONNECTOR_REDIRECT_URIS` and
 `WAYMARK10_OIDC_CONNECTOR_CLIENT_SECRET_REQUIRED` keep their meaning.
 `WAYMARK10_OIDC_CONNECTOR_CLIENTS` adds the others: entries split by
-`;`, each `client-id|Display|uri,uri|secret`, the fourth field present
-only for a confidential client. An engine without it behaves as before.
+`;`, each `client-id|Display|uri,uri|words`. The fourth field is a list
+of words with commas between them: `secret` when the client is
+confidential, and exactly one of `mayor` or `no-mayor`, the client's
+mayor flag (ticket efccef57) — `…|mayor`, `…|no-mayor`,
+`…|secret,mayor`. An entry with neither flag word, with both, or with
+a word the engine does not know stops the boot with a sentence that
+names the entry. The Claude client of the old settings keeps its flag
+on. An engine without the setting behaves as before.
 
 - **Registration** answers the one client that holds every redirect URI
   the request names. When no client holds them all (one of each
@@ -272,43 +278,94 @@ only for a confidential client. An engine without it behaves as before.
   connector, and a pattern would let another person's connector finish
   a sign-in. Two clients holding the same redirect URI stop the boot.
 - **Identity.** The delegate is `<client id>:<sub>` as ever, displayed
-  from the set: "Gemini for Colton". Only the delegate through the
-  Claude client is linked to the owner's mayor seat
-  (`grants/owner_mayor.clj`); another client's delegate starts on the
-  bootstrap surface and asks for its scope.
+  from the set: "Gemini for Colton". Which delegates are linked to the
+  owner's mayor seat is the mayor flag's (below).
 - **Metadata** answers when the set has one client or more.
   `token_endpoint_auth_methods_supported` is `none` when every client
   is public, `client_secret_basic` and `client_secret_post` when every
   client is confidential, and all three, `none` first, when the house
   has both.
 
+### The mayor flag (ticket efccef57)
+
+- `oidc/mayor-clients` names every client whose flag is on: the Claude
+  client of the old settings always, and each entry that says `mayor`.
+- On a house whose mayor seat names an `owner`, the owner's delegate
+  through any of them is linked to that seat (`owner-mayor/link!`), as
+  the Claude delegate alone was before: the owner's restate adds
+  `connector:<client>` to the seat's `held_for`, and the engine mints a
+  grant citing the seat for that delegate.
+- Only the delegate that acts for the seat's owner is linked. A
+  delegate of a different person gets no mayor grant, through any
+  client.
+- Each platform has its own grant, because each delegate
+  (`<client id>:<sub>`) is its own audience. When the owner revokes one
+  platform's mayor grant, the engine mints no new one for that platform
+  (ticket 327e6937); the other platforms keep theirs.
+- A delegate through a client whose flag is off starts on the bootstrap
+  surface and asks for its scope.
+- **One budget.** The mayor seat has one budget
+  (`budget_usd_per_week`). Each platform that sits in it spends from
+  that same budget: a second platform adds no money, and the seat's
+  ledger counts every platform's sittings together.
+
+### A house whose mayor seat has no owner
+
+The main house's mayor seat carries no `owner`, so `link!` mints
+nothing there, for any client. Its Claude delegate wears the mayor
+through an approved seat ask (`approval_request` with `seat: "mayor"`),
+and the seat's `held_for` names a model and
+`connector:waymark10-connector-claude`. A seat ask needs the seat's
+`held_for` twice: `model-may-sit` refuses an ask from a session the list
+does not admit, and a seat grant is dark to a session outside it
+(R-5.7). So a second platform works this way:
+
+- `model-may-sit` lets through a full seat ask for the seat named
+  `mayor` from a delegate of a client whose flag is on.
+- When the person that delegate acts for approves the ask, the approval
+  is enough: `owner-mayor/after-approve!`, which the router runs after
+  the commit beside `grants/approval-effects!`, adds
+  `connector:<client>` to `held_for` if it is not there, by a restate in
+  the approver's name. The seat's log records it.
+- An approval by anyone else mints the grant as before and leaves
+  `held_for` alone, so that grant stays dark until a person restates
+  the seat.
+
 ### Adding a second connector client (the mayor's steps)
 
-1. **Keycloak.** Make one PUBLIC client for the tool, e.g.
-   `waymark10-connector-gemini`, shaped like the Claude client (PKCE
-   S256, consent on). Its valid redirect URIs hold ONLY the engine's
-   callback, `https://<engine>/api/-/oauth/callback`: the engine
-   carries the sign-in, so the tool's own address never meets the realm.
-2. **Nomad.** On the engine's variable, set
-   `WAYMARK10_OIDC_CONNECTOR_CLIENTS` to name the client and its
-   redirect URI, e.g.
-   `waymark10-connector-gemini|Gemini|https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<id>`,
+1. **Keycloak.** The Keycloak door does not reach `domestic-realm`, so
+   the owner makes the client:
+   `scripts/connector-client.sh new gemini <tool-redirect-uri> Gemini mayor`,
+   or the same by hand in the admin console. It is one PUBLIC client for
+   the tool, e.g. `waymark10-connector-gemini`, shaped like the Claude
+   client (PKCE S256, consent on, no secret), with the engine's
+   audience scope as a default scope. Its valid redirect URIs hold ONLY
+   the engine's callback, `https://work.kopsa.info/api/-/oauth/callback`:
+   the engine carries the sign-in, so the tool's own address never meets
+   the realm.
+2. **The engine's environment.** In the env template of the workqueue10
+   job in ckopsa/home-infrastructure (*Where the engine's environment is
+   set*, below; it is not a Nomad variable), set
+   `WAYMARK10_OIDC_CONNECTOR_CLIENTS` to name the client, the tool's
+   redirect URI and the words, e.g.
+   `waymark10-connector-gemini|Gemini|https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<id>|mayor`,
    the exact address the engine's log names on a refused sign-in
-   (`waymark10 oauth: authorize refused: redirect …`). Leave the Claude
-   settings as they are.
+   (`waymark10 oauth: authorize refused: redirect …`). The script
+   prints this entry. Leave the Claude settings as they are.
 3. **Redeploy**, then add the engine in the tool as a custom MCP
-   connector. Its delegate files its first `approval_request`, and the
-   owner approves it in the feed.
+   connector. With the flag on and a mayor seat that names its owner,
+   the owner's delegate is the mayor from its first call. With the flag
+   on and a mayor seat with no owner, its delegate files a seat ask for
+   `mayor` and the owner approves it in the feed. With the flag off, its
+   delegate files its first `approval_request` for its scope.
 
 ## The ceremony (Keycloak and claude.ai — the owner's half)
 
 1. **One PUBLIC client per tool**, e.g. `waymark10-connector-claude`
-   (`scripts/connector-client.sh new claude` mints exactly this shape
-   and files the secret beside the agent clients'). A second tool is a
-   second client with its own callback — Gemini's is the
-   `oauth-redirect.googleusercontent.com/r/…` address its connector
-   shows in the failed login's URL — and a second entry in
-   `WAYMARK10_OIDC_DELEGATE_CLIENTS`; sharing one client would make
+   (`scripts/connector-client.sh new claude` mints exactly this shape,
+   and files no secret: the client is public). A second tool is a
+   second client, made as *Adding a second connector client* says;
+   sharing one client would make
    two tools one delegate wearing one grant (2026-09-02, when Gemini
    was pointed at Claude's client and Keycloak refused the redirect):
    public (client authentication off: no secret), standard flow on,

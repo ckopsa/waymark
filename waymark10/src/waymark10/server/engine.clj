@@ -318,7 +318,12 @@
                                 (assoc :connector-clients
                                        (vec (distinct
                                              (concat (keys (:delegate-clients (:oidc opts)))
-                                                     (map :id (:connector-clients (:oidc opts))))))))
+                                                     (map :id (:connector-clients (:oidc opts)))))))
+                                ;; and the ones whose delegate may ask
+                                ;; for the mayor seat (model-may-sit,
+                                ;; ticket efccef57)
+                                (:oidc opts)
+                                (assoc :mayor-clients (oidc/mayor-clients (:oidc opts))))
                     :now-fn (or now-fn (fn [] (java.time.Instant/now)))
                     :deploy-mode (or deploy-mode :promote)
                     :lifecycle defs/lifecycle

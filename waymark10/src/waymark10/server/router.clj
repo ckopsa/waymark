@@ -123,6 +123,7 @@
             [waymark10.server.events :as events]
             [waymark10.server.gate-proxy :as gate]
             [waymark10.server.grants :as grants]
+            [waymark10.server.grants.owner-mayor :as owner-mayor]
             [waymark10.server.held-calls :as held]
             [waymark10.server.transcripts :as transcripts]
             [waymark10.server.walks :as walks]
@@ -1524,6 +1525,10 @@
                       eng rdef (keyword action)
                       (held/after-allow!
                        eng rdef (keyword action)
+                       ;; (an approved mayor ask holds the seat for its
+                       ;; client, owner-mayor/after-approve!)
+                       (owner-mayor/after-approve!
+                        eng rdef (keyword action)
                        (grants/approval-effects!
                         eng rdef (keyword action)
                         ;; …and a scheduled call that waits on a person
@@ -1532,7 +1537,7 @@
                         ;; (scheduled/after-write!, R-4.3)
                         (scheduled/after-write!
                          eng rdef (keyword action)
-                         (inv/invoke! eng (:kind rdef) id (keyword action) body opts)))))))
+                         (inv/invoke! eng (:kind rdef) id (keyword action) body opts))))))))
                    (catch Exception e
                      (let [d (ex-data e)
                            held (held-instead eng opts (:kind rdef)

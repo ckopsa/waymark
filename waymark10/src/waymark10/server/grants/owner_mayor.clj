@@ -1,8 +1,10 @@
 (ns waymark10.server.grants.owner-mayor
   "The owner's Claude is the mayor from its first call (ticket a4f42818):
-  on a house whose seed names an owner, the owner's delegate through the
-  house's Claude connector client (`oidc/connector-client`) wears the
-  seeded `mayor` seat's grant with no key, no ask and no approval.
+  on a house whose seed names an owner, the owner's delegate through a
+  connector client whose mayor flag is on (`oidc/mayor-clients` — the
+  Claude client always, another when its entry says `mayor`, ticket
+  efccef57) wears the seeded `mayor` seat's grant with no key, no ask
+  and no approval. Each client's delegate has its own grant.
 
   The link is made at the delegate's FIRST SIGN-IN, not by the seed:
   the delegate's id is `<client id>:<sub>`, and the client id lives in
@@ -24,8 +26,13 @@
   person the owner decided this for, recorded in the seat's log.
 
   Nobody else's delegate is linked, and neither is the owner's delegate
-  through any other client. A grant the owner revoked is never minted
-  again; one that expired is, also beside another grant that stands.
+  through a client whose flag is off. A grant the owner revoked is never
+  minted again for that client; one that expired is, also beside another
+  grant that stands.
+
+  A house whose mayor seat names no owner links nothing: its mayor is
+  reached by an approved seat ask, and `after-approve!` holds the seat
+  for the asking client when the person its delegate acts for approved.
   One left offered, unexpired and not accepted blocks a second mint,
   so a refused accept cannot mint on every request.
   Split out of waymark10.server.grants, which keeps room under its
@@ -90,20 +97,22 @@
 
 (defn- hold-for-client!
   "The mayor seat held for the connector client too: `connector:<client>`
-  added to its `held_for` by its owner's restate, unless it is there.
+  added to its `held_for` by a restate in the name of `as` — the seat's
+  owner, or the person who approved the seat ask — unless it is there.
   → true when the list holds it after."
-  [eng seat client]
+  [eng seat client as]
   (let [token (str "connector:" client)
         held (mapv str (get-in seat [:data :held_for]))
-        owner (str (get-in seat [:data :owner]))]
+        as (str as)]
     (or (some #{token} held)
         (try
           (inv/invoke! eng :seat (str (:id seat)) :restate
                        {:patch true
                         :held_for (conj held token)
-                        :note "The owner's Claude connector sits here from its first call (ticket a4f42818)."}
-                       {:principal (t/principal {:id owner :type :human
-                                                 :roles (set (members/held-roles eng owner))})
+                        :note (str "The owner's connector " client
+                                   " sits here (tickets a4f42818, efccef57).")}
+                       {:principal (t/principal {:id as :type :human
+                                                 :roles (set (members/held-roles eng as))})
                         :if-match (inv/etag :seat (str (:id seat)) (:version seat))})
           true
           (catch clojure.lang.ExceptionInfo e
@@ -132,26 +141,57 @@
 
 (defn link!
   "The grant citing the owner's mayor seat for `principal`, when it is
-  the owner's delegate through the house's Claude connector client: the
-  one of its that stands, accepted before offered, or else one minted
-  when none was revoked, the seat held for that client first. A seat
-  grant that expired does not stand, so it is minted again, also when
-  another grant of the delegate stands (ticket 327e6937). → that row,
-  or nil."
+  the owner's delegate through a connector client whose mayor flag is
+  on (`oidc/mayor-clients`): the one of its that stands, accepted before
+  offered, or else one minted when none was revoked, the seat held for
+  that client first. A seat grant that expired does not stand, so it is
+  minted again, also when another grant of the delegate stands (ticket
+  327e6937). The delegate's own grants are the only ones read, so a
+  revoke on one platform leaves the others' grants as they were. →
+  that row, or nil."
   [eng principal]
   (when-some [person (some-> (:acts-for principal) str str/trim not-empty)]
-    (when-some [client (some-> (:oidc eng) oidc/connector-client)]
-      (when (= (str (:id principal)) (oidc/delegate-id client person))
-        (when-some [seat (owners-mayor eng person)]
-          (let [seat-id (str (:id seat))
-                mine (filter #(= seat-id (some-> (get-in % [:data :seat]) str))
-                             (rows eng :grant {:audience (str (:id principal))}))
-                live (filter #(standing? eng %) mine)]
-            (or (first (filter #(= "accepted" (name (:state %))) live))
-                (first live)
-                (when (and (not-any? #(= "revoked" (name (:state %))) mine)
-                           (hold-for-client! eng seat client))
-                  (mint! eng principal seat)))))))))
+    (when-some [client (some #(when (= (str (:id principal)) (oidc/delegate-id % person)) %)
+                             (some-> (:oidc eng) oidc/mayor-clients))]
+      (when-some [seat (owners-mayor eng person)]
+        (let [seat-id (str (:id seat))
+              mine (filter #(= seat-id (some-> (get-in % [:data :seat]) str))
+                           (rows eng :grant {:audience (str (:id principal))}))
+              live (filter #(standing? eng %) mine)]
+          (or (first (filter #(= "accepted" (name (:state %))) live))
+              (first live)
+              (when (and (not-any? #(= "revoked" (name (:state %))) mine)
+                         (hold-for-client! eng seat client (get-in seat [:data :owner])))
+                (mint! eng principal seat))))))))
+
+(defn after-approve!
+  "Post-commit, beside grants/approval-effects! (the router calls both):
+  a fresh approve of a full seat ask for the active seat named `mayor`,
+  filed by a delegate through a connector client whose mayor flag is on
+  and approved by the person that delegate acts for, holds the seat for
+  that client (ticket efccef57). A seat grant is dark to a session
+  outside the seat's `held_for` (R-5.7), so the grant the approval mints
+  would otherwise scope to nothing. This is how a house whose mayor
+  seat names no owner, where `link!` mints nothing, reaches its mayor
+  from a second platform. Every other write passes through. → result."
+  [eng rdef action-name result]
+  (when (and (= "approval_request" (some-> (:kind rdef) name))
+             (= "approve" (some-> action-name name))
+             (:transition result)
+             (nil? (:replayed? result)))
+    (let [ask (:row result)
+          asker (str (get-in ask [:data :requested_by]))
+          approver (some-> (get-in ask [:data :approved_by]) str not-empty)
+          client (some #(when (str/starts-with? asker (str % ":")) %)
+                       (some-> (:oidc eng) oidc/mayor-clients))
+          seat (when (= "mayor" (some-> (get-in ask [:data :seat]) str str/trim))
+                 (first (filter #(= "active" (name (:state %)))
+                                (rows eng :seat {:name "mayor"}))))]
+      (when (and client approver seat
+                 (not (true? (get-in ask [:data :substitute])))
+                 (contains? (person-ids eng (subs asker (inc (count client)))) approver))
+        (hold-for-client! eng seat client approver))))
+  result)
 
 (defn worn
   "The grant a delegate acting for a person wears, given `standing`, the
