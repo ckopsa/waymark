@@ -132,6 +132,7 @@
             [waymark10.server.members :as members]
             [waymark10.server.oidc :as oidc]
             [waymark10.server.oidc-rp :as oidc-rp]
+            [waymark10.server.peer-surface :as ps]
             [waymark10.server.problems :as p]
             [waymark10.server.quiet :as quiet]
             [waymark10.server.remedy-takers :as remedy-takers]
@@ -787,15 +788,12 @@
     (let [vis (visibility-of req)
           principal (principal-of req)
           ;; the bootstrap posture keeps the FULL vocabulary
-          ;; (waymark-rci): kind and action NAMES are schema, not
-          ;; data, and an agent that cannot name a kind cannot
-          ;; compose its ask; rows stay concealed regardless
+          ;; (waymark-rci): NAMES are schema, not data; an agent
+          ;; that cannot name a kind cannot compose its ask
           resources (cond->> (inv/resources eng)
                       (and vis (not (:vocabulary-open? vis)))
                       (filter (fn [[k _]] ((:kind? vis) k))))]
-      (json-response
-       200
-       (cond-> {:waymark "10"
+      (json-response 200 (ps/merged eng vis (cond-> {:waymark "10"
                 ;; the engine's own name (engine's :name option), so a
                 ;; reader can tell a demo engine from a working one
                 :name (or (:name eng) "waymark")
@@ -891,7 +889,7 @@
                                     {:id (str (get-in vis [:grant :id]))
                                      :kinds (->> (keys (inv/resources eng))
                                                  (filter (:kind? vis))
-                                                 (map name) sort vec)}))))))))
+                                                 (map name) sort vec)})))))))))
 
 (defn- kind-schema [eng]
   (fn [{{:keys [kind]} :path-params :as req}]

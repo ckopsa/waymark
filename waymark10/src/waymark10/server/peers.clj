@@ -413,6 +413,14 @@
           :previous_peer_key_until (str (.plus (now-of ctx) (Duration/ofHours previous-key-hours)))
           :peer_public_key (:peer_public_key inp)))
 
+(defhandler take-the-surface [row inp ctx]
+  ;; R-4.11: a changed surface, judged by peer-surface/publish!
+  (update row :data assoc
+          :surface (:surface inp)
+          :surface_hash (:surface_hash inp)
+          :surface_at (str (now-of ctx))
+          :refused nil))
+
 (defn- refuse! [sentence]
   (throw (p/problem :invalid 422 "Not rotated" {:detail sentence})))
 
@@ -549,10 +557,18 @@
    (engine-written :rotated_at "Rotated" "When this engine's key was last rotated." [:maybe :waymark/instant])
    (engine-written :seen_at "Last seen" "When the other engine last made a valid signed request here, or answered one of this engine's."
                    [:maybe :waymark/instant])
+   [:surface {:optional true
+              :x-display {:raw true
+                          :label "Its surface"
+                          :help "The discovery and powers the other engine last published here, as JSON (R-4.1). Engine-written."}}
+    [:maybe [:string {:max 4000000}]]]
+   (engine-written :surface_hash "Its surface's hash" "The sha256 this engine reckoned over that surface, without its times and liveness (R-4.9)."
+                   [:maybe [:string {:max 100}]])
+   (engine-written :surface_at "Published" "When its surface last changed." [:maybe :waymark/instant])
    [:refused {:optional true
               :x-display {:widget "prose"
                           :label "What was refused"
-                          :help "The sentence of the last pairing or rotate the other engine did not take, or empty. Engine-written."}}
+                          :help "The sentence of the last pairing or rotate the other engine did not take, or of the last publication this engine refused, or empty. Engine-written."}}
     [:maybe [:string {:max 1000}]]]])
 
 (defresource peer
@@ -649,7 +665,19 @@
      :safety {:idempotent true :reversible false :confirm false
               :one-way "The other engine's new key signs from now on; its old one is accepted for 24 hours."}
      :handler take-the-new-key
-     :display {:label "Rekeyed"}}}
+     :display {:label "Rekeyed"}}
+
+    :publish
+    {:from #{:live :paused} :to :same
+     :input [:map
+             [:surface {:x-display {:raw true :label "Its surface"}} [:string {:min 1 :max 4000000}]]
+             [:surface_hash [:string {:min 1 :max 100}]]]
+     :waives #{:edit-shape}
+     :guards [the-engine-writes-the-pairing]
+     :safety {:idempotent true :reversible false :confirm false
+              :one-way "The other engine's new surface replaces the one before; its next publication replaces it again."}
+     :handler take-the-surface
+     :display {:label "Published"}}}
    :deviations
    ["R-1.28 says the engine shows the pairing code one time. It shows it on the row, in pairing_code, until the pairing completes; the code expires in 15 minutes all the same."
     "R-1.31 says engine A tries a rotate again while engine B is away, and records `refused` after 7 days. The rotate refuses at once instead, and the old key still signs."]})
@@ -680,9 +708,15 @@
                                (:next-flip-at row))
               true)))))))
 
+(defonce dark
+  ;; peer id → #{tool …}: the dark doors its last hello named (R-4.12),
+  ;; kept in memory and never in its surface
+  (atom {}))
+
 (defn hello!
   "GET the other engine's hello for peer `id`, signed by this engine's
-  key (R-2.2) → {:status :body}, the body read; a 2xx stamps `seen_at`."
+  key (R-2.2) → {:status :body}, the body read; a 2xx stamps `seen_at`
+  and keeps the dark doors it names."
   [eng id]
   (let [row (peer-row eng id)
         d (:data row)
@@ -690,6 +724,9 @@
         url (some-> (:url d) str not-empty)]
     (if-not (and url k (:remote_id d))
       {:status 0 :why "This peer has no url, key or row there to dial."}
-      (let [resp (send! url :get (str "/api/-/peers/" (:remote_id d) "/hello") k nil)]
-        (when (ok? resp) (seen! eng id (Instant/now)))
-        (assoc resp :body (try (wire/read-json (str (:body resp))) (catch Exception _ (:body resp))))))))
+      (let [resp (send! url :get (str "/api/-/peers/" (:remote_id d) "/hello") k nil)
+            body (try (wire/read-json (str (:body resp))) (catch Exception _ (:body resp)))]
+        (when (ok? resp)
+          (seen! eng id (Instant/now))
+          (when (map? body) (swap! dark assoc (str id) (set (map str (:dark body))))))
+        (assoc resp :body body)))))

@@ -360,6 +360,8 @@
                "/api/-/peers/:id/pair"
                "/api/-/peers/:id/hello"
                "/api/-/peers/:id/key"
+               ;; …and piece 4: the surface a serving engine publishes
+               "/api/-/peers/:id/surface"
                ;; the dashboard slot's measure (dashboard measures
                ;; 1/3): one slot's number over its time window
                "/api/dashboard_slots/:id/-/measure"
@@ -568,6 +570,9 @@
             ;; the integrations' applier (docs/spec-integrations.md
             ;; § 3, build step 3): elected, waiting on :dispatcher
             :integration-applier
+            ;; the peers' published surface (peering epic 8785ee87,
+            ;; piece 4): elected, reckoned at boot and each minute
+            :peer-surface
             ;; the belief module's one surface: :belief-sweeper
             ;; (waymark-bug) refolds every hypothesis's posterior
             ;; nightly, gated on a hypothesis kind being served. It is
