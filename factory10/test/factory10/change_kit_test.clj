@@ -86,7 +86,9 @@
   b7466585 moved it: `rework_submitted` lands a reworked stuck change in
   `failing` when its pull request's checks are already red at its head.
   Ticket 4ebf8c16 moved it: the change states its `:purpose`, what it
-  is, when to reach for it and what it is not."
+  is, when to reach for it and what it is not. Ticket 63fe84d7 moved it:
+  `line_why` may say `paths_unknown`, for a change that waits until the
+  paths it touches are known."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [factory10.resources.change :refer [change]])
@@ -115,7 +117,7 @@
     (apply str (map #(format "%02x" %) bytes))))
 
 (def ^:private the-literal-declaration
-  "86bfb2aa55afe4b1bfe993f96df474a6bfa558ab35ad734e2ad733823069a9b8")
+  "db5e9508cc9f1fa71a03b49d55674644af1fd487c71ea640a8898f6a0b6edf37")
 
 (deftest the-composed-change-is-the-declaration-it-was
   (is (= the-literal-declaration (digest change))))
