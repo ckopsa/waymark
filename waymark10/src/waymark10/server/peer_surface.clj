@@ -25,6 +25,7 @@
             [waymark10.server.grants :as grants]
             [waymark10.server.invoke :as inv]
             [waymark10.server.peering.owner :as owner]
+            [waymark10.server.peering.rewrite :as rewrite]
             [waymark10.server.peers :as peers]
             [waymark10.server.problems :as p]
             [waymark10.server.store :as store]
@@ -214,25 +215,20 @@
                  :when (map? pub)]
              [row pub])))))
 
-(defn- via
-  "R-6.1, R-6.2: an href under /api/, through the peer; any other, nil."
-  [peer href]
-  (when (and (string? href) (str/starts-with? href "/api/"))
-    (str "/api/-/via/" peer "/" (subs href 5))))
-
-(defn- remote-names
-  "`v` with each href through the peer, and each `kind` the peer serves
-  with its prefix, at any depth (§ 6). Prose stays as written."
-  [v peer served]
+(defn- strung
+  "JSON value `v` with its keys strings, as rewrite/document reads it."
+  [v]
   (cond
-    (map? v)
-    (into {} (keep (fn [[k x]]
-                     (case (text k)
-                       "href" (when-some [h (via peer x)] [k h])
-                       "kind" [k (if (contains? served (text x)) (str peer "~" (text x)) x)]
-                       [k (remote-names x peer served)])))
-          v)
-    (sequential? v) (mapv #(remote-names % peer served) v)
+    (map? v) (into {} (map (fn [[k x]] [(text k) (strung x)])) v)
+    (sequential? v) (mapv strung v)
+    :else v))
+
+(defn- keyed
+  "JSON value `v` with its keys keywords again, as wire/read-json gave it."
+  [v]
+  (cond
+    (map? v) (into {} (map (fn [[k x]] [(keyword k) (keyed x)])) v)
+    (sequential? v) (mapv keyed v)
     :else v))
 
 (defn- with-peer
@@ -252,7 +248,8 @@
               :state (if (= "connected" (peers/link-of row now)) "connected" "away")
               :seen_at (get-in row [:data :seen_at])}
         entry (fn [k]
-                (let [e (remote-names (get-in disc [:resources (keyword k)]) pn served)]
+                (let [e (keyed (rewrite/document pn served
+                                                 (strung (get-in disc [:resources (keyword k)]))))]
                   (cond-> (assoc e :peer link)
                     (:domain e) (update :domain pre))))]
     (if (empty? ks)
@@ -307,7 +304,7 @@
   the peer, and each power token it names under `{pn}~`."
   [pn e]
   (let [pre #(some->> % text (str pn "~"))]
-    (cond-> (remote-names e pn #{})
+    (cond-> (keyed (rewrite/document pn #{} (strung e)))
       (some? (:capability e)) (update :capability pre)
       (some? (:token e)) (update :token pre)
       (sequential? (:powers e))

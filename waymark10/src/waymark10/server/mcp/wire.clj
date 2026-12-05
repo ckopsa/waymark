@@ -13,6 +13,8 @@
             [waymark10.server.keys :as keys]
             [waymark10.server.mcp-sessions :as sessions]
             [waymark10.server.modules-off :as modules-off]
+            [waymark10.server.peering.owner :as owner]
+            [waymark10.server.peering.rewrite :as rewrite]
             [waymark10.server.problems :as p]
             [waymark10.server.quiet :as quiet]
             [waymark10.server.router :as router]
@@ -263,14 +265,25 @@
   `wrap-problems`, because it counts the thrown problem and lets the
   boundary project it."
   [eng]
-  (router/wrap-problems
-   (router/wrap-refusals-counted
-    (ring/ring-handler
-     (ring/router (router/assemble-routes eng nil) {:conflicts nil})
-     (fn [_]
-       (p/->response (p/problem :not-found 404 "Not found"
-                                {:detail "No such route."}))))
-    eng)))
+  ;; built at the first request, not here: the MCP module's own route
+  ;; set builds a door, and the route sets build that module
+  (let [h (delay
+           (router/wrap-problems
+            (router/wrap-refusals-counted
+             (ring/ring-handler
+              ;; the route sets engine/handler gives the HTTP router, so the
+              ;; tools reach the module routes, the mount
+              ;; /api/-/via/{peer}/… among them (docs/spec-peering.md
+              ;; R-5.9). Resolved, not required: the engine requires this
+              ;; namespace.
+              (ring/router (router/assemble-routes
+                            eng ((requiring-resolve 'waymark10.server.engine/route-sets) eng))
+                           {:conflicts nil})
+              (fn [_]
+                (p/->response (p/problem :not-found 404 "Not found"
+                                         {:detail "No such route."}))))
+             eng)))]
+    (fn [req] (@h req))))
 
 (defn request
   "One ring request wearing the session's already-resolved identity."
@@ -380,17 +393,57 @@
 
 ;; ── kind and action lookup ──────────────────────────────────────────
 
+(defn- remote-rdef
+  "R-5.9: what the tools need of a `{peer}~{kind}` name, or nil when no
+  standing peer publishes it: the name, the peer, and the hrefs of its
+  published entry through the mount — the collection `href` and the
+  schema href of § 3 (R-5.2). It needs no remote declaration. Sight is
+  the mount's to judge, on each read."
+  [eng kind]
+  (when-some [[pn k] (when-not (owner/power? kind) (owner/split kind))]
+    (when-some [href (some->> (owner/published (owner/finder eng) kind)
+                              :href str (rewrite/via pn))]
+      {:kind (keyword (str kind))
+       :remote pn
+       :href href
+       :schema-href (rewrite/via pn (str "/api/schemas/" k))})))
+
 (defn rdef-of
-  "The declaration for a kind named by an agent. Absence is the same
+  "The declaration for a kind named by an agent, or for a peer's kind
+  the entry it publishes (`remote-rdef`). Absence is the same
   404 the plural door answers — an unknown kind and a kind this engine
   does not serve are one sentence, as they are everywhere else."
   [eng kind]
   (or (get (inv/resources eng) (keyword kind))
+      (remote-rdef eng kind)
       ;; …except a kind the :modules-off setting switched off, which
       ;; says so
       (when (modules-off/off? eng kind)
         (throw (modules-off/refusal kind)))
       (throw (p/not-found "kind" (str kind)))))
+
+(defn collection-href
+  "The collection path of `rdef`: through the mount for a peer's kind
+  (R-5.9), else /api/{plural}."
+  [rdef]
+  (if (:remote rdef) (:href rdef) (str "/api/" (:plural rdef))))
+
+(defn schema-href
+  "The schema path of `rdef`: through the mount for a peer's kind
+  (R-5.9), else /api/schemas/{kind}."
+  [rdef]
+  (if (:remote rdef) (:schema-href rdef) (str "/api/schemas/" (name (:kind rdef)))))
+
+(defn local-only!
+  "Throw when `rdef` is a peer's kind: tool `tool` reads and acts on
+  local kinds only. The writes through the tools are piece 6 of
+  docs/spec-peering.md."
+  [rdef tool]
+  (when (:remote rdef)
+    (throw (p/problem :method-not-allowed 405 "Not a read"
+                      {:detail (str tool " on a peer's kind is not built yet: "
+                                    "waymark_schema, waymark_query, waymark_get and "
+                                    "waymark_history read it.")}))))
 
 (defn declared-action
   "The DECLARED action keyword for a name an agent typed. Both

@@ -735,22 +735,34 @@
   [eng call session {:keys [kind]}]
   (let [rdef (rdef-of eng kind)
         vis (:visibility session)
-        resp (call (request session :get (str "/api/schemas/" (name (:kind rdef))) {}))
+        resp (call (request session :get (mcp-wire/schema-href rdef) {}))
         ;; the kind's cracks as GET /api/-/cracks?kind= answers THIS
         ;; caller (ticket 2ffa0f85). The door here mounts core's routes
         ;; only, so this is the function that route answers with and
         ;; not a call onto it. An engine with no seat kind has no such
         ;; route, and the key is then absent rather than empty.
         cracks (when (and (<= 200 (:status resp 500) 299)
+                          (not (:remote rdef))
                           (contains? (inv/resources eng) :seat))
                  (seat-routes/cracks-for eng (:principal session) vis
                                          {:kind (name (:kind rdef))}))]
-    (if-not (<= 200 (:status resp 500) 299)
+    (cond
+      (not (<= 200 (:status resp 500) 299))
       (pass-through resp)
+      ;; a peer's kind (R-5.9): its schema as the mount answers it. Its
+      ;; doors are the remote engine's, and its rows say them
+      (:remote rdef)
+      (value-result
+       {:kind (name (:kind rdef))
+        :href (mcp-wire/collection-href rdef)
+        :schema (body-json resp)
+        :note (str "A peer's kind: waymark_get tells you what THIS row "
+                   "affords now.")})
+      :else
       (value-result
        (cond->
        {:kind (name (:kind rdef))
-        :href (str "/api/" (:plural rdef))
+        :href (mcp-wire/collection-href rdef)
         :states (mapv name (:states rdef))
         :initial (name (:initial rdef))
         :terminal (mapv name (sort (:terminal rdef)))
