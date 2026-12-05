@@ -7,9 +7,15 @@
   The link is made at the delegate's FIRST SIGN-IN, not by the seed:
   the delegate's id is `<client id>:<sub>`, and the client id lives in
   the engine's :delegate-clients config, which a seed cannot know. So
-  the first request of that delegate that finds no grant standing mints
-  one citing the seat, the way `seats.grant/mint-seat-grant!` mints a
-  sitter's, and `worn-visibility` accepts it on the same request.
+  a request of that delegate whose grant cites no seat — nothing
+  stands, or only a grant of its own that cites none (ticket 327e6937)
+  — asks `link!`, which mints one citing the seat when none stands, the
+  way `seats.grant/mint-seat-grant!` mints a sitter's, and
+  `worn-visibility` accepts it on the same request.
+
+  THE SEAT GRANT IS WORN FIRST: when the mayor grant and another grant
+  of the delegate stand at once, the delegate wears the mayor grant,
+  whichever is newer (`worn`), as it did on 2026-12-04.
 
   A seat grant is dark to a session outside the seat's `held_for`
   (R-5.7, resolve-seat's model wall), and the seed holds the mayor for
@@ -19,8 +25,9 @@
 
   Nobody else's delegate is linked, and neither is the owner's delegate
   through any other client. A grant the owner revoked is never minted
-  again; one that expired is. One left offered and not accepted blocks
-  a second mint, so a refused accept cannot mint on every request.
+  again; one that expired is, also beside another grant that stands.
+  One left offered, unexpired and not accepted blocks a second mint,
+  so a refused accept cannot mint on every request.
   Split out of waymark10.server.grants, which keeps room under its
   ns-size entry; nothing here requires grants."
   (:require [clojure.string :as str]
@@ -48,7 +55,24 @@
     (mapv #(inv/decode-row rdef %)
           (store/with-tx (:storage eng)
             (fn [tx]
-              (store/query-rows (:storage eng) tx kind where {:limit 100}))))))
+              (store/query-rows (:storage eng) tx kind where
+                                {:limit 100 :newest-first true}))))))
+
+(defn- reload
+  "The decoded row `id` of `kind`, as stored, or nil."
+  [eng kind id]
+  (when-some [rdef (get (inv/resources eng) kind)]
+    (some->> (store/with-tx (:storage eng)
+               (fn [tx] (store/load-row (:storage eng) tx kind (str id) {})))
+             (inv/decode-row rdef))))
+
+(defn- standing?
+  "Whether grant `g` still confers or could: accepted or offered, its
+  end not passed on the engine's clock, as `standing-grant-for` judges."
+  [eng g]
+  (let [exp (get-in g [:data :expires_at])]
+    (and (contains? #{"offered" "accepted"} (name (:state g)))
+         (or (nil? exp) (neg? (compare ((:now-fn eng)) exp))))))
 
 (defn- person-ids
   "The ids the person a delegate acts for answers to: the sign-in
@@ -88,12 +112,32 @@
                             token " — " (ex-message e) " " (pr-str (ex-data e)))))
             false)))))
 
+(defn- mint!
+  "A grant citing `seat` for `principal`, minted as an approved seat
+  ask's is, ending after the seat's standing_ttl_seconds on the
+  engine's clock. → the row as stored, or nil when the create refuses."
+  [eng principal seat]
+  (let [ttl (long (or (get-in seat [:data :standing_ttl_seconds]) 0))
+        ^Instant now ((:now-fn eng))]
+    (try
+      (some->> (inv/create! eng :grant
+                            (cond-> {:audience (str (:id principal))
+                                     :seat (str (:id seat))
+                                     :substitute false}
+                              (pos? ttl)
+                              (assoc :expires_at (str (.plusSeconds now ttl))))
+                            {:principal actor})
+               :row :id (reload eng :grant))
+      (catch clojure.lang.ExceptionInfo _ nil))))
+
 (defn link!
-  "The grant citing the owner's mayor seat, minted for `principal`
-  when it is the owner's delegate through the house's Claude connector
-  client and no grant of its for that seat stands, offered or was
-  revoked; the seat is held for that client first. → the minted row,
-  or nil when nothing was minted."
+  "The grant citing the owner's mayor seat for `principal`, when it is
+  the owner's delegate through the house's Claude connector client: the
+  one of its that stands, accepted before offered, or else one minted
+  when none was revoked, the seat held for that client first. A seat
+  grant that expired does not stand, so it is minted again, also when
+  another grant of the delegate stands (ticket 327e6937). → that row,
+  or nil."
   [eng principal]
   (when-some [person (some-> (:acts-for principal) str str/trim not-empty)]
     (when-some [client (some-> (:oidc eng) oidc/connector-client)]
@@ -101,18 +145,23 @@
         (when-some [seat (owners-mayor eng person)]
           (let [seat-id (str (:id seat))
                 mine (filter #(= seat-id (some-> (get-in % [:data :seat]) str))
-                             (rows eng :grant {:audience (str (:id principal))}))]
-            (when (and (not-any? #(contains? #{"offered" "accepted" "revoked"} (name (:state %)))
-                                 mine)
-                       (hold-for-client! eng seat client))
-              (let [ttl (long (or (get-in seat [:data :standing_ttl_seconds]) 0))
-                    now (Instant/now)]
-                (try
-                  (:row (inv/create! eng :grant
-                                     (cond-> {:audience (str (:id principal))
-                                              :seat seat-id
-                                              :substitute false}
-                                       (pos? ttl)
-                                       (assoc :expires_at (str (.plusSeconds now ttl))))
-                                     {:principal actor}))
-                  (catch clojure.lang.ExceptionInfo _ nil))))))))))
+                             (rows eng :grant {:audience (str (:id principal))}))
+                live (filter #(standing? eng %) mine)]
+            (or (first (filter #(= "accepted" (name (:state %))) live))
+                (first live)
+                (when (and (not-any? #(= "revoked" (name (:state %))) mine)
+                           (hold-for-client! eng seat client))
+                  (mint! eng principal seat)))))))))
+
+(defn worn
+  "The grant a delegate acting for a person wears, given `standing`, the
+  newest grant of its own that stands (or nil): that one when it cites
+  a seat, and otherwise the owner's mayor grant `link!` answers, or
+  `standing` when it answers none. So when the mayor grant and a
+  personal grant stand at once, the owner's delegate wears the mayor
+  grant, whichever is newer. `link!` runs only here: for a delegate
+  that acts for a person, whose grant cites no seat."
+  [eng principal standing]
+  (if (some-> (get-in standing [:data :seat]) str not-empty)
+    standing
+    (or (link! eng principal) standing)))

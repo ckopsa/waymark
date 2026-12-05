@@ -3269,11 +3269,12 @@
   a sit that minted a fresh grant beside a near-expired accepted one
   must hand its run the fresh one, or the run loses its powers with
   the old grant. The newest standing grant answers only when the
-  sitting's grant no longer stands, or no sitting is named."
+  sitting's grant no longer stands, or no sitting is named.
+  `pick` (om/worn) may swap it."
   ([eng principal] (worn-visibility eng principal nil))
-  ([eng principal sitting-id]
+  ([eng principal sitting-id & [pick]]
    (when-some [row (or (sitting-grant eng (:id principal) sitting-id)
-                       (standing-grant-for eng (:id principal)))]
+                       ((or pick identity) (standing-grant-for eng (:id principal))))]
      (when-some [row (accept-as-audience! eng row principal)]
        (when (= :accepted (:state row))
          (assoc (visibility eng (:id row) principal sitting-id)
@@ -3431,8 +3432,7 @@
   (cond
     (= :agent (:type principal))
     (or (when (:acts-for principal)
-          (or (worn-visibility eng principal)
-              (when (om/link! eng principal) (worn-visibility eng principal))))
+          (worn-visibility eng principal nil #(om/worn eng principal %)))
         (bootstrap-visibility eng principal))
 
     (= :system (:type principal))
