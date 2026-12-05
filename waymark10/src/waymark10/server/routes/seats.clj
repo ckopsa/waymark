@@ -1089,23 +1089,36 @@
   200)
 
 (def ^:private hint-sittings-max
-  "How many sittings' cursors this process keeps. Past it the table
-  starts over, and a sitting reads again from its start."
+  "How many readers' cursors this process keeps. Past it the stalest
+  tenth of them are dropped (`hint-put!`), never the whole table, so
+  the readers still in use keep their count (ticket 3698602a)."
   1000)
 
 (defonce ^:private
   ^{:doc "Sitting id → {:seen the last log event read, :new the inbox
   events since the last pull, :from where that count began, :hinted
   the count last hinted, :top the event a hint names, :at when the log
-  was read}. This process's
-  memory: a restart forgets it, and a sitting reads again from its
-  start."}
+  was read, :put when the entry was written}. This process's memory: a
+  restart forgets it, and a sitting then begins again from the cursor
+  it last pulled through, kept in the store (`sitting-cursor`)."}
   hint-cursors
   (atom {}))
 
+(defn- hint-stale-first
+  "`m`'s ids, the stalest first: by when the log was last read for it,
+  else by when its entry was written."
+  [m]
+  (map key (sort-by (fn [[_ e]] (long (or (:at e) (:put e) 0))) m)))
+
 (defn- hint-put! [id entry]
-  (swap! hint-cursors
-         (fn [m] (assoc (if (>= (count m) hint-sittings-max) {} m) id entry))))
+  (let [entry (assoc entry :put (System/currentTimeMillis))]
+    (swap! hint-cursors
+           (fn [m]
+             (assoc (if (and (>= (count m) hint-sittings-max) (not (contains? m id)))
+                      (apply dissoc m (take (max 1 (quot hint-sittings-max 10))
+                                            (hint-stale-first m)))
+                      m)
+                    id entry)))))
 
 (defn- hint-pulled-at!
   "The inbox held under `id` was pulled through `cursor`: what its hint
@@ -1114,11 +1127,31 @@
   (when (and id cursor)
     (hint-put! id {:seen (long cursor) :from (long cursor) :new 0 :hinted 0})))
 
+(defn- sitting-cursor
+  "The store cursor (`store/cursor-get`, `store/cursor-set!`) under which
+  the event a sitting last pulled its inbox through is kept, as a chat's
+  is (`chat-cursor`), so a restart or a full `hint-cursors` does not
+  lose it (ticket 3698602a). One row per sitting that pulled; the
+  engine never drops it."
+  [sitting-id]
+  (str "sitting-inbox:" sitting-id))
+
+(defn- sitting-pulled-cursor
+  "The event the sitting `sitting-id` last pulled its inbox through, as
+  the store keeps it, or nil when it never pulled."
+  [eng sitting-id]
+  (let [st (:storage eng)]
+    (store/with-tx st #(store/cursor-get st % (sitting-cursor sitting-id)))))
+
 (defn- hint-pulled!
   "The sitting pulled its inbox through `cursor`: what its hint counts
-  begins there."
-  [sitting cursor]
-  (when sitting (hint-pulled-at! (str (:id sitting)) cursor)))
+  begins there, in this process and in the store (`sitting-cursor`)."
+  [eng sitting cursor]
+  (when (and sitting cursor)
+    (let [id (str (:id sitting))
+          st (:storage eng)]
+      (hint-pulled-at! id cursor)
+      (store/with-tx st #(store/cursor-set! st % (sitting-cursor id) (long cursor))))))
 
 (defn- hint-scan
   "Every matching event after `cursor`, to the log's end or
@@ -1209,7 +1242,8 @@
        (let [sitting (raw-row eng :sitting id)
              seat (when (= "open" (some-> (:state sitting) name))
                     (some->> (get-in sitting [:data :seat]) (seat-row eng)))]
-         (hint-read eng id prior seat sitting #(sitting-start eng sitting) now))))))
+         (hint-read eng id prior seat sitting
+                    #(or (sitting-pulled-cursor eng id) (sitting-start eng sitting)) now))))))
 
 ;; ── the inbox through the connector (ticket 2a2efae1) ───────────────
 
@@ -1249,8 +1283,9 @@
   "Where a pull with no `after` begins: where the hint's count began
   when it counted events, else the last event the hint or the last
   pull read. A reader this process holds no cursor for begins at
-  `(fallback)`: for a sitting the log's newest event, never the
-  sitting's start (ticket 57de090d); for a chat, `chat-start`."
+  `(fallback)`: for a sitting the event it last pulled through as the
+  store keeps it (`sitting-cursor`), else the log's newest event, never
+  the sitting's start (ticket 57de090d); for a chat, `chat-start`."
   [id fallback]
   (let [prior (get @hint-cursors id)]
     (or (if (pos? (long (or (:new prior) 0))) (:from prior) (:seen prior))
@@ -1299,8 +1334,12 @@
         seat (when (= "open" (some-> (:state sitting) name))
                (some->> (get-in sitting [:data :seat]) (seat-row eng)))]
     (when seat
-      (pull-read eng (str (:id sitting)) seat sitting
-                 #(or (log-newest eng) (inbox-unsettled!)) after limit))))
+      (let [id (str (:id sitting))
+            out (pull-read eng id seat sitting
+                           #(or (sitting-pulled-cursor eng id) (log-newest eng) (inbox-unsettled!))
+                           after limit)]
+        (hint-pulled! eng sitting (:after out))
+        out))))
 
 ;; ── a chat's inbox: a seat grant and no sitting (ticket b17a1915) ────
 
@@ -1418,7 +1457,7 @@
           deadline (+ (System/nanoTime) (* (long wait) 1000000000))]
       (if now?
         (let [newest (or (log-newest eng) (inbox-unsettled!))]
-          (hint-pulled! sitting newest)
+          (hint-pulled! eng sitting newest)
           {:status 200
            :headers {"Content-Type" "application/x-ndjson"
                      "Waymark-Inbox-After" (str newest)}
@@ -1428,7 +1467,7 @@
             (if (and (empty? hits) (< (System/nanoTime) (long deadline)))
               (do (Thread/sleep (long inbox-tick-ms))
                   (recur cursor))
-              (do (hint-pulled! sitting cursor)
+              (do (hint-pulled! eng sitting cursor)
                   {:status 200
                    :headers {"Content-Type" "application/x-ndjson"
                              "Waymark-Inbox-After" (str cursor)}
