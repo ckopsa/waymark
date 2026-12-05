@@ -277,3 +277,30 @@
    {:type "object"
     :properties {}
     :additionalProperties false}})
+
+;; ── waymark_inbox (ticket 2a2efae1): the seat's inbox ───────────────
+;;
+;; GET /api/-/sittings/inbox answered over MCP, which a connector cannot
+;; reach: `seat-routes/inbox-pull`, the door's own match.
+
+(def inbox-tool
+  {:name "waymark_inbox"
+   :title "What is new in your seat's inbox"
+   :description
+   (str "The events your seat's inbox names since your last pull, oldest "
+        "first — the lines of GET /api/-/sittings/inbox: kind, id, action, "
+        "from, to, summary, actor, actor_name, at, event, and cue when a "
+        "cue of the seat matches. At most 50 an answer: `more` says when "
+        "more wait and `remaining` how many. `after` in each answer is "
+        "the cursor the next call may pass; with none, a call goes on from "
+        "your last pull. It answers at once and never waits. Call it when "
+        "an answer carries `inbox_hint`. A session that sits in no seat "
+        "has no inbox.")
+   :input-schema
+   {:type "object"
+    :properties
+    {:after {:type "integer" :minimum 0
+             :description "The `after` of an earlier answer: read the events after it."}
+     :limit {:type "integer" :minimum 1 :maximum 50
+             :description "At most this many events; 50 when left out."}}
+    :additionalProperties false}})

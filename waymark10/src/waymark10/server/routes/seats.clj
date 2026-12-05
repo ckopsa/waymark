@@ -1091,8 +1091,9 @@
 
 (defonce ^:private
   ^{:doc "Sitting id → {:seen the last log event read, :new the inbox
-  events since the last pull, :hinted the count last hinted, :top the
-  event a hint names, :at when the log was read}. This process's
+  events since the last pull, :from where that count began, :hinted
+  the count last hinted, :top the event a hint names, :at when the log
+  was read}. This process's
   memory: a restart forgets it, and a sitting reads again from its
   start."}
   hint-cursors
@@ -1107,7 +1108,7 @@
   begins there."
   [sitting cursor]
   (when (and sitting cursor)
-    (hint-put! (str (:id sitting)) {:seen (long cursor) :new 0 :hinted 0})))
+    (hint-put! (str (:id sitting)) {:seen (long cursor) :from (long cursor) :new 0 :hinted 0})))
 
 (defn- hint-scan
   "Every matching event after `cursor`, to the log's end or
@@ -1173,9 +1174,72 @@
                  hinted (long (or (:hinted prior) 0))
                  grown? (boolean (and top (> total hinted)))]
              (hint-put! id {:seen seen :new total :top top :at (long now)
+                            ;; a count that was nothing begins at this read
+                            :from (if (pos? (long (or (:new prior) 0))) (:from prior) from)
                             :hinted (if grown? total hinted)})
              (when grown?
                {:new total :top top :pull inbox-path}))))))))
+
+;; ── the inbox through the connector (ticket 2a2efae1) ───────────────
+
+(def inbox-pull-max
+  "The most events one `waymark_inbox` answer carries."
+  50)
+
+(defn- pull-scan
+  "Every matching event after `cursor`, to the log's end or
+  `inbox-pages` pages. → [events, the last event read, whether the
+  log's end was read]."
+  [eng match? cursor]
+  (loop [cursor cursor pages 1 hits []]
+    (let [rows (log-after eng cursor)
+          hits (into hits (filter match?) rows)
+          cursor (if-some [r (last rows)] (:id r) cursor)
+          end? (< (count rows) inbox-page)]
+      (if (or end? (>= pages inbox-pages))
+        [hits cursor end?]
+        (recur cursor (inc pages) hits)))))
+
+(defn- pull-start
+  "Where a pull with no `after` begins: where the hint's count began
+  when it counted events, else the last event the hint or the last
+  pull read. A sitting this process holds no cursor for begins at the
+  log's newest event, never at the sitting's start (ticket 57de090d)."
+  [eng sitting]
+  (let [prior (get @hint-cursors (str (:id sitting)))]
+    (or (if (pos? (long (or (:new prior) 0))) (:from prior) (:seen prior))
+        (log-newest eng)
+        (inbox-unsettled!))))
+
+(defn inbox-pull
+  "What `waymark_inbox` answers for an open sitting (ticket 2a2efae1),
+  or nil when the sitting is not open or sits in no seat. The events
+  the seat's inbox names, oldest first, as the inbox door's lines
+  (`inbox-match`, `cue-match`, `inbox-line`): after `after`, or after
+  the last pull (`pull-start`). At most `limit`, never past
+  `inbox-pull-max`; `more` says when more wait and `remaining` how many
+  this read found. `after` is the cursor the next call goes on from.
+  It never waits, and the pull begins the hint's count again
+  (`hint-pulled!`)."
+  [eng sitting-id {:keys [after limit]}]
+  (let [sitting (some->> sitting-id str not-empty (raw-row eng :sitting))
+        seat (when (= "open" (some-> (:state sitting) name))
+               (some->> (get-in sitting [:data :seat]) (seat-row eng)))]
+    (when seat
+      (let [subs (inbox-subscriptions eng seat)
+            cue-of (cue-match eng subs)
+            limit (min (long (or limit inbox-pull-max)) (long inbox-pull-max))
+            [hits read end?] (pull-scan eng (inbox-match eng seat sitting subs)
+                                        (or after (pull-start eng sitting)))
+            shown (vec (take limit hits))
+            left (- (count hits) (count shown))
+            cursor (if (pos? left) (:id (peek shown)) read)
+            more? (or (pos? left) (not end?))]
+        (hint-pulled! sitting cursor)
+        (cond-> {:events (mapv #(inbox-line eng cue-of %) shown)
+                 :after (long cursor)
+                 :more (boolean more?)}
+          more? (assoc :remaining left))))))
 
 (defn- sitting-inbox
   "GET /api/-/sittings/inbox — the events a seat's inbox names, after
