@@ -16,7 +16,9 @@
             [waymark10.server.peering.remote :as remote]
             [waymark10.server.peers :as peers]
             [waymark10.server.store.memory :as memory]
+            [waymark10.server.seats.wakes :as wakes-text]
             [waymark10.server.wakes :as wakes]
+            [waymark10.wire :as wire]
             [waymark10.test.db]
             [waymark10.test.factories :as factories]
             [waymark10.types :as t])
@@ -217,3 +219,30 @@
       (is (= seat sid))
       (is (= "resync" (:action t)))
       (is (= "laptop~ticket" (:kind t))))))
+
+(deftest after-a-gap-the-seat-wake-carries-the-caught-up-ids
+  (let [{:keys [hosted laptop hid lid tid]} (paired true)
+        seat (seat! hosted remote-close)]
+    (subscribe! hosted seat)
+    ;; the catch-up finds the kind's collection in the laptop's
+    ;; publication, as the mount does
+    (is (peers/ok? (remote/publish! laptop lid true)))
+    (remote/send-listen! hosted hid true)
+    (remote/pull-once! hosted hid 0)
+    (is (some? (peer-events/cursor-time hosted hid)))
+    (close! laptop tid)
+    (let [row (peers/peer-row laptop lid)
+          vis (peer-calls/serve-visibility laptop row)
+          later (.plusSeconds (Instant/now) (* 25 3600))
+          {:keys [frames cursor]} (peer-events/frames-after laptop row vis
+                                                            (peer-events/cursor-of hosted hid) later)
+          marks (marks-of #(peer-events/take-frames! hosted (peers/peer-row hosted hid) frames cursor))
+          [[sid t] :as all] marks]
+      (is (some? (:gap (first frames))) (pr-str frames))
+      (testing "the seat wakes one time, with resync"
+        (is (= 1 (count all)) (pr-str all))
+        (is (= seat sid))
+        (is (= "resync" (:action t))))
+      (testing "its wake names the row that changed in the gap (R-14.9)"
+        (is (= {"laptop~ticket" [tid]} (:ids t)) (pr-str t))
+        (is (= [tid] (get-in (wire/read-json (wakes-text/wake-text t)) [:ids (keyword "laptop~ticket")])))))))
