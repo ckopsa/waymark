@@ -1786,7 +1786,7 @@
 
      (= "waymark_powers" tool-name)
      (attempt tool-name
-              #(value-result (mcp-surface/powers eng gate-rpc (:visibility session))))
+              #(value-result (mcp-surface/powers eng gate-rpc (:visibility session) (:principal session))))
 
      (= "waymark_power" tool-name)
      (attempt tool-name
