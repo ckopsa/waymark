@@ -104,7 +104,7 @@
 ;; ── the contributors (R-14.1, R-14.2) ──────────────────────────────────
 
 (defonce ^:private contributors
-  ;; name → {:entries (fn [eng]) :wake! (fn [eng heard]) :refused! (fn [eng peer refused])}
+  ;; name → {:entries (fn [eng]) :wake! (fn [eng heard]) :refused! (fn [eng peer refused]) :kinds #{…}}
   (atom {}))
 
 (defn register!
@@ -114,11 +114,20 @@
   `heard` is {:peer :t}, `t` a transition whose kind is the remote
   kind's full name, or {:peer :gap} for a gap mark, whose `kinds` are
   full names. `refused!`, (fn [eng peer refused]), when given, is handed
-  the entries the serving engine of peer `peer` refused (`refused!`). A
-  name registered again replaces the one before."
+  the entries the serving engine of peer `peer` refused (`refused!`).
+  `kinds` is the set of local kinds whose rows hold its entries: a
+  change on one of them reckons the listen set again
+  (peering.remote/start-listener!). A name registered again replaces
+  the one before."
   [k spec]
   (swap! contributors assoc k spec)
   k)
+
+(defn kinds
+  "The local kinds the contributors name (R-14.2): a change on one of
+  them may change a listen set."
+  []
+  (into #{} (mapcat (comp seq :kinds)) (vals @contributors)))
 
 (defn- entries-of [eng]
   (vec (for [[k {:keys [entries]}] @contributors

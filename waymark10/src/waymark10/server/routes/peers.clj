@@ -29,6 +29,7 @@
   (peer-calls/forward!) and its answer rewritten (peering/rewrite, § 6)."
   (:require [clojure.string :as str]
             [waymark10.server.invoke :as inv]
+            [waymark10.server.outside-principal :as op]
             [waymark10.server.peer-calls :as peer-calls]
             [waymark10.server.peer-surface :as peer-surface]
             [waymark10.server.peering.events :as peer-events]
@@ -220,11 +221,21 @@
 (defn- listen-put
   "PUT /api/-/peers/{id}/listen — {set, hash}: what the other engine
   listens for here (R-14.3, R-14.4) → {entries, hash}, or the 413 of a
-  set of more than 500 entries."
+  set of more than 500 entries. Signed in direct mode; in poll mode it
+  comes through the link (peer-calls/serve!), as peer:<id>, and is taken
+  only for that id's own row — a 403 for any other. It is a protocol
+  request, not a read of a kind: the serve scope need not name it."
   [eng]
   (fn [{{:keys [id]} :path-params :as req}]
-    (let [{:keys [body]} (authenticate! eng req id)
-          doc (json-of body)]
+    (let [inside (:waymark10/peer-call req)
+          doc (if inside
+                (let [row (peers/peer-row eng id)]
+                  (when-not (and row (= (get-in inside [:principal :id])
+                                        (:id (op/principal peers/principal-prefix row))))
+                    (throw (p/problem :forbidden 403 "Not this peer's listen set"
+                                      {:detail "A peer sets its own listen set here, and no other peer's."})))
+                  (router/read-body req))
+                (json-of (:body (authenticate! eng req id))))]
       (peers/seen! eng id (now-of eng))
       (when-not (and (map? doc) (sequential? (:set doc)))
         (invalid! "Send the listen set: {\"set\": [{\"kind\", \"actions\", \"fields\"}], \"hash\"}."))

@@ -1334,7 +1334,8 @@
              (when (contains? (inv/resources eng) :subscription)
                (map #(listen/from-subscription (:data %)) (active-subscriptions eng))))
   :wake! wake-on-remote!
-  :refused! note-refused!})
+  :refused! note-refused!
+  :kinds #{:subscription}})
 
 ;; ── the deliverer lifecycle (engine start!/stop!) ───────────────────
 
