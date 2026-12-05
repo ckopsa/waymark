@@ -10,6 +10,7 @@
             [waymark10.resource :as r]
             [waymark10.server.engine :as engine]
             [waymark10.server.invoke :as inv]
+            [waymark10.server.peer-calls :as peer-calls]
             [waymark10.server.peering.remote :as remote]
             [waymark10.server.peering.rewrite :as rewrite]
             [waymark10.server.peers :as peers]
@@ -24,7 +25,7 @@
 
 (def ^:private sam (t/principal {:id "sam" :display "Sam"}))
 
-(def ^:private scope [{:kind "ticket" :actions []}])
+(def ^:private scope [{:kind "ticket" :actions ["close"]}])
 
 (def ^:private ticket
   (r/resource
@@ -161,13 +162,66 @@
     (testing "a path that leaves the published hrefs"
       (is (= 404 (:status (through m colton named "tickets/../-/peers")))))))
 
-(deftest a-write-at-the-mount-is-refused
+(deftest a-write-the-grant-does-not-name-is-refused
   (let [{:keys [named laptop] :as m} (paired true)
         a (through m :post colton named "tickets")]
-    (is (= 405 (:status a)) (pr-str a))
+    (is (= 404 (:status a)) (pr-str a))
     (is (= 1 (count (store/with-tx (:storage laptop)
                       #(store/query-rows (:storage laptop) % :ticket {} {:limit 10}))))
         "nothing reached the laptop")))
+
+(defn- write
+  "A POST of `body` at the mount `path` with `query`, as `p` wearing
+  grant `gid`; direct mode."
+  [{:keys [handler]} p gid path query body]
+  (handler {:request-method :post
+            :uri (str "/api/-/via/laptop/" path)
+            :query-string query
+            :headers {"x-waymark-principal" (:id p)
+                      "x-waymark-grant" gid
+                      "accept" "application/json"
+                      "content-type" "application/json"}
+            :body body}))
+
+(defn- state-of [eng tid]
+  (some-> (store/with-tx (:storage eng) #(store/load-row (:storage eng) % :ticket tid {}))
+          :state name))
+
+(deftest a-write-the-grant-names-moves-the-remote-row
+  (let [{:keys [hosted laptop tid] :as m} (paired true)
+        gid (grant! hosted colton [{:kind "laptop~ticket" :actions ["close"]}])
+        a (write m colton gid (str "tickets/" tid "/-/close") "why=Done%20on%20the%20laptop" "{}")]
+    (is (<= 200 (:status a) 299) (pr-str a))
+    (is (= "closed" (state-of laptop tid)))
+    (testing "the remote log names the local caller and the why (R-9.1 to R-9.4)"
+      (let [h (str (:body (through m colton gid (str "tickets/" tid "/-/history"))))]
+        (is (str/includes? h "peer_caller") h)
+        (is (str/includes? h "\"colton\"") h)
+        (is (str/includes? h "Done on the laptop") h)))))
+
+(deftest a-write-with-a-lost-answer-replays
+  (let [{:keys [hosted hid laptop tid] :as m} (paired true)
+        gid (grant! hosted colton [{:kind "laptop~ticket" :actions ["close"]}])
+        url (get-in (peers/peer-row hosted hid) [:data :url])
+        real (get @peers/handlers url)
+        lose (atom true)
+        path (str "tickets/" tid "/-/close")]
+    ;; the laptop applies the first call, and its answer comes too late
+    (swap! peers/handlers assoc url
+           (fn [req]
+             (let [resp (real req)]
+               (when (compare-and-set! lose true false) (Thread/sleep 3000))
+               resp)))
+    (binding [peer-calls/*answer-ms* 1000]
+      (let [first-try (write m colton gid path nil "{}")]
+        (is (= 504 (:status first-try)) (pr-str first-try))
+        (is (true? (:ambiguous (body-of first-try))) (pr-str first-try))
+        (is (string? (:idempotency_key (body-of first-try))))
+        (is (= "closed" (state-of laptop tid)) "the laptop applied it")
+        (testing "the same call again carries the same key, and the laptop replays"
+          (let [again (write m colton gid path nil "{}")]
+            (is (<= 200 (:status again) 299) (pr-str again))
+            (is (= "closed" (state-of laptop tid)))))))))
 
 (defn- age!
   "Peer `id` on `eng` last heard from ten minutes ago."

@@ -158,13 +158,17 @@
 
 (defn- answer-call!
   "Run `call` here and post its answer to the other engine, two more
-  times when the post fails (R-9.7)."
+  times when the post fails and the 30 seconds the other engine waits
+  have not run out (R-9.7). An answer that never lands leaves the call
+  ambiguous there, and its attempt key replays it (R-9.6)."
   [eng id url k remote call]
-  (let [body (wire/write-json (peer-calls/serve! eng id call))
+  (let [until (+ (System/currentTimeMillis) (long peer-calls/*answer-ms*))
+        body (wire/write-json (peer-calls/serve! eng id call))
         path (str "/api/-/peers/" remote "/calls/" (:id call))]
     (loop [n 0]
       (let [resp (peers/send! url :post path k body)]
-        (when (and (not (peers/ok? resp)) (< n 2))
+        (when (and (not (peers/ok? resp)) (< n 2)
+                   (< (System/currentTimeMillis) until))
           (recur (inc n)))))))
 
 (defn poll-once!

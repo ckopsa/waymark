@@ -218,7 +218,7 @@
              :action (:action t)
              :from (:from-state t)
              :to (:to-state t)
-             :actor (select-keys (:actor t) [:type :id :display :grant :model :via :via_display])
+             :actor (select-keys (:actor t) [:type :id :display :grant :model :via :via_display :peer_caller])
              :law_revision (:law-revision t)
              :evidence (evidence-tier rdef (:judgment t))}
       (:summary t) (assoc :summary (:summary t))

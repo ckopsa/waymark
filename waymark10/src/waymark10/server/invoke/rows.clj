@@ -56,7 +56,12 @@
 
   `why` is the hand's own one sentence about this move, given on the
   invoke (router/move-why, ticket 1d8f5f1c): the row's history shows it
-  beside the move."
+  beside the move.
+
+  `peer_caller` is the local caller a peer acted for (docs/spec-
+  peering.md R-9.2, peer-calls/peer-caller): the hand is peer:<id>, and
+  the log says, in the other engine's word, whose call it carried. It
+  is not `via`, which names an outside member's integration."
   [principal grant-id]
   (cond-> {:type (name (:type principal))
            :id (:id principal)
@@ -70,6 +75,7 @@
     (:via principal) (assoc :via (str (:via principal))
                             :via_display (str (:via-display principal)))
     (:subscription principal) (assoc :subscription (str (:subscription principal)))
+    (map? (:peer-caller principal)) (assoc :peer_caller (:peer-caller principal))
     (:why principal) (assoc :why (str (:why principal)))))
 
 (defn body-digest [body]
