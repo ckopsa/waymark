@@ -795,6 +795,20 @@
          (str "(?)::" t))]
       [(str "data->>'" fname "'") "?"])))
 
+(defn- sum-column
+  "How a sum reads one data field as numeric: the kind's f_ column when
+  it promotes the field as numeric — the column derives by this very
+  cast, so each row adds the same without its document decoded — and
+  the document's text cast otherwise. A money field's f_ column is its
+  amount, not the number its document carries, so it reads the
+  document, as where-column does (ticket 38248c89). cols is the kind's
+  promoted columns, {field sql-type}."
+  [cols fname]
+  (if (and (= "numeric" (get cols (keyword fname)))
+           (not (contains? cols (keyword (str fname "_currency")))))
+    (str "f_" fname)
+    (str "(data->>'" fname "')::numeric")))
+
 (defn- query-rows-sql
   "query-rows' statement, [sql & params], over `table` for a kind that
   promotes cols ({field sql-type}): each `where` field and the
@@ -1145,7 +1159,8 @@
           ;; un-coalesced deliberately: SUM over no contributions is
           ;; NULL, and the maintainer owns the empty default (0, or
           ;; absent under {:when-empty :absent})
-          sql (str "SELECT SUM((data->>'" fname "')::numeric) AS s"
+          sql (str "SELECT SUM(" (sum-column (get @promoted kind) fname)
+                   ") AS s"
                    " FROM " table
                    (when (seq parts)
                      (str " WHERE " (str/join " AND " (map first parts)))))]
@@ -1164,7 +1179,7 @@
                       " AND (" v "->>'currency') IS NOT NULL)")
           sql (str "SELECT CASE WHEN " money? " THEN " v "->>'currency' END AS c,"
                    " SUM(CASE WHEN jsonb_typeof(" v ") = 'number'"
-                   " THEN (data->>'" f "')::numeric"
+                   " THEN " (sum-column (get @promoted kind) f)
                    " WHEN " money? " AND ((" v "->>'amount')"
                    " ~ '^-{0,1}[0-9]+([.][0-9]+){0,1}$')"
                    " THEN (" v "->>'amount')::numeric END) AS s"
