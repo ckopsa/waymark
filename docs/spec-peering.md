@@ -1707,23 +1707,42 @@ engine. The design filters at the source.
   names the remedy *"Try again when laptop is connected."* A warning is
   advisory; `acknowledge_warnings` lets the caller go on. Example:
   `the-blockers-are-open-and-not-itself` declares `:warn`, because to
-  block is safe. A guard that permits `unblock` or `complete` keeps
-  `:refuse`.
+  block is safe. On a ticket, `complete` reads no ref: the doors that
+  read the blockers are `block`, `unblock`, and the release the engine
+  makes when the last blocker ends. The guards on main that read a ref:
+  - `names-a-row-that-stands`, the wall on each door with a ref field.
+    It keeps `:refuse`, unless the field declares
+    `:ref-on-unknown :warn`; the ticket's `blocked_by` on `block` does.
+  - `the-blockers-are-open-and-not-itself` on `block`: `:warn`.
+  - `the-remote-blockers-are-read` on `unblock`: `:refuse`. A ticket
+    that waits on a remote ticket its peer cannot answer stays blocked.
+  - The release reads with no caller, and it does not release on
+    `unknown` (R-14.17).
+  `the-merge-order-makes-no-cycle` and `the-parent-is-not-waited-on`
+  read local rows only.
 - **R-14.17** *Changes to the remote row.* The ref adds its kind and
   its actions to the listen set (R-14.1). A frame on the row wakes the
   local subscriptions on it. Example: a subscription hears `complete`
-  on `laptop~ticket` and unblocks the local ticket.
-- **R-14.18** *A deleted row.* The serving engine sends a frame with
-  `"action": "-delete"` for a deleted row of a listened kind. The local
-  ref then reads `gone`.
+  on `laptop~ticket` and unblocks the local ticket. A frame that says a
+  remote blocker moved runs the release a local blocker's ending runs.
+  The release reads the ref first: on `unknown` it does not release,
+  and it runs again on the next frame from the peer, or on a gap, when
+  the catch-up stands for the frames that were lost.
+- **R-14.18** *A deleted row.* This engine deletes no row: a purge
+  keeps the row, and its transition crosses as a frame like each other
+  transition. Protocol 1 sends no delete frame, and the action name
+  `-delete` is reserved (R-13.6). A ref reads `gone` only from
+  `ref-state`: a 404 of the remote engine, or a row out of the grant.
 - **R-14.19** *A row that goes out of the grant.* When the serve grant
   becomes narrower, the serving engine sends a `regrant` frame for each
   listened kind. The local engine reads its refs of that kind again. A
   ref that reads `gone` stays in the field as text. The row page shows
   *"gone from laptop"*. The owner of the row gets a cue in `held`.
 - **R-14.20** `parent` on a remote kind follows the same rules. A
-  local child of a remote parent is permitted. A remote child of a
-  local parent is a row of the remote engine, and its rules apply.
+  local child of a remote parent is permitted, by the write rule of
+  R-14.14. A remote child of a local parent is a row of the remote
+  engine, and its rules apply. A guard that reads the children of a row
+  reads local rows only.
 
 ### 14.3 Views, dashboards, and stored queries
 
@@ -1871,11 +1890,17 @@ two engines in one test JVM, each driving the other through the
    feature. *Done when* a local subscription on `laptop~ticket` wakes on
    a remote `complete`, a peer with an empty listen set gets no frame,
    and a 25-hour absence ends in one gap and one `resync` wake.
-9. **Refs.** `ref-state` and the three answers, `:on-unknown` on ref
-   guards, the delete and regrant frames (R-14.14 to R-14.20).
-   *Done when* a local ticket blocked by a remote ticket unblocks when
-   the remote ticket completes, and `complete` refuses with the retry
-   remedy while the peer is away.
+9. **Refs.** Two pieces.
+   - **9a.** `ref-state` and the three answers, `:on-unknown` on ref
+     guards, the write rule, `parent`, and the release (R-14.14 to
+     R-14.18, R-14.20). Files: `waymark10/ref_wall.clj` (new),
+     `server/peering/refs.clj` (new), `factorykit/ask.clj`, the
+     ticket's guards. *Done when* a local ticket blocked by a remote
+     ticket is released when the remote ticket completes, `block` with
+     a remote ref warns while the peer is away, and `unblock` refuses
+     with the retry remedy while the peer is away.
+   - **9b.** The regrant frame, the text *"gone from laptop"* on the
+     row page, and the cue in `held` (R-14.19).
 10. **Stored queries.** Views, tiles, checks, measures and watch cues on
     remote kinds (R-14.21 to R-14.25). *Done when* a dashboard with a
     local and a remote tile shows the remote tile as `away` while the

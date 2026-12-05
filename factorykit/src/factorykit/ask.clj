@@ -38,7 +38,10 @@
   (:require [clojure.string :as str]
             [waymark10.guards :as g]
             [waymark10.modules.hooks :as hooks]
+            [waymark10.ref-wall :as ref-wall]
             [waymark10.server.invoke :as inv]
+            [waymark10.server.peering.events :as peer-events]
+            [waymark10.server.peering.refs :as refs]
             [waymark10.server.problems :as p]
             [waymark10.server.store :as store]
             [waymark10.types :as t]))
@@ -94,18 +97,31 @@
   "The states of an ask that has ended."
   #{:done :dropped})
 
+(defn- ended-state? [s]
+  (contains? ended (some-> s name keyword)))
+
+(defn- remote-state
+  "What remote ref `id` reads through `ctx`'s :ref-state
+  (docs/spec-peering.md R-14.15); unknown when the ctx has no hook."
+  [id ctx]
+  (if-some [rs (:ref-state ctx)] (rs (str id)) {:ref :unknown}))
+
 (defn- still-waits-on
   "The blockers `waiter` still waits on once `ending` ends: the ending
   ask leaves the list, and so does any other blocker that has ended or
   is gone — a list that named one would keep the ask blocked by
-  nothing, and the `block` door refuses to restate it."
-  [kind waiter ending read']
+  nothing, and the `block` door refuses to restate it. A blocker on a
+  peer leaves only when it reads ended: one its peer could not answer,
+  or one gone from it, stays (R-14.17)."
+  [kind waiter ending ctx]
   (into []
         (remove (fn [id]
                   (or (= ending (str id))
-                      (let [b (read' kind (str id))]
-                        (or (nil? b)
-                            (contains? ended (some-> (:state b) name keyword)))))))
+                      (if (ref-wall/remote-ref id)
+                        (let [r (remote-state id ctx)]
+                          (and (= :known (:ref r)) (ended-state? (:state r))))
+                        (let [b ((:read ctx) kind (str id))]
+                          (or (nil? b) (ended-state? (:state b))))))))
         (get-in waiter [:data :blocked_by])))
 
 (defn release-the-waiters!
@@ -129,7 +145,7 @@
       (doseq [waiter (find' kind {:state "blocked"} {:limit 500})
               :when (some #(= ending (str %))
                           (get-in waiter [:data :blocked_by]))
-              :let [left (still-waits-on kind waiter ending read')
+              :let [left (still-waits-on kind waiter ending ctx)
                     ;; `block` is fenced (its :edit implies it), so the
                     ;; version read here is named as an honest client
                     ;; would name it (worksheet/apply-invocations!)
@@ -147,6 +163,134 @@
             (binding [*out* *err*]
               (println "factorykit.ask ending: the" (name kind) (:id waiter)
                        "was not released -" (ex-message e)))))))))
+
+;; ── a blocker on a peer (docs/spec-peering.md § 14.2, piece 9a) ──────
+
+(defn blocker-problem
+  "Why `id` cannot be a blocker of an ask of `kind`, as a sentence, or
+  nil: no such row, an ask that has ended, or a remote one gone from its
+  peer (R-14.14). A remote one its peer could not answer is
+  `away-blocker`'s."
+  [kind id ctx]
+  (if-some [{:keys [peer]} (ref-wall/remote-ref id)]
+    (let [r (remote-state id ctx)]
+      (cond (= :gone (:ref r)) (str id " is gone from " peer)
+            (and (= :known (:ref r)) (ended-state? (:state r))) (str id " has ended")))
+    (let [b ((:read ctx) kind (str id))]
+      (cond (nil? b) (str id " is not a " (name kind))
+            (ended-state? (:state b)) (str id " has ended")))))
+
+(defn away-blocker
+  "The first of `ids` on a peer that could not answer (R-14.16), as the
+  sentence that says so, with no stop at its end, or nil."
+  [ids ctx]
+  (some (fn [id]
+          (when-some [{:keys [peer]} (ref-wall/remote-ref id)]
+            (when (= :unknown (:ref (remote-state id ctx)))
+              (str id " is on " peer ", and " peer " is away. Try again when "
+                   peer " is connected"))))
+        ids))
+
+(def remote-blockers-are-read
+  "The wall on `unblock` (R-14.16): it keeps `:refuse`. An ask that
+  waits on a remote ask its peer cannot answer stays blocked, and the
+  refusal says to try again when the peer is connected. The release
+  (`:within`) and a ctx with no read pass it. It declares `:principal`
+  and reads the `:ref-state` ctx hook, like the receiving mayor's
+  guards: with no hook it allows, so `unblock`'s scenarios stay in the
+  check tier."
+  (g/guard
+   {:name :the-remote-blockers-are-read
+    :reads [:principal :within]
+    :vars [:which]
+    :explain "{which}."
+    :open "No door clears this one. The ask it waits on is on a peer that is away; when the peer is connected the read answers, and the door opens."
+    :check (with-meta
+             (fn [row _inp ctx]
+               (if-some [s (when (and (:ref-state ctx) (nil? (:within ctx)))
+                             (away-blocker (map str (get-in row [:data :blocked_by])) ctx))]
+                 (t/deny {:vars {:which s}})
+                 (t/allow)))
+             {:waymark10/form '(fn [row _inp ctx]
+                                 (factorykit.ask/away-blocker (:blocked_by (:data row)) ctx))})}))
+
+(def ^:private releaser
+  (t/principal {:id "factorykit-release" :type :system
+                :display "The release of a remote blocker"}))
+
+(defn- rows-of [eng kind where]
+  (let [st (:storage eng)]
+    (vec (store/with-tx st #(store/query-rows st % kind (or where {}) {:limit 500})))))
+
+(defn- engine-ctx
+  "The ctx `release-the-waiters!` reads for a release no write opened:
+  the engine's own reads, and its own hand on the waiters' doors, inside
+  an ending of `kind` as a local release is."
+  [eng kind]
+  (let [st (:storage eng)]
+    {:find (fn [k where _] (rows-of eng k where))
+     :read (fn [k id] (store/with-tx st #(store/load-row st % k (str id) {})))
+     :ref-state #(refs/ref-state eng nil %)
+     :invoke (fn [k id action inp opts]
+               (inv/invoke! eng k (str id) action inp
+                            (merge {:principal releaser
+                                    :within {:kind kind :action :complete}}
+                                   opts)))}))
+
+(defn release-remote!
+  "R-14.17: remote ask `ref` was heard to move. When it reads ended, the
+  asks of `kind` that wait on it are released as a local ending releases
+  them (`release-the-waiters!`) → :released. It answers :stands when the
+  ask reads open or gone, and :unknown when its peer could not answer;
+  neither releases anything."
+  [eng kind ref]
+  (let [ctx (engine-ctx eng kind)
+        r ((:ref-state ctx) ref)]
+    (cond
+      (= :unknown (:ref r)) :unknown
+      (and (= :known (:ref r)) (ended-state? (:state r)))
+      (do (release-the-waiters! kind {:id ref} ctx) :released)
+      :else :stands)))
+
+(defn- waited-on
+  "The remote blockers the blocked asks of `kind` wait on."
+  [eng kind]
+  (into #{}
+        (comp (mapcat #(get-in % [:data :blocked_by])) (map str) (filter ref-wall/remote-ref))
+        (rows-of eng kind {:state "blocked"})))
+
+(defonce ^:private unread
+  ;; peer → the remote blockers a wake could not read, read again on the
+  ;; next frame or gap from that peer
+  (atom {}))
+
+(defn listen-for-remote-blockers!
+  "R-14.17: the contributor (peering.events/register!) through which a
+  blocked ask of `kind` hears the remote asks it waits on. Its entries
+  add each remote kind a blocker names, all its actions, to the listen
+  set. A frame on a blocker runs `release-remote!`. A gap — the frames
+  the catch-up stands for — runs it for each blocker of the kinds the
+  gap names, and so does the next frame from the peer for a blocker
+  whose read answered unknown."
+  [kind]
+  (peer-events/register!
+   (keyword "remote-blockers" (name kind))
+   {:kinds #{kind}
+    :entries (fn [eng]
+               (when-some [fulls (not-empty (into (sorted-set) (map (comp :full ref-wall/remote-ref))
+                                                  (waited-on eng kind)))]
+                 [{:kinds (vec fulls)}]))
+    :wake! (fn [eng {:keys [peer t gap]}]
+             (let [waited (waited-on eng kind)
+                   heard (if t
+                           #{(str (:kind t) ":" (:resource-id t))}
+                           (set (filter #(some #{(:full (ref-wall/remote-ref %))} (:kinds gap))
+                                        waited)))
+                   tried (into (get @unread peer #{}) heard)]
+               (swap! unread assoc peer
+                      (into #{} (filter #(and (contains? waited %)
+                                              (= :unknown (release-remote! eng kind %))))
+                            tried))))}))
 
 ;; ── the change link (step 3b) ───────────────────────────────────────
 

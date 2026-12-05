@@ -52,12 +52,23 @@
 
 (defn deny
   ([] {:verdict :deny})
-  ([{:keys [vars errors retry-at evidence]}]
+  ([{:keys [vars errors retry-at evidence severity]}]
    (cond-> {:verdict :deny}
      vars (assoc :vars vars)
      errors (assoc :errors errors)
      retry-at (assoc :retry-at retry-at)
-     evidence (assoc :evidence evidence))))
+     evidence (assoc :evidence evidence)
+     severity (assoc :severity severity))))
+
+(defn graded
+  "[verdict denier], the denier wearing the verdict's own `:severity`: a
+  guard that only warns for one reason denies with `:severity :warning`
+  for it — a remote ref its peer could not answer (docs/spec-peering.md
+  R-14.16) — and refuses as declared for every other."
+  [[v d :as judged]]
+  (if (and (= :warning (:severity v)) (map? d))
+    [v (assoc d :severity :warning)]
+    judged))
 
 (defn allow? [v] (= :allow (:verdict v)))
 (defn deny? [v] (= :deny (:verdict v)))

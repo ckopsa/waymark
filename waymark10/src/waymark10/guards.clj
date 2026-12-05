@@ -62,6 +62,7 @@
             [waymark10.expr :as expr]
             [waymark10.holds :as holds]
             [waymark10.machine :as machine]
+            [waymark10.ref-wall :as ref-wall]
             [waymark10.schema :as schema]
             [waymark10.types :as t])
   (:import (java.time Instant LocalDate ZoneId ZoneOffset)
@@ -1062,7 +1063,7 @@
         first-deny))
 
     (:relation g) (evaluate-relation g row inp ctx)
-    :else (with-evidence (evaluate-leaf g row inp ctx) row inp ctx)))
+    :else (t/graded (with-evidence (evaluate-leaf g row inp ctx) row inp ctx))))
 
 ;; ── reasons and structured hope ─────────────────────────────────────
 
@@ -2085,70 +2086,11 @@
                       (list 'waymark10.machine/door-shut-when-over?
                             (:kind rdef) 'row action-name))})})))
 
-(defn- ref-holders
-  "`[label map]` for every map of `inp` a ref's `:path` reaches: `inp`
-  itself under an empty label for a ref at the top level, and for a
-  nested one (`schema/nested-ref-fields`) each map the steps lead to. A
-  step into a list reaches every item map and the label carries its
-  position (`days[1].`); a part the caller left out reaches nothing."
-  [inp path]
-  (reduce
-   (fn [holders {:keys [key each]}]
-     (mapcat
-      (fn [[label m]]
-        (let [v (some (fn [k] (clojure.core/when (contains? m k) (get m k)))
-                      [key (clojure.core/name key)])
-              label' (str label (clojure.core/name key))]
-          (if each
-            (clojure.core/when (sequential? v)
-              (keep-indexed
-               (fn [i item]
-                 (clojure.core/when (map? item)
-                   [(str label' "[" i "].") item]))
-               v))
-            (clojure.core/when (map? v)
-              [[(str label' ".") v]]))))
-      holders))
-   [["" inp]]
-   path))
-
 (defn- ref-problem
-  "The first ref in `inp` that names no row, as a sentence, or nil.
-  `read'` is the ctx's cross-kind read; `rdef-of` resolves the target
-  kind's declaration. A ref whose target kind this engine does not
-  serve is not judged here — the declaration gate is where a kind
-  that names nothing belongs."
+  "The first ref in `inp` that names no row, as a sentence, or nil:
+  waymark10.ref-wall's, which reads it (and a remote ref, R-14.14)."
   [refs inp read' rdef-of]
-  (some
-   (fn [{:keys [field kind listed path also-prefix]}]
-     (clojure.core/when (rdef-of kind)
-       (some
-        (fn [[label held]]
-          (clojure.core/when (clojure.core/and (contains? held field)
-                                               (some? (get held field)))
-            (let [v (get held field)
-                  at (str label (clojure.core/name field))
-                  ids (if listed (vec v) [v])
-                  missing (fn [id]
-                            (clojure.core/and
-                             (clojure.core/not (clojure.core/and also-prefix
-                                                                 (str/starts-with? (str id) also-prefix)))
-                             (nil? (read' kind (str id)))))]
-              (if listed
-                (clojure.core/when-some [i (first (keep-indexed
-                                                   (fn [i id]
-                                                     (clojure.core/when (missing id) i))
-                                                   ids))]
-                  (str at "[" i "] names no "
-                       (clojure.core/name kind) ": "
-                       (pr-str (str (nth ids i)))
-                       " is not a row this house holds."))
-                (clojure.core/when (missing v)
-                  (str at " names no "
-                       (clojure.core/name kind) ": " (pr-str (str v))
-                       " is not a row this house holds."))))))
-        (ref-holders inp path))))
-   refs))
+  (ref-wall/ref-problem refs inp read' rdef-of))
 
 (defn names-a-row-that-stands
   "The dangling-ref wall: every ref this door carries must resolve to
@@ -2189,8 +2131,8 @@
                  (if (clojure.core/or (nil? read') (nil? rdef-of) (nil? inp)
                                       (some? (:within ctx)))
                    (t/allow)
-                   (if-some [problem (ref-problem refs inp read' rdef-of)]
-                     (t/deny {:vars {:problem problem}})
+                   (if-some [{:keys [problem warn]} (ref-wall/verdict refs inp ctx)]
+                     (t/deny {:vars {:problem problem} :severity (if warn :warning nil)})
                      (t/allow)))))
              {:waymark10/form
               (list 'fn '[row inp ctx]

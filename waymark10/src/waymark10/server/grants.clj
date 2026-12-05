@@ -3112,7 +3112,7 @@
      ;; carry: whose hand is on this leash, the seat's own sitter or a
      ;; stand-in.
      :grant (when (and live? (seq surface))
-              {:id (str grant-id) :action? action?* :row? row?*
+              {:id (str grant-id) :action? action?* :row? row?* :surface surface
                :action-on? action-on?*
                ;; a field this leash shows plain, neither hidden nor
                ;; hashed: what a scheduled action's conditions may

@@ -268,6 +268,8 @@
   [row ctx]
   (ask/release-the-waiters! :ticket row ctx))
 
+(ask/listen-for-remote-blockers! :ticket)
+
 (defn- merged-address
   "The pull request a merge's sentence names — `Merged: <address>.` or
   `Merged: <address>; children done.` — else nil."
@@ -542,7 +544,7 @@
 
 (defguardfn the-blockers-are-open-and-not-itself
   {:judges [:blocked_by]
-   :reads [:ticket]
+   :reads [:ticket :within]
    :vars [:which]
    :remedies [:ticket/reopen]
    ;; :open is the closure acknowledgment (checks/check-closure): the
@@ -566,20 +568,14 @@
                  :errors {:blocked_by [problem]}}))
       (nil? read') (t/allow)
       :else
-      (let [problem (some (fn [id]
-                            (let [b (read' :ticket id)]
-                              (cond
-                                (nil? b) (str id " is not a ticket")
-                                (contains? ended (state-of b))
-                                (str id " has ended")
-                                :else nil)))
-                          named)
-            problem (or problem
-                        (some-> (cycle-path self named read') cycle-text))]
-        (if problem
-          (t/deny {:vars {:which problem}
-                   :errors {:blocked_by [problem]}})
-          (t/allow))))))
+      (let [problem (or (some #(ask/blocker-problem :ticket % ctx) named)
+                        (some-> (cycle-path self named read') cycle-text))
+            away (when-not (or problem (:within ctx)) (ask/away-blocker named ctx))]
+        (cond
+          problem (t/deny {:vars {:which problem}
+                           :errors {:blocked_by [problem]}})
+          away (t/deny {:vars {:which away} :severity :warning})
+          :else (t/allow))))))
 
 (defguardfn the-parent-is-not-waited-on
   {:judges [:parent]
@@ -2354,7 +2350,7 @@
     ;; ahead of time (ticket cca6b000): the ending queues it.
     :block
     {:input [:map
-             [:blocked_by {:kind :ticket
+             [:blocked_by {:kind :ticket :ref-on-unknown :warn
                            :x-display
                            {:label "Waits on"
                             :help "Every ticket that must end before this one is worked. State the whole set: this replaces the list, it does not add to it."}}
@@ -2441,7 +2437,8 @@
                :description carried-domain-description}}
 
     :unblock
-    {:handler unblock-the-ticket
+    {:guards [ask/remote-blockers-are-read]
+     :handler unblock-the-ticket
      :safety {:idempotent true :reversible true :confirm false}
      :display {:label "Unblock" :style :primary :order 1 :everyday true
                :description "Back into the queue — nothing holds this one now"}}

@@ -1,0 +1,119 @@
+(ns waymark10.ref-wall
+  "What the dangling-ref wall reads (`guards/names-a-row-that-stands`),
+  and the remote ref of docs/spec-peering.md § 14.2 (piece 9a).
+
+  A REMOTE REF is `{peer}~{kind}:{id}` in a field whose x-ref names
+  `kind` (R-14.14): `laptop~ticket:7d1e…` in a ticket's `blocked_by`.
+  The wall does not read it in this house. It asks the ctx hook
+  `:ref-state` (invoke/make-ctx, served by
+  `waymark10.server.peering.refs/ref-state` as the caller, limited to 5
+  seconds), which answers `:known`, `:gone` or `:unknown` (R-14.15).
+  `:known` stands. `:gone` refuses, as a row that is not there does.
+  `:unknown`, the peer away, refuses with \"Try again when laptop is
+  connected.\" — or WARNS when the field declares `:ref-on-unknown
+  :warn` (R-14.16): the verdict carries `:severity :warning`, and
+  `acknowledge_warnings` lets the caller go on. A ctx with no hook reads
+  each remote ref as unknown."
+  (:require [clojure.string :as str]))
+
+(set! *warn-on-reflection* true)
+
+(defonce ^{:doc "What serves the `:ref-state` hook, (fn [engine caller ref]), or
+  nil. waymark10.server.peering.refs fills it when it loads: invoke
+  does not require that namespace, which reaches up the server layers
+  (docs/server-layers.md)."}
+  reader (atom nil))
+
+(defn remote-ref
+  "`v` as a remote ref, {:peer :kind :id :full}, or nil: a local id
+  holds no `~`."
+  [v]
+  (when-some [[_ p k id] (re-matches #"([^~:/\s]+)~([^~:/\s]+):([^/\s]+)" (str v))]
+    {:peer p :kind k :id id :full (str p "~" k)}))
+
+(defn away
+  "What a ref of peer `p` says while `p` is away (R-14.16)."
+  [p]
+  (str p " is away. Try again when " p " is connected."))
+
+(defn ref-holders
+  "`[label map]` for every map of `inp` a ref's `:path` reaches: `inp`
+  itself under an empty label for a ref at the top level, and for a
+  nested one (`schema/nested-ref-fields`) each map the steps lead to. A
+  step into a list reaches every item map and the label carries its
+  position (`days[1].`); a part the caller left out reaches nothing."
+  [inp path]
+  (reduce
+   (fn [holders {:keys [key each]}]
+     (mapcat
+      (fn [[label m]]
+        (let [v (some (fn [k] (when (contains? m k) (get m k)))
+                      [key (name key)])
+              label' (str label (name key))]
+          (if each
+            (when (sequential? v)
+              (keep-indexed
+               (fn [i item]
+                 (when (map? item)
+                   [(str label' "[" i "].") item]))
+               v))
+            (when (map? v)
+              [[(str label' ".") v]]))))
+      holders))
+   [["" inp]]
+   path))
+
+(defn- judged
+  "One id of ref field `ref` at `at`, judged: nil when it names a row
+  that stands, else {:problem sentence}, with `:unknown` and `:warn` for
+  a remote ref its peer could not answer."
+  [{:keys [kind also-prefix on-unknown]} at id read' ref-state]
+  (let [id (str id)
+        remote (remote-ref id)]
+    (cond
+      (and also-prefix (str/starts-with? id also-prefix)) nil
+
+      (and remote (= (:kind remote) (name kind)))
+      (let [r (if ref-state (ref-state id) {:ref :unknown})]
+        (case (:ref r)
+          :known nil
+          :gone {:problem (str at " names no " (:full remote) ": " (pr-str id)
+                               " is gone from " (:peer remote) ", or is not yours to see.")}
+          {:problem (str at " names " (pr-str id) ", and " (away (:peer remote)))
+           :unknown true
+           :warn (= :warn on-unknown)}))
+
+      (nil? (read' kind id))
+      {:problem (str at " names no " (name kind) ": " (pr-str id)
+                     " is not a row this house holds.")})))
+
+(defn judgments
+  "Each ref of `inp` that names no row, judged, in field order. `read'`
+  is the ctx's cross-kind read, `rdef-of` resolves the target kind, and
+  `ref-state` reads a remote ref. A ref whose target kind this engine
+  does not serve is not judged here — the declaration gate is where a
+  kind that names nothing belongs."
+  [refs inp read' rdef-of ref-state]
+  (for [{:keys [field kind listed path] :as ref} refs
+        :when (rdef-of kind)
+        [label held] (ref-holders inp path)
+        :when (and (contains? held field) (some? (get held field)))
+        :let [v (get held field)
+              at (str label (name field))]
+        [i id] (map-indexed vector (if listed (vec v) [v]))
+        :let [j (judged ref (if listed (str at "[" i "]") at) id read' ref-state)]
+        :when j]
+    j))
+
+(defn ref-problem
+  "The first ref in `inp` that names no row, as a sentence, or nil."
+  [refs inp read' rdef-of]
+  (:problem (first (judgments refs inp read' rdef-of nil))))
+
+(defn verdict
+  "The wall's judgment of `inp` under `ctx`: nil when each ref stands,
+  else {:problem :warn}. A problem that refuses comes before one that
+  only warns."
+  [refs inp ctx]
+  (let [js (judgments refs inp (:read ctx) (:rdef-of ctx) (:ref-state ctx))]
+    (or (first (remove :warn js)) (first js))))
