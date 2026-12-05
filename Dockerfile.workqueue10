@@ -21,6 +21,7 @@ WORKDIR /app
 # EVERY :local/root in workqueue10/deps.edn must be copied here, or -P
 # fails the build with "Local lib … not found" — which is how one of
 # these was found.
+COPY mcpclient/deps.edn mcpclient/deps.edn
 COPY waymark10/deps.edn waymark10/deps.edn
 COPY calendar10/deps.edn calendar10/deps.edn
 COPY factory10/deps.edn factory10/deps.edn
@@ -34,6 +35,7 @@ RUN cd workqueue10 && clojure -P -M:dev && clojure -Spath -M:dev > /app/classpat
 
 # Sources: the framework and the app, run from source (a home-cluster
 # app; JVM boot beats maintaining a build pipeline).
+COPY mcpclient/ mcpclient/
 COPY waymark10/ waymark10/
 COPY calendar10/ calendar10/
 COPY factory10/ factory10/

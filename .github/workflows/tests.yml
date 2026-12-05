@@ -319,6 +319,8 @@ jobs:
           #   ----------------  ------------------------------------------
           #   docs/**, *.md     none: the gate answers from the diff alone
           #   localfire/**      localfire, waymark10 (localfire_pull_test)
+          #   mcpclient/**      waymark10, calendar10, factory10, workqueue10,
+          #                     localfire (a :local/root of both deps.edn)
           #   calendar10/**     calendar10, workqueue10
           #   factory10/**      factory10, workqueue10
           #   factorykit/**     factory10, workqueue10, test10's org boot test
@@ -360,6 +362,9 @@ jobs:
             case "$1" in
               docs/*|*.md)    ;;
               localfire/*)    reach[localfire]=1; reach[waymark10]=1 ;;
+              mcpclient/*)    reach[waymark10]=1; reach[calendar10]=1
+                              reach[factory10]=1; reach[workqueue10]=1
+                              reach[localfire]=1 ;;
               calendar10/*)   reach[calendar10]=1; reach[workqueue10]=1 ;;
               factory10/*)    reach[factory10]=1; reach[workqueue10]=1 ;;
               factorykit/*)   reach[factory10]=1; reach[workqueue10]=1; focus10=1 ;;
@@ -501,7 +506,7 @@ jobs:
                 fi ;;
             esac
             case "$f" in
-              waymark10/*|calendar10/*|workqueue10/*|factory10/*|factorykit/*|orgs/*|orgkit/*|localfire/*|.claude/hooks/*|.github/workflows/tests.yml|.github/actions/*|.github/scripts/*)
+              waymark10/*|calendar10/*|workqueue10/*|factory10/*|factorykit/*|orgs/*|orgkit/*|localfire/*|mcpclient/*|.claude/hooks/*|.github/workflows/tests.yml|.github/actions/*|.github/scripts/*)
                 echo "code path: $f"
                 code=true ;;
             esac

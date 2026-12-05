@@ -15,6 +15,7 @@ on:
     branches: [main]
     paths:
       - 'localfire/**'
+      - 'mcpclient/**'
       - 'seat/**'
       - '.claude/hooks/sitting-close.sh'
       - 'Dockerfile.localfire'
@@ -22,6 +23,7 @@ on:
   pull_request:
     paths:
       - 'localfire/**'
+      - 'mcpclient/**'
       - 'seat/**'
       - '.claude/hooks/sitting-close.sh'
       - 'Dockerfile.localfire'

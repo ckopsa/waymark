@@ -1,0 +1,8 @@
+;; mcpclient: the http and stdio MCP clients, on the JDK and jsonista
+;; alone, so a program that depends on nothing of the engine at run
+;; time (localfire) can call an MCP server the way the engine does.
+;; waymark10/deps.edn and localfire/deps.edn reach it as a :local/root;
+;; the versions are the ones waymark10/deps.edn pins.
+{:paths ["src"]
+ :deps  {org.clojure/clojure {:mvn/version "1.12.1"}
+         metosin/jsonista    {:mvn/version "0.3.13"}}}
