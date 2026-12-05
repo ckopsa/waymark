@@ -2717,16 +2717,15 @@
   [rmap]
   ;; decision first, then flow: a :decision IS a flow (it projects the
   ;; states and the verdict actions a :flow row would have spelled by
-  ;; hand), so it must land before :flow can read what it left. Flow
-  ;; before fields, in turn, because a :flow declaration may derive
-  ;; :states, which the :fields groups read (open-state validation,
-  ;; support editors)
+  ;; hand), so it must land before :flow reads what it left. Flow
+  ;; before fields: a :flow may derive :states, which :fields reads.
+  ;; a registered key (:outside-principal) expands beside :decision
   ;; process before decision: the two are refused together (one
   ;; machine per kind), and the process's projected doors must exist
   ;; before :flow can be told it collides with them
   ;; effects last: an effect door's two hidden doors are woven from the
   ;; states and doors the spellings above left
-  (let [rmap (-> rmap process/desugar desugar-decision desugar-flow desugar-fields
+  (let [rmap (-> rmap process/desugar declaration/expand-keys desugar-decision desugar-flow desugar-fields
                  desugar-documents effect/weave)
         {:keys [kind states initial summary]} rmap]
     (doseq [[k v] {:kind kind :states states :initial initial :summary summary

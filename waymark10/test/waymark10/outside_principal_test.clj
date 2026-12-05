@@ -1,0 +1,213 @@
+(ns waymark10.outside-principal-test
+  "The shared approval part (docs/spec-peering.md § 1.3, piece 1): the
+  `:outside-principal` key expands to the very parts `integration`
+  declared by hand before it (R-1.23), and refuses a declaration that
+  writes one of them again (R-1.20). No storage: declarations only."
+  (:require [clojure.test :refer [deftest is testing]]
+            [malli.core :as m]
+            [waymark10.declaration :as declaration]
+            [waymark10.server.integrations :as integrations]
+            [waymark10.server.outside-principal :as op]))
+
+(defn- form-of [s]
+  (if (m/schema? s) (m/form s) s))
+
+(defn- entries [schema]
+  (filter vector? (rest (form-of schema))))
+
+(defn- face
+  "What a guard shows: its name, its texts and how it holds."
+  [g]
+  (select-keys g [:name :explain :open :hide :hold :vars]))
+
+;; ── what integration declared by hand before piece 1 ──────────────────
+
+(def ^:private holds-it
+  {:name :a-person-holds-it
+   :open "No door changes who the caller is: ask a person of the house."
+   :explain "An integration is a person's to approve, pause, resume, rotate and retire; no agent and no integration moves one."})
+
+(def ^:private proposes
+  {:name :a-person-or-their-agent-proposes
+   :hold true
+   :open "No door clears this one. An agent's proposal waits as a held_call for its person's tap, and the person's Allow runs it exactly as written."
+   :explain "An integration is proposed by a person, or by an agent for its person's tap; the call is held for that person."})
+
+(def ^:private approves
+  {:name :a-person-or-their-agent-approves
+   :hold :agents
+   :vars [:shown]
+   :open "No door clears this one. An agent's approve waits as a held_call for its person's tap, and the person's Allow runs it as the person, judged as that person's own approve."
+   :explain "An integration is approved by a person, or by an agent for its person's tap. {shown}"})
+
+(def ^:private creator
+  ;; g/not-the-field's expression guard names no vars
+  {:name :the-creator-does-not-decide
+   :vars {}
+   :explain "The person who proposed this integration cannot be the one who approves it; another person decides."
+   :open (str "The wall is about WHO, not about a field of this "
+              "door: there is nothing to send that opens it. Ask "
+              "another person of the house to approve.")})
+
+(def ^:private speaks
+  {:name :speaks-for-an-outside-member
+   :vars [:problem]
+   :explain "{problem}"
+   :open "Name an outside member in `on_behalf_of`, or leave it empty for an integration that acts as itself."})
+
+(def ^:private asks-again
+  {:name :the-engine-asks-again
+   :hide true
+   :explain "The engine sends an integration back to proposed at boot, when the law asks more of it than its grant admits; nobody does by hand."})
+
+(def ^:private doors-before
+  {:approve {:from #{:proposed} :to :live
+             :guards [approves creator speaks]
+             :touches [{:kind :grant :action :create}
+                       {:kind :grant :action :accept}
+                       {:kind :grant :action :revoke}]
+             :safety {:idempotent true :reversible false :confirm false
+                      :one-way "The approve mints the grant this integration wears; the way back is pause, or retire."}
+             :display {:label "Approve" :style :primary :order 1
+                       :description "Let this integration act, as itself, with the scope the law asks of it"}}
+   :pause {:from #{:live} :to :paused
+           :guards [holds-it]
+           :safety {:idempotent true :reversible true :confirm false}
+           :display {:label "Pause" :order 2
+                     :description "Stop applying what it sends, and stop its calls, until resume"}}
+   :resume {:from #{:paused} :to :live
+            :guards [holds-it]
+            :safety {:idempotent true :reversible true :confirm false}
+            :display {:label "Resume" :order 3}}
+   :rotate {:from #{:live :paused}
+            :guards [holds-it]
+            :safety {:idempotent true :reversible false :confirm false
+                     :one-way "The new secret signs from now on; the old one is accepted for 24 hours and then not again."}
+            :display {:label "Rotate the secret" :order 4}}
+   :rescope {:from #{:live :paused} :to :proposed
+             :guards [asks-again]
+             :waives #{:edit-shape}
+             :safety {:idempotent true :reversible false :confirm false
+                      :one-way "What it sends is kept, not applied, until a person approves it again."}
+             :display {:label "Ask again" :order 8}}
+   :retire {:from #{:proposed :live :paused} :to :retired
+            :guards [holds-it]
+            :safety {:idempotent true :reversible false :confirm true
+                     :consequence "This integration stops for good: nothing it sends is applied and nothing calls it again."}
+            :display {:label "Retire" :style :danger :order 9}}})
+
+(def ^:private fields-before
+  {:grant {:optional true :kind :grant
+           :x-display {:label "The grant it wears"
+                       :help "Minted when a person approves it, to integration:<id>. Engine-written."}}
+   :scope_wanted {:optional true
+                  :x-display {:label "What the law asks of it"
+                              :help "Every door the law has it run and every power its effects call; the scope its grant is minted with. Engine-written."}}
+   :widened_by {:optional true
+                :x-display {:label "What it asks anew"
+                            :help "What the law asks of it that the grant it wears does not admit: a deploy widened its scope and sent it back to proposed, until a person approves it again. Engine-written."}}
+   :created_by {:optional true :x-ref {:principal true}
+                :x-display {:label "Proposed by"
+                            :help "Who made the row, a person or the agent that proposed it; that one cannot approve it. Engine-written."}}
+   :allowed_by {:optional true :x-ref {:principal true}
+                :x-display {:label "Allowed by"
+                            :help "The person whose tap ran an agent's held proposal. Engine-written."}}
+   :approved_by {:optional true :x-ref {:principal true}
+                 :x-display {:label "Approved by"
+                             :help "The person whose tap minted its grant. Engine-written."}}})
+
+(defn- seen
+  "The parts of a normalized door that `want` names."
+  [a want]
+  (cond-> (select-keys a (keys want))
+    (:from want) (update :from set)
+    (:guards want) (update :guards #(mapv face %))
+    (:safety want) (update :safety select-keys (keys (:safety want)))
+    (:display want) (update :display select-keys (keys (:display want)))))
+
+(deftest integration-is-the-same-after-the-key
+  (let [r integrations/integration]
+    (testing "the machine"
+      (is (= [:proposed :live :paused :retired] (vec (:states r))))
+      (is (= :proposed (:initial r)))
+      (is (= #{:retired} (set (:terminal r)))))
+    (testing "the doors, their guards in order, safety, consequences and display"
+      (is (= (set (keys doors-before)) (set (keys (:actions r)))))
+      (doseq [[k want] doors-before]
+        (is (= want (seen (get-in r [:actions k]) want)) (str "door " k))))
+    (testing "the create walls, in order"
+      (is (= [speaks proposes] (mapv face (:create-guards r)))))
+    (testing "the schema: the six fields after the create fields, then the kind's own"
+      (let [own (mapv first (entries (:create-schema r)))
+            es (entries (:schema r))]
+        (is (= (into own [:grant :scope_wanted :widened_by :created_by :allowed_by
+                          :approved_by :previous_secret :rotated_at])
+               (mapv first es)))
+        (doseq [[k props] fields-before
+                :let [e (some #(when (= k (first %)) %) es)]]
+          (is (= props (select-keys (second e) (keys props))) (str "field " k)))))
+    (testing "nothing says outside principal after the expansion (R-1.16)"
+      (is (not (contains? r :outside-principal))))))
+
+;; ── the key on a kind of its own ──────────────────────────────────────
+
+(def ^:private words {:noun "thing" :actor {:id "things" :display "Things"}})
+
+(def ^:private thing
+  {:kind :thing
+   :schema [:map [:name :string]]
+   :create-schema [:map [:name :string]]
+   :outside-principal {:prefix "thing:"
+                       :scope {:field :wanted :author :law}
+                       :grant :grant
+                       :decider :four-eyes
+                       :words words}})
+
+(deftest the-key-expands-with-its-defaults
+  (let [x (op/expand thing)]
+    (is (= #{:approve :pause :resume :rescope :retire} (set (keys (:actions x)))))
+    (is (= [:name :grant :wanted :widened_by :created_by :allowed_by :approved_by]
+           (mapv first (entries (:schema x)))))
+    (is (= #{:retired} (:terminal x)))
+    (is (= "This thing stops for good: nothing it sends is applied and nothing calls it again."
+           (get-in x [:actions :retire :safety :consequence])))
+    (is (= [:a-person-or-their-agent-approves :the-creator-does-not-decide]
+           (mapv :name (get-in x [:actions :approve :guards]))))
+    (is (not (contains? x :outside-principal))))
+  (testing "a door of the kind's own that leaves retired keeps it from terminal (R-1.17e)"
+    (is (nil? (:terminal (op/expand (assoc thing :actions {:restore {:from #{:retired} :to :live}})))))))
+
+(deftest a-kind-adds-guards-in-their-slots
+  (let [own (op/guard words :a-person-holds-it)
+        x (op/expand (assoc-in thing [:outside-principal :guards]
+                               {:approve {:before [(assoc own :name :first)]
+                                          :after [(assoc own :name :last)]}}))]
+    (is (= [:first :a-person-or-their-agent-approves :the-creator-does-not-decide :last]
+           (mapv :name (get-in x [:actions :approve :guards]))))))
+
+(deftest one-home-for-each-part
+  (testing "a door, a state or a field the expansion makes, written by hand, refuses (R-1.20)"
+    (is (thrown-with-msg? Exception #"door :approve is the expansion's"
+                          (op/expand (assoc thing :actions {:approve {:from #{:live} :to :live}}))))
+    (is (thrown-with-msg? Exception #":states is the expansion's"
+                          (op/expand (assoc thing :states [:proposed]))))
+    (is (thrown-with-msg? Exception #"are the expansion's"
+                          (op/expand (assoc thing :schema [:map [:name :string] [:grant :string]])))))
+  (testing "a parameter that names an unknown door, or an expanded guard again, refuses"
+    (is (thrown-with-msg? Exception #"no expanded door"
+                          (op/expand (assoc-in thing [:outside-principal :guards]
+                                               {:frobnicate {:before []}}))))
+    (is (thrown-with-msg? Exception #"makes already"
+                          (op/expand (assoc-in thing [:outside-principal :guards]
+                                               {:approve {:after [(op/guard words :the-creator-does-not-decide)]}})))))
+  (testing "what piece 1 does not build refuses rather than expanding wrong"
+    (is (thrown-with-msg? Exception #"not built"
+                          (op/expand (assoc-in thing [:outside-principal :decider] :owner-bounded))))))
+
+(deftest the-registry-leaves-other-kinds-alone
+  (is (= {:kind :other} (declaration/expand-keys {:kind :other}))))
+
+(deftest the-principal-of-a-row
+  (is (= "integration:i1" (integrations/principal-id {:id "i1"})))
+  (is (integrations/integration-principal? (integrations/principal {:id "i1"})))
+  (is (not (op/prefixed? "peer:" (integrations/principal {:id "i1"})))))

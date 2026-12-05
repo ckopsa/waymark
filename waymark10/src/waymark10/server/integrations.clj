@@ -55,7 +55,6 @@
             [waymark10.checks :as checks]
             [waymark10.expr :as expr]
             [waymark10.guards :as g]
-            [waymark10.holds :as holds]
             [waymark10.resource :refer [defresource defhandler]]
             [waymark10.server.clock :as clock]
             [waymark10.server.consumers :as consumers]
@@ -64,6 +63,7 @@
             [waymark10.server.keys :as keys]
             [waymark10.server.mcp-servers :as servers]
             [waymark10.server.mirror :as mirror]
+            [waymark10.server.outside-principal :as op]
             [waymark10.server.problems :as p]
             [waymark10.server.secrets :as secrets]
             [waymark10.server.store :as store]
@@ -77,63 +77,81 @@
 
 (set! *warn-on-reflection* true)
 
+(def ^:private integration-words
+  "The texts of the parts `:outside-principal` expands, word for word
+  as they were written here before (docs/spec-peering.md R-1.23b)."
+  {:noun "integration"
+   :actor {:id "waymark10-integrations" :display "Integrations"}
+   :guards
+   {:a-person-holds-it
+    {:open "No door changes who the caller is: ask a person of the house."
+     :explain "An integration is a person's to approve, pause, resume, rotate and retire; no agent and no integration moves one."}
+    :a-person-or-their-agent-proposes
+    {:open "No door clears this one. An agent's proposal waits as a held_call for its person's tap, and the person's Allow runs it exactly as written."
+     :explain "An integration is proposed by a person, or by an agent for its person's tap; the call is held for that person."
+     :refused "An integration is a person's to propose; an agent that acts for no person, and an integration, cannot propose one."}
+    :a-person-or-their-agent-approves
+    {:open "No door clears this one. An agent's approve waits as a held_call for its person's tap, and the person's Allow runs it as the person, judged as that person's own approve."
+     :explain "An integration is approved by a person, or by an agent for its person's tap. {shown}"
+     :refused "An integration is a person's to approve; an agent that acts for no person, and an integration, cannot approve one."}
+    :the-creator-does-not-decide
+    {:explain "The person who proposed this integration cannot be the one who approves it; another person decides."}
+    :the-engine-asks-again
+    {:explain "The engine sends an integration back to proposed at boot, when the law asks more of it than its grant admits; nobody does by hand."}}
+   :doors
+   {:approve {:display {:label "Approve" :style :primary :order 1
+                        :description "Let this integration act, as itself, with the scope the law asks of it"}
+              :one-way "The approve mints the grant this integration wears; the way back is pause, or retire."}
+    :pause   {:display {:label "Pause" :order 2
+                        :description "Stop applying what it sends, and stop its calls, until resume"}}
+    :resume  {:display {:label "Resume" :order 3}}
+    :rescope {:display {:label "Ask again" :order 8}
+              :one-way "What it sends is kept, not applied, until a person approves it again."}
+    :retire  {:display {:label "Retire" :style :danger :order 9}
+              :consequence "This integration stops for good: nothing it sends is applied and nothing calls it again."}}
+   :fields
+   {:grant        {:label "The grant it wears"
+                   :help "Minted when a person approves it, to integration:<id>. Engine-written."}
+    :scope_wanted {:label "What the law asks of it"
+                   :help "Every door the law has it run and every power its effects call; the scope its grant is minted with. Engine-written."}
+    :widened_by   {:label "What it asks anew"
+                   :help "What the law asks of it that the grant it wears does not admit: a deploy widened its scope and sent it back to proposed, until a person approves it again. Engine-written."}
+    :created_by   {:label "Proposed by"
+                   :help "Who made the row, a person or the agent that proposed it; that one cannot approve it. Engine-written."}
+    :allowed_by   {:label "Allowed by"
+                   :help "The person whose tap ran an agent's held proposal. Engine-written."}
+    :approved_by  {:label "Approved by"
+                   :help "The person whose tap minted its grant. Engine-written."}}})
+
 (def engine-actor
   "The system actor that accepts an approved integration's grant."
-  (t/principal {:id "waymark10-integrations" :type :system
-                :display "Integrations"}))
+  (op/engine-actor integration-words))
 
 (def principal-prefix "integration:")
 
 (defn principal-id
   "The principal id an integration row acts as: `integration:<id>`."
   [row]
-  (str principal-prefix (:id row)))
+  (op/principal-id principal-prefix row))
 
 (defn principal
   "The principal an integration row acts as. An :agent, because it is
   neither a person nor the engine's own hand: a grant leashes it."
   [row]
-  (t/principal {:id (principal-id row) :type :agent
-                :display (str (or (get-in row [:data :name]) (:id row)))}))
+  (op/principal principal-prefix row))
 
 (defn integration-principal?
   "Is this principal an integration?"
   [p]
-  (str/starts-with? (str (:id p)) principal-prefix))
+  (op/prefixed? principal-prefix p))
 
 ;; ── guards ──────────────────────────────────────────────────────────
 
-(defn- a-person? [ctx]
-  (= :human (get-in ctx [:principal :type])))
-
-(g/defguard a-person-holds-it
-  {:reads [:principal]
-   :open "No door changes who the caller is: ask a person of the house."
-   :explain "An integration is a person's to approve, pause, resume, rotate and retire; no agent and no integration moves one."}
-  [_row _inp ctx]
-  (if (a-person? ctx) (t/allow) (t/deny)))
-
-(g/defguard a-person-or-their-agent-proposes
-  {:hold true
-   :reads [:principal :within]
-   :open "No door clears this one. An agent's proposal waits as a held_call for its person's tap, and the person's Allow runs it exactly as written."
-   :explain "An integration is proposed by a person, or by an agent for its person's tap; the call is held for that person."}
-  ;; the create door's wall. A person passes; an agent that acts for a
-  ;; person is HELD (the router mints the held call), and the one agent
-  ;; call this admits is the engine's replay of the call its person
-  ;; allowed. An agent acting for nobody, and an integration, are
-  ;; refused outright: there is nobody to hold the call for.
-  [_row _inp ctx]
-  (let [p (:principal ctx)]
-    (cond
-      (a-person? ctx) (t/allow)
-      (holds/approved-hold? ctx :integration nil) (t/allow)
-      (and (= :agent (:type p))
-           (not (integration-principal? p))
-           (some-> (:acts-for p) str str/trim not-empty))
-      (t/deny)
-      :else
-      (t/deny {:evidence {:refused "An integration is a person's to propose; an agent that acts for no person, and an integration, cannot propose one."}}))))
+;; the walls of create, approve, pause, resume, rescope and retire are
+;; the expansion's (waymark10.server.outside-principal); `rotate`, a
+;; door of the kind's own, names the person's wall from the same words
+(def ^:private a-person-holds-it
+  (op/guard integration-words :a-person-holds-it))
 
 (defn- scope-line [{k :kind ds :actions}]
   (str (some-> k name) " " (str/join "/" (map name ds))))
@@ -157,40 +175,6 @@
          (if scope (str ", with " scope) ", with no scope: the law names it nowhere")
          ".")))
 
-(g/defguard a-person-or-their-agent-approves
-  {:hold :agents
-   :reads [:principal :storage]
-   :vars [:shown]
-   :open "No door clears this one. An agent's approve waits as a held_call for its person's tap, and the person's Allow runs it as the person, judged as that person's own approve."
-   :explain "An integration is approved by a person, or by an agent for its person's tap. {shown}"}
-  ;; the approve door's wall. A person passes; an agent that acts for a
-  ;; person is HELD, and the Allow replays it as the person, so the
-  ;; four-eyes wall reads the person who decided. An agent acting for
-  ;; nobody, and an integration, are refused outright.
-  [row _inp ctx]
-  (let [p (:principal ctx)]
-    (cond
-      (a-person? ctx) (t/allow)
-      (and (= :agent (:type p))
-           (not (integration-principal? p))
-           (some-> (:acts-for p) str str/trim not-empty))
-      (let [shown (approve-shown row ctx)]
-        (t/deny {:vars {:shown shown} :evidence {:shown shown}}))
-      :else
-      (t/deny {:vars {:shown ""}
-               :evidence {:refused "An integration is a person's to approve; an agent that acts for no person, and an integration, cannot approve one."}}))))
-
-(def the-creator-does-not-decide
-  "The four-eyes wall, the held call's `the-caller-does-not-decide`
-  over the field an integration names its proposer in."
-  (assoc (g/not-the-field
-          :created_by
-          {:name :the-creator-does-not-decide
-           :explain "The person who proposed this integration cannot be the one who approves it; another person decides."})
-         :open (str "The wall is about WHO, not about a field of this "
-                    "door: there is nothing to send that opens it. Ask "
-                    "another person of the house to approve.")))
-
 (g/defguard speaks-for-an-outside-member
   {:reads [:storage]
    :vars [:problem]
@@ -210,55 +194,15 @@
 
 ;; ── handlers ────────────────────────────────────────────────────────
 
-(g/defguard the-engine-asks-again
-  {:reads [:principal]
-   :hide true
-   :explain "The engine sends an integration back to proposed at boot, when the law asks more of it than its grant admits; nobody does by hand."}
-  [_row _inp ctx]
-  (if (= :system (get-in ctx [:principal :type]))
-    (t/allow)
-    (t/deny)))
-
-(defn- born [row ctx]
-  ;; the proposer is whoever made the row: on the replay of a held
-  ;; create that is the agent, and the person whose Allow ran it is
-  ;; kept beside it, so the four-eyes wall reads the agent
-  (let [allowed (or (some-> (holds/allowed-hold ctx :integration nil)
-                            (get-in [:data :decided_by]) str not-empty)
-                    (some-> (get-in ctx [:principal :allowed-by]) str not-empty))]
-    (update row :data #(cond-> (assoc % :created_by (str (get-in ctx [:principal :id])))
-                         allowed (assoc :allowed_by allowed)))))
-
 (declare law-wants)
 
-(defhandler mint-the-grant [row _inp ctx]
-  ;; the grant is born beside the verdict, in its transaction: offered
-  ;; by the approver to the integration, and accepted by the engine,
-  ;; because the approver's tap is the consent. The scope is read again
-  ;; first, from the law and the server rows as they stand now
-  (let [row (if-some [rdefs (:rdefs ctx)]
-              (update row :data #(law-wants (rdefs) % ctx))
-              row)
-        wanted (not-empty (get-in row [:data :scope_wanted]))
-        res ((:create ctx) :grant
-             (cond-> {:audience (principal-id row)}
-               wanted (assoc :scope (grants/merge-scope wanted))))
-        gid (str (get-in res [:row :id]))
-        ;; a re-approve after a rescope mints over the grant the row
-        ;; names: the old one goes in the same transaction, so no live
-        ;; grant stays behind that nobody wears
-        old (some-> (get-in row [:data :grant]) str not-empty)
-        old-row (when (and old (:read ctx)) ((:read ctx) :grant old))]
-    ((:invoke ctx) :grant gid :accept {} {:as engine-actor})
-    (when (contains? #{:offered :accepted} (some-> (:state old-row) keyword))
-      ((:invoke ctx) :grant old :revoke {} {:as engine-actor}))
-    (update row :data #(-> %
-                           (dissoc :widened_by)
-                           (assoc :grant gid
-                                  :approved_by (str (get-in ctx [:principal :id])))))))
-
-(defhandler note-the-widening [row inp _ctx]
-  (update row :data assoc :widened_by (:widened_by inp)))
+(defn- law-wants-now
+  "The approve's first step (spec-peering R-1.17b): `scope_wanted` read
+  again from the law and the server rows as they stand at the tap."
+  [row ctx]
+  (if-some [rdefs (:rdefs ctx)]
+    (update row :data #(law-wants (rdefs) % ctx))
+    row))
 
 (defhandler rotate-secret [row inp ctx]
   (update row :data assoc
@@ -371,9 +315,6 @@
                     :why "A member is a person or agent on the roster; an integration never acts under a person's name."}
                    {:kind :mcp_server
                     :why "An MCP server is a tool server the engine calls; an integration is a principal with its own grant."}]}
-   :states [:proposed :live :paused :retired]
-   :initial :proposed
-   :terminal #{:retired}
    :nav :system
    :summary "{data.name} · {state}"
    :label-template "{data.name}"
@@ -382,41 +323,7 @@
     [:map]
     (concat
      person-fields
-     [[:grant {:optional true
-               :kind :grant
-               :x-display
-               {:label "The grant it wears"
-                :help "Minted when a person approves it, to integration:<id>. Engine-written."}}
-       [:maybe :waymark/ref]]
-      [:scope_wanted {:optional true
-                      :x-display
-                      {:label "What the law asks of it"
-                       :help "Every door the law has it run and every power its effects call; the scope its grant is minted with. Engine-written."}}
-       [:maybe grants/scope-schema]]
-      [:widened_by {:optional true
-                    :x-display
-                    {:label "What it asks anew"
-                     :help "What the law asks of it that the grant it wears does not admit: a deploy widened its scope and sent it back to proposed, until a person approves it again. Engine-written."}}
-       [:maybe grants/scope-schema]]
-      [:created_by {:optional true
-                    :x-ref {:principal true}
-                    :x-display
-                    {:label "Proposed by"
-                     :help "Who made the row, a person or the agent that proposed it; that one cannot approve it. Engine-written."}}
-       [:maybe [:string {:max 200}]]]
-      [:allowed_by {:optional true
-                    :x-ref {:principal true}
-                    :x-display
-                    {:label "Allowed by"
-                     :help "The person whose tap ran an agent's held proposal. Engine-written."}}
-       [:maybe [:string {:max 200}]]]
-      [:approved_by {:optional true
-                     :x-ref {:principal true}
-                     :x-display
-                     {:label "Approved by"
-                      :help "The person whose tap minted its grant. Engine-written."}}
-       [:maybe [:string {:max 200}]]]
-      [:previous_secret {:optional true
+     [[:previous_secret {:optional true
                          :kind :secret
                          :x-display
                          {:label "The secret before"
@@ -433,32 +340,22 @@
    :sortable {:fields [:name] :default "name"}
    :unique [[:name]]
    :no-own-surface "An integration is the house's; only a grant that names the kind shows that one exists."
-   :create-guards [speaks-for-an-outside-member a-person-or-their-agent-proposes]
-   :on-create born
+   ;; the states, approve, pause, resume, rescope (§ 2: a deploy that
+   ;; widens `scope_wanted` asks again, walked at boot by `rescope!`),
+   ;; retire, the six engine-written fields, the create walls and the
+   ;; birth step (docs/spec-peering.md R-1.22, R-1.23b)
+   :outside-principal
+   {:prefix principal-prefix
+    :scope {:field :scope_wanted :author :law}
+    :grant :grant
+    :decider :four-eyes
+    :guards {:create  {:before [speaks-for-an-outside-member]}
+             :approve {:after  [speaks-for-an-outside-member]}}
+    :before-grant law-wants-now
+    :shown approve-shown
+    :words integration-words}
    :actions
-   {:approve
-    {:from #{:proposed} :to :live
-     :guards [a-person-or-their-agent-approves the-creator-does-not-decide speaks-for-an-outside-member]
-     :touches [{:kind :grant :action :create}
-               {:kind :grant :action :accept}
-               {:kind :grant :action :revoke}]
-     :safety {:idempotent true :reversible false :confirm false
-              :one-way "The approve mints the grant this integration wears; the way back is pause, or retire."}
-     :handler mint-the-grant
-     :display {:label "Approve" :style :primary :order 1
-               :description "Let this integration act, as itself, with the scope the law asks of it"}}
-    :pause
-    {:from #{:live} :to :paused
-     :guards [a-person-holds-it]
-     :safety {:idempotent true :reversible true :confirm false}
-     :display {:label "Pause" :order 2
-               :description "Stop applying what it sends, and stop its calls, until resume"}}
-    :resume
-    {:from #{:paused} :to :live
-     :guards [a-person-holds-it]
-     :safety {:idempotent true :reversible true :confirm false}
-     :display {:label "Resume" :order 3}}
-    :rotate
+   {:rotate
     {:from #{:live :paused} :to :same
      :input [:map
              [:secret {:kind :secret
@@ -474,24 +371,7 @@
      :safety {:idempotent true :reversible false :confirm false
               :one-way "The new secret signs from now on; the old one is accepted for 24 hours and then not again."}
      :handler rotate-secret
-     :display {:label "Rotate the secret" :order 4}}
-    ;; § 2: a deploy that widens `scope_wanted` asks again; the engine's
-    ;; door alone, walked at boot (`rescope!`)
-    :rescope
-    {:from #{:live :paused} :to :proposed
-     :input [:map [:widened_by grants/scope-schema]]
-     :waives #{:edit-shape}
-     :guards [the-engine-asks-again]
-     :handler note-the-widening
-     :safety {:idempotent true :reversible false :confirm false
-              :one-way "What it sends is kept, not applied, until a person approves it again."}
-     :display {:label "Ask again" :order 8}}
-    :retire
-    {:from #{:proposed :live :paused} :to :retired
-     :guards [a-person-holds-it]
-     :safety {:idempotent true :reversible false :confirm true
-              :consequence "This integration stops for good: nothing it sends is applied and nothing calls it again."}
-     :display {:label "Retire" :style :danger :order 9}}}
+     :display {:label "Rotate the secret" :order 4}}}
    :deviations
    ["§ 2 says `approve` mints the grant through the ordinary approval path. It mints it in the approve's own transaction instead, through the ctx create door, and the engine accepts it there: an approval_request would be one more person's tap for the same decision, and its grant lands post-commit at the wire boundary (grants/wire-boundary-effects), which this door does not need."
     "§ 2's `event_id` and `event_type` are spelled `event_id_path` and `event_type_path`: they hold a path into the body, and a field named `event_id` reads as a ref to an `event` row."]})
@@ -1021,10 +901,10 @@
   "The integration kind an application's law enrols: a row's birth, and
   every boot after (`:data-migrate`), write its `scope_wanted` from the
   `:on-event` entries that name it and the `:effect` powers its server
-  holds; the approve writes it again (`mint-the-grant`)."
+  holds; the approve writes it again (its `:before-grant`)."
   [rdefs]
   (assoc integration
-         :on-create (fn [row ctx] (update (born row ctx) :data #(law-wants rdefs % ctx)))
+         :on-create (fn [row ctx] (update ((:on-create integration) row ctx) :data #(law-wants rdefs % ctx)))
          :data-migrate #(law-wants rdefs % nil)))
 
 ;; ── the applier (§ 3, build step 3) ─────────────────────────────────
