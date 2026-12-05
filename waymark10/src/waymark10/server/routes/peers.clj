@@ -5,6 +5,11 @@
       GET  /api/-/peers/{id}/hello    the check, proved
       PUT  /api/-/peers/{id}/key      the other engine's new key, after a rotate
       PUT  /api/-/peers/{id}/surface  the other engine's surface (§ 4)
+      GET  /api/-/peers/{id}/calls?wait=n    its long poll, in poll mode (R-2.4)
+      POST /api/-/peers/{id}/calls/{call}    one call's answer (R-2.5)
+      POST /api/-/peers/{id}/forward         one call, in direct mode (R-2.12)
+      GET  /api/-/peers/{id}/events          the reverse leg, direct mode (R-14.6)
+      POST /api/-/peers/{id}/events          the reverse leg, poll mode (R-14.6)
 
   THE CREDENTIAL IS A SIGNATURE, the relay's (R-2.1): `hello` and `key`
   are judged by `relay-routes/verify!` over the row's
@@ -18,10 +23,12 @@
   says it. Nothing here logs a signature or echoes it."
   (:require [clojure.string :as str]
             [waymark10.server.invoke :as inv]
+            [waymark10.server.peer-calls :as peer-calls]
             [waymark10.server.peer-surface :as peer-surface]
             [waymark10.server.peering.remote :as remote]
             [waymark10.server.peers :as peers]
             [waymark10.server.problems :as p]
+            [waymark10.server.relay-calls :as relay-calls]
             [waymark10.server.relays :as relays]
             [waymark10.server.router :as router]
             [waymark10.server.routes.relays :as relay-routes]
@@ -146,6 +153,82 @@
       (peers/seen! eng id (now-of eng))
       (router/json-response 200 (peer-surface/publish! eng row doc (now-of eng))))))
 
+;; ── the link (R-2.4 to R-2.13) ──────────────────────────────────────────
+
+(defn- query-param [req k]
+  (or (get-in req [:query-params k])
+      (second (re-find (re-pattern (str "(?:^|&)" k "=([^&]*)")) (str (:query-string req))))))
+
+(defn- wait-of
+  "The poll's `wait`, in seconds, from 0 to the relay's 30; the longest
+  when it names none."
+  [req]
+  (let [most (long relay-routes/max-wait-seconds)]
+    (-> (or (some-> (query-param req "wait") str str/trim parse-long) most)
+        (max 0)
+        (min most))))
+
+(defn- calls-get
+  "GET /api/-/peers/{id}/calls?wait=n — the calls this engine forwards to
+  the peer, as soon as one waits, or an empty list when the wait ends
+  (R-2.4). It stamps `seen_at` as it starts and as it answers."
+  [eng]
+  (fn [{{:keys [id]} :path-params :as req}]
+    (authenticate! eng req id)
+    (peers/seen! eng id (now-of eng))
+    (let [calls (relay-calls/take! id (* 1000 (long (wait-of req))))]
+      (peers/seen! eng id (now-of eng))
+      (router/json-response 200 {:calls calls}))))
+
+(defn- call-post
+  "POST /api/-/peers/{id}/calls/{call} — {status, headers, body}, handed
+  to the caller that waits (R-2.5). The first answer wins; a second, or
+  one for a call nobody waits on, is a 200 that lands nothing."
+  [eng]
+  (fn [{{:keys [id call]} :path-params :as req}]
+    (let [{:keys [body]} (authenticate! eng req id)
+          doc (json-of body)]
+      (peers/seen! eng id (now-of eng))
+      (when-not (and (map? doc) (integer? (:status doc)))
+        (invalid! "Send the answer: {\"status\", \"headers\", \"body\"}."))
+      (router/json-response 200 {:id (str call)
+                                 :landed (relay-calls/answer! id call (select-keys doc [:status :headers :body]))}))))
+
+(defn- forward-post
+  "POST /api/-/peers/{id}/forward — the call of R-2.4 without its id,
+  run here as peer:<id> with its serve grant → the answer of R-2.5
+  (R-2.12)."
+  [eng]
+  (fn [{{:keys [id]} :path-params :as req}]
+    (let [{:keys [body]} (authenticate! eng req id)
+          doc (json-of body)]
+      (peers/seen! eng id (now-of eng))
+      (when-not (and (map? doc) (string? (:method doc)) (string? (:path doc))
+                     (contains? #{nil "request"} (:type doc)))
+        (invalid! "Send the call: {\"type\": \"request\", \"method\", \"path\", \"query\", \"headers\", \"body\"}."))
+      (router/json-response 200 (peer-calls/serve! eng id doc)))))
+
+(defn- events-get
+  "GET /api/-/peers/{id}/events?after=<seq>&wait=n — the reverse leg of
+  direct mode (R-14.6). It carries no frames yet (piece 8): it waits,
+  then answers none."
+  [eng]
+  (fn [{{:keys [id]} :path-params :as req}]
+    (authenticate! eng req id)
+    (peers/seen! eng id (now-of eng))
+    (let [after (some-> (query-param req "after") str str/trim parse-long)]
+      (Thread/sleep (* 1000 (long (wait-of req))))
+      (router/json-response 200 {:frames [] :after after}))))
+
+(defn- events-post
+  "POST /api/-/peers/{id}/events — {frames}: the reverse leg of poll mode
+  (R-14.6). It carries no frames yet (piece 8): it takes none."
+  [eng]
+  (fn [{{:keys [id]} :path-params :as req}]
+    (authenticate! eng req id)
+    (peers/seen! eng id (now-of eng))
+    (router/json-response 200 {:taken 0})))
+
 (defn routes
   "The peer's routes, for the module's `:static` bucket."
   [eng]
@@ -153,4 +236,8 @@
    :static [["/api/-/peers/:id/pair" {:post (pair-post eng)}]
             ["/api/-/peers/:id/hello" {:get (hello-get eng)}]
             ["/api/-/peers/:id/key" {:put (key-put eng)}]
-            ["/api/-/peers/:id/surface" {:put (surface-put eng)}]]})
+            ["/api/-/peers/:id/surface" {:put (surface-put eng)}]
+            ["/api/-/peers/:id/calls" {:get (calls-get eng)}]
+            ["/api/-/peers/:id/calls/:call" {:post (call-post eng)}]
+            ["/api/-/peers/:id/forward" {:post (forward-post eng)}]
+            ["/api/-/peers/:id/events" {:get (events-get eng) :post (events-post eng)}]]})
