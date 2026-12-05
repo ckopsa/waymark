@@ -83,8 +83,39 @@
 
 (def mcp-pull
   "What an MCP answer's inbox hint says in place of the HTTP inbox path,
-  which a connector cannot reach (ticket f52a44e8)."
-  "Poll the row: waymark_get the kind and id that top names.")
+  which a connector cannot reach (ticket f52a44e8): the tool that reads
+  it (ticket 2a2efae1)."
+  "Call waymark_inbox to read what is new.")
+
+(def no-inbox
+  "What `waymark_inbox` answers a session that sits in no seat."
+  "You sit in no seat, so you have no inbox.")
+
+(defn- whole-arg
+  "A whole-number argument from `lo` to `hi` (nil `hi` for no top), nil
+  when absent. Anything else is refused, naming the argument."
+  [args k lo hi]
+  (when-some [v (get args k)]
+    (let [n (cond (integer? v) (long v)
+                  (string? v) (try (Long/parseLong (str/trim v))
+                                   (catch NumberFormatException _ nil)))]
+      (when-not (and n (<= (long lo) (long n)) (or (nil? hi) (<= (long n) (long hi))))
+        (throw (p/problem :invalid-argument 422 "Invalid argument"
+                          {:detail (str "`" (name k) "` must be a whole number "
+                                        (if hi (str "from " lo " to " hi) (str "of at least " lo))
+                                        "; got " (pr-str v) ".")})))
+      n)))
+
+(defn inbox-read
+  "waymark_inbox (ticket 2a2efae1): the calling sitting's inbox, as
+  `seat-routes/inbox-pull` answers it, or `no-inbox` and no events for
+  a session that sits in no open seat."
+  [eng _call session args]
+  (let [after (whole-arg args :after 0 nil)
+        limit (whole-arg args :limit 1 seat-routes/inbox-pull-max)
+        out (some-> (calling-sitting eng session)
+                    (as-> sid (seat-routes/inbox-pull eng sid {:after after :limit limit})))]
+    (mcp-wire/value-result (or out {:events [] :more false :note no-inbox}))))
 
 (defn with-inbox-hint
   "The answer, with the seat's inbox hint when the sitter's inbox grew

@@ -1615,7 +1615,7 @@
               hint (hint-of r)]
           (is (= {:new 1
                   :top {:kind "meal" :id (str (:id soup)) :cue "A meal is on the list."}
-                  :pull "Poll the row: waymark_get the kind and id that top names."}
+                  :pull "Call waymark_inbox to read what is new."}
                  (update hint :top dissoc :summary))
               "an MCP answer names no HTTP path a connector cannot reach")
           (is (not (str/includes? (str (:pull hint)) "/api/")))
@@ -1686,3 +1686,85 @@
         (is (nil? (hint-of r)))
         (is (not-any? hint-part? (:content r))))
       (is (nil? (seat-routes/inbox-hint eng nil))))))
+
+;; ── waymark_inbox (ticket 2a2efae1) ─────────────────────────────────
+
+(defn- pull! [h sid args] (doc-of (tool h sid "waymark_inbox" args)))
+
+(defn- inboxing!
+  "A seat whose inbox hears accepted meals, sat through the connector;
+  → [eng h session-headers seat]."
+  []
+  (let [eng (fresh-engine)
+        h (engine/handler eng)
+        seat (open-seat! eng (add-model! eng) {:inbox hinted-inbox})
+        sid (with-session (initialize! h))]
+    (tool h sid "waymark_sit" {:key a-key})
+    [eng h sid seat]))
+
+(deftest a-sitter-reads-its-new-events-with-one-call
+  (with-redefs [seat-routes/inbox-hint-window-ms 0]
+    (let [[eng h sid _] (inboxing!)
+          meals (mapv #(meal! eng %) ["Soup" "Tea" "Pie"])]
+      (doseq [m meals] (move! eng m :accept))
+      (let [doc (pull! h sid {})]
+        (is (= (mapv #(str (:id %)) meals) (mapv :id (:events doc)))
+            "the three, oldest first")
+        (is (every? #(= "accept" (:action %)) (:events doc)))
+        (is (every? #(= "A meal is on the list." (:cue %)) (:events doc)))
+        (is (false? (:more doc))))
+      (is (empty? (:events (pull! h sid {}))) "a second call reads none"))))
+
+(deftest a-pull-leaves-out-what-the-inbox-does-not-name
+  (with-redefs [seat-routes/inbox-hint-window-ms 0]
+    (let [[eng h sid seat] (inboxing!)
+          soup (meal! eng "Soup")
+          tea (meal! eng "Tea")]
+      (move! eng soup :accept)
+      (inv/invoke! eng :meal (str (:id tea)) :accept {} {:principal (as-seat seat)})
+      (is (= [(str (:id soup))] (mapv :id (:events (pull! h sid {}))))
+          "the creates are not named, and the seat's own accept is left out"))))
+
+(deftest a-pull-carries-at-most-fifty
+  (with-redefs [seat-routes/inbox-hint-window-ms 0]
+    (let [[eng h sid _] (inboxing!)]
+      (doseq [n (range 60)]
+        (move! eng (meal! eng (str "Dish " n)) :accept))
+      (let [first-doc (pull! h sid {})
+            second-doc (pull! h sid {})]
+        (is (= 50 (count (:events first-doc))))
+        (is (true? (:more first-doc)))
+        (is (= 10 (:remaining first-doc)))
+        (is (= 10 (count (:events second-doc))))
+        (is (false? (:more second-doc)))
+        (is (= (mapv :id (:events second-doc))
+               (mapv :id (:events (pull! h sid {:after (:after first-doc)}))))
+            "an earlier answer's cursor reads again from there")
+        (is (= 5 (count (:events (pull! h sid {:after (:after first-doc) :limit 5})))))))))
+
+(deftest a-session-in-no-seat-has-no-inbox
+  (let [eng (fresh-engine)
+        h (engine/handler eng)
+        _ (open-seat! eng (add-model! eng) {:inbox hinted-inbox})
+        sid (with-session (initialize! h))]
+    (move! eng (meal! eng "Soup") :accept)
+    (let [doc (pull! h sid {})]
+      (is (= [] (:events doc)))
+      (is (= "You sit in no seat, so you have no inbox." (:note doc))))))
+
+(deftest pulling-through-the-tool-quiets-the-hint
+  (with-redefs [seat-routes/inbox-hint-window-ms 0]
+    (let [[eng h sid _] (inboxing!)
+          soup (meal! eng "Soup")
+          tea (meal! eng "Tea")]
+      (move! eng soup :accept)
+      (is (= 1 (:new (hint-of (ask! h sid)))))
+      (let [r (tool h sid "waymark_inbox" {})]
+        (is (= [(str (:id soup))] (mapv :id (:events (doc-of r))))
+            "the hinted event, though the hint counted it before the pull")
+        (is (nil? (hint-of r)) "the pull's own answer carries no hint"))
+      (is (nil? (hint-of (ask! h sid))) "no hint after the pull")
+      (move! eng tea :accept)
+      (let [hint (hint-of (ask! h sid))]
+        (is (= 1 (:new hint)))
+        (is (str/includes? (str (:pull hint)) "waymark_inbox") "the hint names the tool")))))

@@ -958,6 +958,21 @@ the door sees it. A header is also what an environment's stored
 credential can add: the proxy writes it after the request leaves the
 container, so the key never enters the session.
 
+A connector reaches no HTTP path, so the MCP tool `waymark_inbox` reads
+the same inbox for the session's open sitting (ticket 2a2efae1). It
+answers the events the door would serve, oldest first, with the same
+fields, under the same match: `only`, the held calls, the domain, the
+seat's scope and the cues. With no argument it answers the events after
+this sitting's last pull, through the tool or the door. A first pull
+begins where the inbox hint's count began when the hint counted events,
+and otherwise at the log's newest event, never at the sitting's start.
+`after` takes the `after` of an earlier answer. An answer carries at
+most 50 events, fewer with `limit`; when more wait it says
+`more: true` and `remaining`. It answers at once and never waits. A pull
+begins the hint's count again, and the hint on an MCP answer says to
+call `waymark_inbox`. A session that sits in no seat is answered
+`You sit in no seat, so you have no inbox.` and no events.
+
 The hook reads no variable and no credential from the environment,
 so an environment that takes the repository only is enough: the
 transcript key the sit answered opens the usage door and the close.
