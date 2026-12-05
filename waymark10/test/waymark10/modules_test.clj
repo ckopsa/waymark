@@ -368,6 +368,9 @@
                "/api/-/peers/:id/calls/:call"
                "/api/-/peers/:id/forward"
                "/api/-/peers/:id/events"
+               ;; …and piece 5c: the mount, a caller's read of a
+               ;; peer's rows (spec-peering.md R-5.1)
+               "/api/-/via/:peer/*path"
                ;; the dashboard slot's measure (dashboard measures
                ;; 1/3): one slot's number over its time window
                "/api/dashboard_slots/:id/-/measure"
