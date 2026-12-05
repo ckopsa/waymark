@@ -34,6 +34,7 @@
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs]
             [waymark10.server.listen :as listen]
+            [waymark10.server.members :as members]
             [waymark10.server.peer-attempts :as attempts]
             [waymark10.server.store :as store]
             [waymark10.server.store.postgres]
@@ -169,7 +170,7 @@
         seat (some-> seat text not-empty)]
     (cond-> #{}
       (some-> principal text not-empty) (conj (text principal))
-      seat (conj (if (str/starts-with? seat "seat:") seat (str "seat:" seat))))))
+      seat (conj (if (members/seat-id seat) seat (str "seat:" seat))))))
 
 (defn hears?
   "Does listener `entry` hear the remote transition `t`? It must name
