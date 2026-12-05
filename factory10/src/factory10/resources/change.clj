@@ -115,6 +115,7 @@
   household's feed must not card the day job's queue."
   (:require [clojure.string :as str]
             [factory10.bench :as bench]
+            [factory10.change-facts :as facts]
             [factory10.mirror :refer [source-principal]]
             [factory10.resources.ticket :as ticket]
             [factorykit.ask :as ask]
@@ -1142,28 +1143,20 @@
        (seq names) {:item "checks" :ok false :says (str/join ", " names)}
        :else {:item "checks to start" :ok false :says ""})]))
 
-(def ^:private followed-facts
-  [:draft :touched_paths :missing_checks :missing_checks_head :behind_base
-   ;; ticket a9d8aed2
-   :title :files_changed :lines_added :lines_removed :labels :review_state
-   ;; ticket ef7d1a4e
-   :base_compared_head])
+(def follow-the-facts facts/follow-the-facts)
 
-(defhandler follow-the-facts [row inp _ctx]
-  ;; The pull request's draft, touched paths, missing checks and
-  ;; behind-base, walked by its `facts_moved` (ticket 6a530e5d), and its
-  ;; title, counts, labels and review state (ticket a9d8aed2). The
-  ;; forge pass's `observe` writes the same facts from the same reads
-  ;; while both run, so neither undoes the other: J7 skips a change whose
-  ;; facts are already equal, and this one skips the same way. A nil is
-  ;; a fact not read, and keeps what the row holds, as J7 keeps
-  ;; behind_base while no check is missing.
-  (let [facts (into {} (remove (comp nil? val))
-                    (select-keys inp (conj followed-facts :base_compared_at)))
-        compared (select-keys facts followed-facts)]
-    (if (= compared (select-keys (:data row) (keys compared)))
-      row
-      (update row :data merge facts))))
+(defhandler link-and-follow-the-pull-request [row inp ctx]
+  ;; ticket b565ffa6: a pull_request row born with its facts opens no
+  ;; `facts_moved` or `head_moved` (a birth opens `opened` alone), so the
+  ;; link writes what those two doors would
+  (let [row (kit/link-the-pull-request row inp ctx)
+        id (some-> (get-in row [:data :pull_request]) str not-empty)
+        pr (when-some [read' (and id (:read ctx))] (:data (read' :pull_request id)))]
+    (cond-> row
+      pr (-> (follow-the-facts pr ctx)
+             (refresh-the-head (select-keys pr [:head_sha :mergeable :checks_verdict :checks_head
+                                                :head_seen_at :pending_checks])
+                               ctx)))))
 
 (defn- short-head [head]
   (subs head 0 (min (count head) 12)))
@@ -1954,6 +1947,7 @@
    ;; handlers moves it; `subscriptions` walks its doors after each move.
    :subscriptions subscriptions
    :handlers {:merge complete-the-task-it-was-born-from
+              :link link-and-follow-the-pull-request
               :close drop-the-wait
               :fail fail-the-change
               :recover clear-the-failing-checks

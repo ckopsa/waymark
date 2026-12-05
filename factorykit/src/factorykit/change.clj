@@ -278,12 +278,14 @@
 (def row-handlers
   "The handler `build` gives a core door the extension's `:handlers`
   does not name: the row's part of the stall and of the way back, and
-  of the PR-less ending and its reopen."
+  of the PR-less ending and its reopen, and the link (ticket b565ffa6:
+  a factory that follows its pull request's facts reads them there)."
   {:stall write-the-stall
    :unstick clear-the-stall
    :unstick_submitted clear-the-stall
    :close_without_pr let-the-change-go
-   :reopen start-the-change-again})
+   :reopen start-the-change-again
+   :link link-the-pull-request})
 
 ;; ── the changes with no pull request whose work is over ─────────────
 
@@ -671,7 +673,6 @@
     :link
     {:from #{:open :submitted :failing :stuck} :to :same
      :guards [the-mirror-writes-this-row]
-     :handler link-the-pull-request
      :input [:map
              [:pull_request {:kind :pull_request :x-display {:hidden true}}
               :waymark/ref]]
