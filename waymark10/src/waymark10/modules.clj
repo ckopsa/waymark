@@ -909,10 +909,13 @@
     :routes peer-routes/routes
     :enrols [{:kind :peer :enroll :always
               :kinds (fn [_] [peers/peer])}]
-    ;; the surface it serves, reckoned at boot and each minute (§ 4)
+    ;; the surface it serves, reckoned at boot and each minute (§ 4),
+    ;; and the listen set, reckoned on the dispatcher when a
+    ;; contributing row changes (R-14.2)
     :hooks [{:hook :peer-surface
              :elected :peer-surface
-             :start (fn [eng _] (peer-remote/start! eng))
+             :after [:dispatcher]
+             :start (fn [eng running] (peer-remote/start! eng (:dispatcher running)))
              :stop peer-remote/stop!}]}
 
    {:module :openapi :routes openapi-routes/routes :pack packs/openapi}
