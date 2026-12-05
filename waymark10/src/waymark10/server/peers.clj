@@ -222,7 +222,9 @@
     :allowed_by   {:label "Allowed by"
                    :help "The person whose tap ran an agent's held proposal. Engine-written."}
     :approved_by  {:label "Approved by"
-                   :help "The person whose tap made its serve grant. Engine-written."}}})
+                   :help "The person whose tap made its serve grant. Engine-written."}
+    :paused_by    {:label "Paused by"
+                   :help "Who paused it. When a manager who is not the owner paused it, only a manager can resume it. Engine-written."}}})
 
 (def engine-actor
   "The system actor the engine writes a peer as: the pairing, a new key
@@ -479,6 +481,112 @@
            ", with no serve part")
          ".")))
 
+;; ── the peer rules (R-10.7) ────────────────────────────────────────────
+
+(defn- retired? [row]
+  (= "retired" (some-> (:state row) name)))
+
+(defn- standing
+  "The peers whose data holds `where` and that are not retired, the row
+  `except` aside. Empty for a ctx with no :find hook."
+  [ctx where except]
+  (if-some [fd (:find ctx)]
+    (into [] (remove #(or (retired? %) (= (str except) (str (:id %)))))
+          (fd :peer where {:limit 10000}))
+    []))
+
+(defn- limit-of
+  "An engine opt under `:peering`, as `:members` is read: a person reads
+  them as `peering.per_member` and `peering.engine_limit`."
+  [ctx k default]
+  (let [v (get-in ctx [:peering k])]
+    (if (nat-int? v) v default)))
+
+(defn- owner-of
+  "The owner of the row this move brings in: its own, or the hand that
+  makes it (R-1.4)."
+  [row ctx]
+  (or (some-> (get-in row [:data :owner]) str not-empty) (maker ctx)))
+
+(defn- arriving
+  "The value of `k` the row has when this move brings it into a count:
+  the input's, or the row's own on a create and a restore. nil for a
+  restate whose input does not name `k`."
+  [row inp k]
+  (cond
+    (contains? inp k) (get inp k)
+    (or (nil? (:state row)) (retired? row)) (get-in row [:data k])))
+
+(defn- kind-names [ctx]
+  (when-some [rdefs (:rdefs ctx)]
+    (into #{} (keep #(some-> (:kind %) name))
+          (try (rdefs) (catch Exception _ nil)))))
+
+(defn- name-in-use?
+  "Is `nm` the name of a kind or a domain of this engine (R-3.4, R-1.2),
+  or of a peer of any member that is not retired, the row `except`
+  aside (D-16)?"
+  [ctx kinds nm except]
+  (boolean
+   (or (contains? kinds nm)
+       (when-some [fd (:find ctx)] (seq (fd :domain {:name nm} {:limit 1})))
+       (seq (standing ctx {:name nm} except)))))
+
+(defn- free-name
+  "The name a refusal offers: `{handle}_{name}`, the owner's handle in
+  lowercase; or, when that cannot be, `{name}_{k}` with the smallest k
+  from 2 that is free."
+  [ctx kinds nm owner except]
+  (let [free? #(not (name-in-use? ctx kinds % except))
+        member (when owner
+                 (or (when-some [rd (:read ctx)] (rd :member owner))
+                     (when-some [fd (:find ctx)] (first (fd :member {:subject owner} {:limit 1})))))
+        handle (some-> (get-in member [:data :handle]) str str/lower-case)
+        mine (when (and handle (re-matches plain-name handle)) (str handle "_" nm))]
+    (if (and mine (<= (count mine) 40) (free? mine))
+      mine
+      (first (filter free? (map #(str nm "_" %) (range 2 1000)))))))
+
+(g/defguard peer-name-is-free
+  {:reads [:principal :storage]
+   :vars [:name :suggestion]
+   :explain "The name `{name}` is in use on this engine. Try `{suggestion}`."
+   :remedies [:peer/create]}
+  [row inp ctx]
+  (let [nm (some-> (arriving row inp :name) str not-empty)
+        kinds (kind-names ctx)]
+    (if (and nm (name-in-use? ctx kinds nm (:id row)))
+      (t/deny {:vars {:name nm
+                      :suggestion (free-name ctx kinds nm (owner-of row ctx) (:id row))}})
+      (t/allow))))
+
+(g/defguard peer-limit-for-the-member
+  {:reads [:principal :storage]
+   :vars [:n :limit]
+   :explain "You have {n} peers that are not retired. This engine permits {limit} for each member. Retire one, or ask the operator of this engine to change `peering.per_member`."
+   :remedies [:peer/retire]}
+  [row inp ctx]
+  (let [owner (owner-of row ctx)
+        limit (limit-of ctx :per-member 5)
+        n (when (and owner (= "owner" (or (some-> (arriving row inp :audience) name) "owner")))
+            (count (standing ctx {:owner owner :audience "owner"} (:id row))))]
+    (if (and n (>= n limit))
+      (t/deny {:vars {:n n :limit limit}})
+      (t/allow))))
+
+(g/defguard peer-limit-for-the-engine
+  {:reads [:principal :storage]
+   :vars [:n :limit]
+   :explain "This engine has {n} peers with `audience: engine`. It permits {limit}. Retire one, or ask the operator of this engine to change `peering.engine_limit`."
+   :remedies [:peer/retire]}
+  [row inp ctx]
+  (let [limit (limit-of ctx :engine-limit 20)
+        n (when (= "engine" (some-> (arriving row inp :audience) name))
+            (count (standing ctx {:audience "engine"} (:id row))))]
+    (if (and n (>= n limit))
+      (t/deny {:vars {:n n :limit limit}})
+      (t/allow))))
+
 (defn- engine-written [k label help schema]
   [k {:optional true :x-display {:label label :help (str help " Engine-written.")}} schema])
 
@@ -609,7 +717,10 @@
     :grant :serve_grant
     :when :serve
     :decider :owner-bounded
-    :guards {:create {:before [a-peer-name-is-plain a-peer-url-is-https a-pairing-code-is-current]}}
+    :manager-doors true
+    :guards {:create {:before [a-peer-name-is-plain a-peer-url-is-https a-pairing-code-is-current]
+                      :after [peer-name-is-free peer-limit-for-the-member peer-limit-for-the-engine]}
+             :restate {:after [peer-name-is-free peer-limit-for-the-engine]}}
     :shown approve-shown
     :words words}
    :actions
@@ -641,7 +752,7 @@
 
     :restore
     {:from #{:retired} :to :proposed
-     :guards [a-person-holds-it]
+     :guards [a-person-holds-it peer-name-is-free peer-limit-for-the-member peer-limit-for-the-engine]
      :safety {:idempotent true :reversible true :confirm false}
      :display {:label "Restore" :order 7}}
 

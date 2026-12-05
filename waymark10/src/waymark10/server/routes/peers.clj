@@ -10,7 +10,7 @@
       POST /api/-/peers/{id}/forward         one call, in direct mode (R-2.12)
       GET  /api/-/peers/{id}/events          the reverse leg, direct mode (R-14.6)
       POST /api/-/peers/{id}/events          the reverse leg, poll mode (R-14.6)
-      GET  /api/-/via/{peer}/…               the mount: a peer's kind, read (piece 5c)
+      ANY  /api/-/via/{peer}/…               the mount: a peer's kind, read and moved (pieces 5c, 6)
 
   THE CREDENTIAL IS A SIGNATURE, the relay's (R-2.1): `hello` and `key`
   are judged by `relay-routes/verify!` over the row's
@@ -245,15 +245,45 @@
   (let [[a b] (str/split (str path) #"/")]
     (str peer "~" (if (= "schemas" a) b a))))
 
+(defn- door-in
+  "The door a write at `path`, under /api/, names: the segment after a
+  `-`, or `create` for a POST to a collection; nil for any other."
+  [method path]
+  (let [[_ b c d] (str/split (str path) #"/")]
+    (cond
+      (= "-" b) c
+      (= "-" c) d
+      (and (nil? b) (= :post method)) "create")))
+
+(defn- caller-sent
+  "Who a forward is for (R-9.2) and why (R-9.4), as the other engine's
+  log keeps them: the four caller headers of spec-mcp-servers.md § 5 as
+  data, and the move's one sentence — the in-process one waymark_invoke
+  sets, or the wire's `?why=`."
+  [req principal vis]
+  (into {}
+        (keep (fn [[k v]] (when-some [s (some-> v str str/trim not-empty)] [k s])))
+        {:principal (:id principal)
+         :seat (get-in vis [:seat :id])
+         :acts_for (:acts-for principal)
+         :sitting (:waymark10/sitting req)
+         :why (or (:waymark10/why req) (get (router/query-params req) "why"))}))
+
+(def ^:private forwarded #{:get :post :put :patch :delete})
+
 (defn- mount
-  "ANY /api/-/via/{peer}/… — a read of a peer's kind. The kind is the
-  one whose published href the path is under (R-5.2). A caller who does
-  not see it (owner/sees?: the peer stands and publishes it, the grant
-  names it, the owner rule admits the caller) gets the not-found of a
-  kind that does not exist, and nothing is forwarded. A method that is
-  not a read is refused: piece 6 adds the writes. Otherwise the request
-  goes, without the mount, to the peer (peer-calls/forward!), and its
-  answer comes back rewritten (§ 6)."
+  "ANY /api/-/via/{peer}/… — a read or a write of a peer's kind. The
+  kind is the one whose published href the path is under (R-5.2). A
+  caller who does not see it (owner/sees?: the peer stands and publishes
+  it, the grant names it, the owner rule admits the caller) gets the
+  not-found of a kind that does not exist, and nothing is forwarded. A
+  write is judged for its door as well (R-5.1): a door the grant does
+  not name on the remote kind does not exist, as a local one does not
+  (router/check-action!), and `as` does not cross (R-5.5). Otherwise the
+  request goes, without the mount, to the peer (peer-calls/forward!),
+  with who it is for and why, and its answer comes back rewritten (§ 6):
+  dry_run, the confirm and acknowledge headers, If-Match, a bulk report
+  and `at` cross as they are, and the other engine judges them."
   [eng]
   (fn [{{:keys [peer path]} :path-params :as req}]
     (let [find-rows (owner/finder eng)
@@ -261,20 +291,32 @@
           row (when (rewrite/clean? path) (owner/peer-named find-rows peer))
           pub (some-> row owner/publication-of)
           k (some-> pub (rewrite/kind-of remote-path))
+          method (:request-method req)
+          principal (router/principal-of req)
           vis (router/visibility-of req)
-          caller (owner/caller-of eng (router/principal-of req) vis)]
-      (when-not (and k (owner/sees? find-rows caller vis (str peer "~" k)))
+          caller (owner/caller-of eng principal vis)
+          full (str peer "~" k)]
+      (when-not (and k (owner/sees? find-rows caller vis full))
         (throw (p/not-found "kind" (named-in peer path))))
-      (when-not (= :get (:request-method req))
-        (throw (p/problem :method-not-allowed 405 "Not a read"
-                          {:detail "The mount forwards reads only: GET of a collection, a row, a schema or a history."
-                           :waymark10/headers {"Allow" "GET"}})))
+      (when-not (forwarded method)
+        (throw (p/problem :method-not-allowed 405 "Not a method the mount forwards"
+                          {:detail "The mount forwards GET, POST, PUT, PATCH and DELETE."
+                           :waymark10/headers {"Allow" "GET, POST, PUT, PATCH, DELETE"}})))
+      (when-not (= :get method)
+        (when (some? (get-in req [:headers "x-waymark-as"]))
+          (throw (p/problem :as-not-remote 422 "No cast member on a remote kind"
+                            {:detail "`as` acts as a cast member of a clone on this engine; a remote kind's rows are on the other engine, so it does not cross (R-5.5)."})))
+        (let [door (door-in method path)]
+          (when-not (and door (or (nil? vis) (contains? (get-in (:surface vis) [full :actions]) door)))
+            (throw (p/no-such-action full (or door method))))))
       (rewrite/answer peer (rewrite/served pub)
                       (peer-calls/forward! eng (str (:id row))
-                                           {:method :get
+                                           {:method method
                                             :path remote-path
                                             :query (:query-string req)
-                                            :headers (:headers req)})))))
+                                            :headers (:headers req)
+                                            :body (when-not (= :get method) (:body req))
+                                            :caller (caller-sent req principal vis)})))))
 
 (defn routes
   "The peer's routes, for the module's `:static` bucket."
