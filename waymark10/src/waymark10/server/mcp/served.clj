@@ -88,8 +88,22 @@
   "Call waymark_inbox to read what is new.")
 
 (def no-inbox
-  "What `waymark_inbox` answers a session that sits in no seat."
-  "You sit in no seat, so you have no inbox.")
+  "What `waymark_inbox` answers a session that sits in no seat and
+  whose grant cites none."
+  (str "You sit in no seat and your grant cites none, so you have no inbox. "
+       "A session has an inbox when it sits in a seat or when its grant cites one."))
+
+(defn- chat-of
+  "The seat inbox a chat holds (ticket b17a1915): the seat its live grant
+  cites, as {:seat-id :session :grant :delegate}, or nil when it cites
+  none. Asked only of a session `calling-sitting` finds no sitting for."
+  [session]
+  (let [seat-id (seat-routes/seat-of (:visibility session))
+        grant (some-> (get-in session [:visibility :grant :id]) str not-empty)
+        sid (some-> (:mcp-session-id session) str not-empty)
+        who (some-> (get-in session [:principal :id]) str not-empty)]
+    (when (and seat-id grant sid who)
+      {:seat-id seat-id :session sid :grant grant :delegate who})))
 
 (defn- whole-arg
   "A whole-number argument from `lo` to `hi` (nil `hi` for no top), nil
@@ -108,13 +122,17 @@
 
 (defn inbox-read
   "waymark_inbox (ticket 2a2efae1): the calling sitting's inbox, as
-  `seat-routes/inbox-pull` answers it, or `no-inbox` and no events for
-  a session that sits in no open seat."
+  `seat-routes/inbox-pull` answers it; for a session with no sitting,
+  the inbox of the seat its grant cites (`chat-of`, ticket b17a1915);
+  else `no-inbox` and no events."
   [eng _call session args]
   (let [after (whole-arg args :after 0 nil)
         limit (whole-arg args :limit 1 seat-routes/inbox-pull-max)
-        out (some-> (calling-sitting eng session)
-                    (as-> sid (seat-routes/inbox-pull eng sid {:after after :limit limit})))]
+        opts {:after after :limit limit}
+        out (if-some [sid (calling-sitting eng session)]
+              (seat-routes/inbox-pull eng sid opts)
+              (when-some [chat (chat-of session)]
+                (seat-routes/chat-inbox-pull eng chat opts)))]
     (mcp-wire/value-result (or out {:events [] :more false :note no-inbox}))))
 
 (defn with-inbox-hint
@@ -130,8 +148,10 @@
   door's path."
   [eng session out]
   (if-some [hint (some-> (when (map? out)
-                           (try (some->> (calling-sitting eng session)
-                                         (seat-routes/inbox-hint eng))
+                           (try (if-some [sid (calling-sitting eng session)]
+                                  (seat-routes/inbox-hint eng sid)
+                                  (some->> (chat-of session)
+                                           (seat-routes/chat-inbox-hint eng)))
                                 (catch Exception _ nil)))
                          (assoc :pull mcp-pull))]
     (-> out

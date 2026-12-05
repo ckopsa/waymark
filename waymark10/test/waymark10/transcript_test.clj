@@ -27,6 +27,7 @@
             [waymark10.server.mcp :as mcp]
             [waymark10.server.oidc-rp :as rp]
             [waymark10.server.routes.seats :as seat-routes]
+            [waymark10.server.grants :as grants]
             [waymark10.server.seats :as seats]
             [waymark10.server.store :as store]
             [waymark10.server.store.memory :as memory]
@@ -1750,7 +1751,9 @@
     (move! eng (meal! eng "Soup") :accept)
     (let [doc (pull! h sid {})]
       (is (= [] (:events doc)))
-      (is (= "You sit in no seat, so you have no inbox." (:note doc))))))
+      (is (= (str "You sit in no seat and your grant cites none, so you have no inbox. "
+                  "A session has an inbox when it sits in a seat or when its grant cites one.")
+             (:note doc))))))
 
 (deftest pulling-through-the-tool-quiets-the-hint
   (with-redefs [seat-routes/inbox-hint-window-ms 0]
@@ -1768,3 +1771,97 @@
       (let [hint (hint-of (ask! h sid))]
         (is (= 1 (:new hint)))
         (is (str/includes? (str (:pull hint)) "waymark_inbox") "the hint names the tool")))))
+
+;; ── a chat's inbox: a seat grant and no sitting (ticket b17a1915) ────
+
+(defn- chatting!
+  "A seat whose inbox hears accepted meals, and Colton's connector made
+  its holder by an approved seat ask; the connector never sits.
+  → [h seat]."
+  ([eng] (chatting! eng {}))
+  ([eng extra]
+   (let [h (engine/handler eng)
+         seat (:row (inv/create! eng :seat
+                                 (merge {:name "chat-clerk"
+                                         :charter "Decide whether a meal belongs on the list."
+                                         :scope [{:kind "meal" :actions ["accept"]}]
+                                         :inbox hinted-inbox
+                                         :standing_ttl_seconds 604800
+                                         :cadence_seconds 3600
+                                         :budget_usd_per_week 5M
+                                         :sitting_budget_tokens 60000}
+                                        extra)
+                                 {:principal person}))
+         connector (t/principal {:id "connector:colton" :type :agent :display "Claude"})]
+     (initialize! h)
+     (let [ask (:row (inv/create! eng :approval_request
+                                  {:task "Keep the meal list in this chat."
+                                   :seat "chat-clerk"}
+                                  {:principal connector}))]
+       (grants/approval-effects!
+        eng (get (inv/resources eng) :approval_request) :approve
+        (inv/invoke! eng :approval_request (:id ask) :approve nil {:principal person})))
+     [h seat])))
+
+(defn- chat! [h] (with-session (initialize! h)))
+
+(deftest a-chat-whose-grant-cites-a-seat-hears-and-reads-its-inbox
+  (with-redefs [seat-routes/inbox-hint-window-ms 0]
+    (let [eng (fresh-engine)
+          [h _] (chatting! eng)
+          one (chat! h)
+          two (chat! h)]
+      (ask! h one)
+      (ask! h two)
+      (let [soup (meal! eng "Soup")]
+        (move! eng soup :accept)
+        (testing "the next answer carries the hint"
+          (let [hint (hint-of (ask! h one))]
+            (is (= 1 (:new hint)))
+            (is (= (str (:id soup)) (get-in hint [:top :id])))))
+        (testing "waymark_inbox answers the event one time"
+          (let [doc (pull! h one {})]
+            (is (= [(str (:id soup))] (mapv :id (:events doc))))
+            (is (nil? (:note doc))))
+          (is (empty? (:events (pull! h one {})))))
+        (testing "a second session of the same delegate reads the same event"
+          (is (= [(str (:id soup))] (mapv :id (:events (pull! h two {}))))))
+        (testing "a new chat begins where the delegate's last chat read"
+          (is (empty? (:events (pull! h (chat! h) {}))))))
+      (testing "the engine opened no sitting"
+        (is (empty? (rows-of eng :sitting {})))))))
+
+(deftest a-chat-reads-a-day-back-the-first-time
+  (with-redefs [seat-routes/inbox-hint-window-ms 0]
+    (let [eng (fresh-engine)
+          [h _] (chatting! eng)
+          soup (meal! eng "Soup")]
+      (move! eng soup :accept)
+      (is (= [(str (:id soup))] (mapv :id (:events (pull! h (chat! h) {})))))
+      (is (empty? (rows-of eng :sitting {}))))))
+
+(deftest a-chat-reads-no-event-of-a-row-its-grant-does-not-admit
+  (with-redefs [seat-routes/inbox-hint-window-ms 0]
+    (let [eng (fresh-engine)
+          soup (meal! eng "Soup")
+          tea (meal! eng "Tea")
+          [h _] (chatting! eng {:scope [{:kind "meal" :actions ["accept"]
+                                          :ids [(str (:id soup))]}]})
+          sid (chat! h)]
+      (ask! h sid)
+      (move! eng soup :accept)
+      (move! eng tea :accept)
+      (is (= [(str (:id soup))] (mapv :id (:events (pull! h sid {}))))))))
+
+(deftest a-sitter-still-reads-its-sittings-inbox
+  (with-redefs [seat-routes/inbox-hint-window-ms 0]
+    (let [eng (fresh-engine)
+          h (engine/handler eng)
+          _ (open-seat! eng (add-model! eng) {:inbox hinted-inbox})
+          _ (move! eng (meal! eng "Soup") :accept)
+          sid (with-session (initialize! h))]
+      (tool h sid "waymark_sit" {:key a-key})
+      (let [doc (pull! h sid {})]
+        (is (empty? (:events doc))
+            "a sitting begins at the log's newest event, not a day back")
+        (is (nil? (:note doc)))))))

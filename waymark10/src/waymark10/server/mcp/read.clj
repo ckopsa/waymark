@@ -294,8 +294,8 @@
         "more wait and `remaining` how many. `after` in each answer is "
         "the cursor the next call may pass; with none, a call goes on from "
         "your last pull. It answers at once and never waits. Call it when "
-        "an answer carries `inbox_hint`. A session that sits in no seat "
-        "has no inbox.")
+        "an answer carries `inbox_hint`. A session has an inbox when it "
+        "sits in a seat or when its grant cites one.")
    :input-schema
    {:type "object"
     :properties
