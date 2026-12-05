@@ -1,287 +1,561 @@
-# Spec — peering: one discovery shows two engines' kinds and powers
+# Spec — peering: a remote kind is a kind
 
-**Thesis.** A person with two engines — a hosted one and one on the
-laptop — should not have two front doors. Peering lets one engine,
-*near*, serve the kinds and powers of another, *far*, through the same
-tools and routes as its own: `waymark_discover` lists `laptop~ticket`
-beside `ticket`, and `waymark_invoke` on it moves far's row. Near copies
-nothing and judges nothing but sight. Far owns every row, every guard,
-every grant on its side and every approval; near forwards a request and
-hands back far's answer as far gave it. Far dials out, so a laptop
-behind a home router can peer with a hosted engine that cannot reach it.
+**Thesis.** A remote kind is a kind. The engine can do an operation on
+a kind. Thus the engine can do the same operation on a remote kind. It
+uses the same mechanism when it can. When an operation is not possible,
+this document gives the reason in principle. It also tells the reader
+what the caller gets instead.
 
-Peering epic 8785ee87, piece 1. This document is a design; it builds
-nothing. The build pieces are filed from § 15; § 16 walks one example
-on the wire.
+A person with two engines must not have two front doors. Peering lets
+the local engine serve the kinds and powers of a remote engine. It
+uses the same tools and routes as for its own kinds.
+`waymark_discover` lists `laptop~ticket` beside `ticket`.
+`waymark_invoke` on `laptop~ticket` moves the row on the remote engine.
+The remote engine owns each row, each guard, each grant and each
+approval on its side. The local engine copies no row.
 
-**Words.** *Near* is the engine a caller talks to. *Far* is the engine
-that owns the remote row. A *peer* is near's row for far. *The peering*
-is the pair: near's `peer` row and far's `integration` row for near.
-The *peer name* is the name near gives far (`laptop`); it is near's
-word, not far's. A *far kind* is a kind far serves, as near lists it
-(`laptop~ticket`). *The forward* is one engine request near queues for
-far and far answers.
+This is the second revision of the design (peering epic 8785ee87,
+piece 2; ticket e3d46ec0). The first revision is ticket 81bf4434, pull
+request #2678. This document is a design. It builds nothing. The
+decisions for the owner come first. The build pieces come from § 15.
+Section 16 shows one example on the wire.
+
+**Words.** This document uses these words with one meaning each.
+- The *local engine* is the engine that a caller speaks to.
+- The *remote engine* is the engine that owns the row.
+- The two words name a role in one request. They do not tell where an
+  engine runs. In Colton's case, the company engine is local, and the
+  engine on his laptop is remote. When a caller on the laptop reads a
+  company ticket, the roles change.
+- When this document refers to a machine, it writes *laptop* or
+  *hosted*. The words localhost, localfire and "a local MCP server"
+  keep their usual meanings.
+- A *peer* is a `peer` row. Each engine has one `peer` row for each
+  other engine that it peers with.
+- The *peer name* is the name that the local engine gives the remote
+  engine (`laptop`). It is a word of the local engine.
+- A *remote kind* is a kind that the remote engine serves, as the local
+  engine lists it (`laptop~ticket`).
+- *The forward* is one engine request that the local engine sends to
+  the remote engine, and the answer that comes back.
+- *The link* is the signed connection between two engines.
+- *The mount part* and *the serve part* are the two parts of a `peer`
+  row (§ 1).
 
 ## Decisions for the owner
 
-Each is Colton's. Each has the options, a recommendation and the reason.
-The rest of the spec is written as if every recommendation is taken; a
-different answer changes only the requirements the decision names.
+Each decision is Colton's. Each decision has options, a recommendation
+and the reason. The rest of this document applies each recommendation.
+A different answer changes only the requirements that the decision
+names. The numbers D-1 to D-11 are the numbers of the first revision.
+The text tells when a recommendation changed, and why.
 
-**D-1. The separator in a far kind's name** (§ 3).
-- (a) `/`, as proposed: `laptop/ticket`. It breaks every route that
-  carries a kind in a path segment (`/api/schemas/{kind}`), needs
-  escaping in every URL, and a saved view's `?where` reads it as a path.
-- (b) `.`: `laptop.ticket`. A dotted scope `kind` already means a power
-  (`grants/scope-names-real-kinds`), so `laptop.ticket` would be judged
-  as a power token.
-- (c) `:`: `laptop:ticket`. Ref strings already read `kind:id`
-  (`born_from: "ticket:81bf…"`, `integration:<id>`), so
+**D-1. The separator in a remote kind name** (§ 3). Not changed.
+- (a) `/`: `laptop/ticket`. It breaks each route that has a kind in a
+  path segment (`/api/schemas/{kind}`). Each URL must escape it.
+- (b) `.`: `laptop.ticket`. A dotted scope `kind` is already a power
+  token (`grants/scope-names-real-kinds`).
+- (c) `:`: `laptop:ticket`. A ref string already reads `kind:id`. Thus
   `laptop:ticket:81bf…` reads as kind `laptop` with id `ticket:81bf…`.
-- (d) `@`: `ticket@laptop`. Legal in paths and queries, but it reads as
-  an address and puts the peer last, so sorted lists scatter a peer's
-  kinds among near's.
-- (e) `~`: `laptop~ticket`. **Recommended.** It is an RFC 3986
-  unreserved character, so no path, query or header ever escapes it; no
-  kind, domain, server or peer name may contain it (they are all
-  `[a-z][a-z0-9_]*`); it means nothing in the scope grammar, the power
-  token grammar or the `__` door prefix; and the peer name in front
-  sorts a peer's kinds together.
+- (d) `@`: `ticket@laptop`. It reads as an address. It puts the peer
+  last, so a sorted list scatters the kinds of one peer.
+- (e) `~`: `laptop~ticket`. **Recommended.** RFC 3986 calls it an
+  unreserved character, so no path, query or header escapes it. No
+  kind, domain, server or peer name can contain it
+  (`[a-z][a-z0-9_]*`). It has no meaning in the scope grammar, the
+  power token grammar or the `__` door prefix. The peer name is first,
+  so the kinds of one peer sort together.
 
-**D-2. Near's row for far** (§ 1).
-- (a) The `relay` row, with a second thing to publish. A relay carries
-  door calls to `mcp_server` rows; its purpose's `not` already names
-  what it is not, and a relay that is also a peer would answer two
-  questions with one `retire`.
-- (b) A new `peer` kind that shares the relay's key, signature check and
-  call queue. **Recommended**: one row, one purpose, and the code the two
-  share is a function, not a row.
+**D-2. The row on the local engine** (§ 1). **Changed.**
+- (a) The `relay` row, with a second thing to publish.
+- (b) A new `peer` kind that shares code with the relay.
+- (c) One standalone `peer` kind on each engine. The same kind is on the
+  local engine and on the remote engine. One row has a mount part and a
+  serve part. **Recommended.**
+- *The change.* The first revision recommended (b), with an
+  `integration` row on the remote engine (D-3). Now (c) replaces the
+  pair. *The reason:* one row represents the other engine, on each
+  side. The relay stays a separate kind (D-15).
 
-**D-3. Far's row for near** (§ 1).
-- (a) A new kind on far.
-- (b) The `integration` kind, widened by three fields and one rule.
-  **Recommended**: it already is a principal (`integration:<id>`) with
-  its own grant, its moves in the log under its own name, a person's
-  approval with the four-eyes wall, `pause`, `resume` and `retire`.
-  What is missing is listed in § 1.2.
+**D-3. The row on the remote engine** (§ 1). **Changed.**
+- (a) A new kind on the remote engine.
+- (b) The `integration` kind, with three new fields and one new rule.
+- (c) The same `peer` kind as on the local engine, with its serve part
+  on. **Recommended.**
+- *The change.* The first revision recommended (b). *The reason:* an
+  integration receives webhook events and makes calls that the law
+  declares. A peering sends requests and answers in real time. Option
+  (b) gave two meanings to `secret`: an HMAC secret and a private key.
+  It gave two authors to `scope_wanted`: the law and a person. It left
+  the webhook fields (`signature`, `event_id_path`, `server`,
+  `on_behalf_of`) with no function on a peering row. The first revision
+  argued against this in D-2: shared code is a function, not a row. The
+  rules that the two kinds share become one declared part (D-13).
 
-**D-4. A far kind while far is away** (§ 5).
+**D-4. A remote kind while the remote engine is away** (§ 4). Not
+changed.
 - (a) Absent, as an ungranted kind is.
-- (b) Listed, marked `away`, every call refused at once with
-  `peer-away`. **Recommended**: absence means *you may not see it*, and
-  an agent that finds a kind absent is told to file an ask. A kind the
-  caller holds and cannot reach right now is a different fact, and the
-  ask would be wrong. A peer that has never published is absent, since
-  near knows nothing of it.
+- (b) Listed, marked `away`. Each call is refused at once with
+  `peer-away`. **Recommended.** Absence means "you may not see it".
+  An agent that finds a kind absent files an ask. A kind that the caller
+  holds and cannot reach now is a different fact. A peer that never
+  published lists nothing.
 
-**D-5. Narrowing on a far kind in a near grant** (§ 8).
-- (a) Forward the near entry's `filter`, `ids` and `fields` to far as an
-  extra narrowing far applies.
-- (b) The first version admits kind and actions only, and the scope door
-  refuses an entry on a far kind that carries `ids`, `filter`, `fields`
-  or `in_domain`. **Recommended**: near cannot filter rows it does not
-  hold, and (a) asks far to enforce a policy near wrote, which is the
-  second policy layer the epic rules out. Far's own grant for near is
-  where narrowing lives; § 14 says what (a) would take.
+**D-5. Narrowing on a remote kind** (§ 14.5). **Changed.**
+- (a) The local engine sends a filter. The remote engine applies it.
+- (b) The remote engine holds a narrowing for each local principal, and
+  applies it. **Recommended.**
+- *The change.* The first revision recommended "no narrowing in the
+  first version". The ticket asks for the full design.
+- *The reason:* with (a), the local engine writes a policy and the
+  remote engine enforces it. That is two policy layers. With (b), a
+  person on the remote engine writes each narrowing, and the remote
+  engine enforces it. That is one policy layer. The local grant on a
+  remote kind stays kind and actions only (R-8.2).
 
-**D-6. Far's hrefs** (§ 6).
-- (a) Leave them as far wrote them. A HTTP client that follows `self`
-  then lands on near's own `/api/tickets/…`: the wrong row on the wrong
-  engine.
-- (b) Rewrite every `/api/…` href in a forwarded document into near's
-  mount for that peer, and every far kind name into its `~` name.
-  **Recommended**: the affordance-following client (`waymark10.client`,
-  rule 1) only follows hrefs, so an href that is not rewritten is a
-  wrong door, not a cosmetic slip.
+**D-6. The hrefs of the remote engine** (§ 6). Not changed.
+- (a) Keep them as the remote engine wrote them. A client that follows
+  `self` then gets the wrong row on the wrong engine.
+- (b) Rewrite each `/api/…` href into the mount of the peer. Rewrite
+  each remote kind name into its `~` name. **Recommended.** The client
+  (`waymark10.client`, rule 1) follows only hrefs. An href that is not
+  rewritten is a wrong door.
 
-**D-7. Who on near may use a peer** (§ 10).
-- (a) Anyone whose near grant names a far kind.
-- (b) The peer's `owner`, and the principals that act for the owner
-  (their seats, delegates and agents), unless the peer row says
-  otherwise in `audience`. **Recommended**: far granted *its owner's*
-  engine; on a company engine with many people, (a) lets any colleague
-  whom an admin grants `laptop~ticket` act on Colton's laptop. This is
-  the owner rule the relay epic deferred; peering does not ship to a
-  shared engine without it.
+**D-7. Who on the local engine can use a peer** (§ 10). Not changed.
+One value added as a later case.
+- (a) Each caller whose local grant names a remote kind.
+- (b) The `owner` of the peer, and the principals that act for the
+  owner, unless the `audience` field says a different thing.
+  **Recommended.** The remote engine gave its grant to the engine of
+  the owner. On a shared engine, (a) lets a colleague act on the laptop
+  of Colton.
+- `audience` has two values now: `owner` (the default) and `engine`.
+  A third value, `team`, is a later case (Colton, 2026-12-05). This
+  document does not design it. R-10.10 makes sure that the design does
+  not prevent it.
 
-**D-8. How near learns far's surface** (§ 4).
-- (a) Fetched on demand, at each discover.
-- (b) Published by far when it connects and whenever its hash moves, and
-  mirrored on the peer row, as relay R-4.2 does for tools.
-  **Recommended**: discover then costs no round trip, works while far is
-  away (D-4), and the mirror is the one thing of far's near keeps.
+**D-8. How the local engine learns the remote surface** (§ 4). Not
+changed. One rule added.
+- (a) Fetch it at each discover.
+- (b) The remote engine publishes it when it connects and when its hash
+  changes. The local engine keeps it on the peer row. **Recommended.**
+  Discover then needs no round trip and works while the remote engine
+  is away.
+- *The added rule:* the hash excludes each value that changes with time
+  (R-4.9). Thus a door that goes dark and comes back makes no
+  publication.
 
-**D-9. The web UI** (§ 12).
-- (a) Remote kinds in near's UI in the first version.
-- (b) MCP and the HTTP API only; the UI skips every `~` kind.
-  **Recommended**: the UI's nav, queues and forms read the kind's
-  declaration in-process in places, not only the wire; the API is
-  where the forward is proved.
+**D-9. The web UI** (§ 12). **Changed.**
+- (a) Remote kinds in the UI of the local engine.
+- (b) MCP and the HTTP API only. The UI skips each `~` kind.
+- *The change.* The first revision recommended (b) because of effort.
+  Now (a) is **recommended**, as a later build piece (§ 15). *The
+  reason:* a remote kind is a kind. The UI must read each kind through
+  one kind source, local or remote (R-12.1).
 
-**D-10. Mutual peering** (§ 11).
-- (a) One direction per pair of engines.
-- (b) Both directions, each its own pair of rows, and no chains.
-  **Recommended**: the hosted engine's seats reading the laptop and the
-  laptop's agent reading the hosted tickets are both wanted, and § 11's
-  rule makes a loop impossible.
+**D-10. Mutual peering** (§ 11). **Changed in form.**
+- (a) One direction for each pair of engines.
+- (b) Two directions. **Recommended.**
+- *The change.* The first revision used two pairs of rows. Now one
+  `peer` row on each engine holds the two directions: the mount part and
+  the serve part. A person sets each part on or off. Each direction has
+  its own grant.
 
-**D-11. Far's power door over HTTP** (§ 7). The ticket says the traffic
-is an engine request, not a JSON-RPC call. The code disagrees in one
-place: the power door has no HTTP route today; it is reached only from
-the MCP surface (`waymark_powers`, `waymark_power`). The code is right
-that it is missing, so this spec decides:
-- (a) Carry powers as MCP JSON-RPC over the forward.
-- (b) Add two HTTP routes on every engine, `GET /api/-/powers` and
-  `POST /api/-/powers/{tool}`, thin over the existing power door, and
-  forward those. **Recommended**: one kind of traffic on the wire, and
-  the HTTP client gains the power door it lacks.
+**D-11. The power door over HTTP** (§ 7). Not changed.
+The code disagrees with the first ticket at one point. The power door
+has no HTTP route today. The MCP tools `waymark_powers` and
+`waymark_power` are its only entry. The code is correct, so this
+document decides.
+- (a) Send powers as MCP JSON-RPC over the forward.
+- (b) Add `GET /api/-/powers` and `POST /api/-/powers/{tool}` on each
+  engine, thin over the power door, and forward those.
+  **Recommended.** One type of traffic crosses the link, and the HTTP
+  client gets the power door.
+
+**D-12. The principal type of a peer** (§ 1.4). New.
+- (a) A new principal type, `:peer`, beside `:human`, `:agent` and
+  `:system`.
+- (b) Type `:agent`, with the id `peer:<id>`, as an integration is
+  `:agent` with the id `integration:<id>`. One function names the
+  outside principals by their id prefix. **Recommended.**
+- *The reason:* a search on 2026-12-05 found more than 80 lines in 41
+  files that read the type of a principal (R-1.24). Each line that reads
+  `:agent` with no `acts-for` already gives the correct, narrow answer
+  for a peer. Option (a) changes each of these lines. Option (b)
+  changes about six lines in one file (R-1.25).
+
+**D-13. The shared approval part** (§ 1.3). New.
+- (a) Copy the rules of `integration` into `peer`.
+- (b) A shared namespace of guards and handlers. Each kind declares its
+  states and doors by hand.
+- (c) One declaration key, `:outside-principal`. It becomes the usual
+  states, doors, fields and guards, as `:decision` does. **Recommended.**
+- *The reason:* with (c), the rules are a fact that the engine holds.
+  With (b), they are a fact that each author must remember.
+
+**D-14. More than two engines** (§ 11). New.
+- (a) No chains. An engine publishes only its own kinds.
+  **Recommended.**
+- (b) Chains with path names (`a~b~ticket`). The path refuses a loop.
+- *The reason:* a grant is not transitive. The remote engine gave a
+  grant to its peer, not to the peers of its peer. R-11.4 to R-11.6 give
+  the full argument and the test case.
+
+**D-15. Relay and peer** (§ 13). New.
+- (a) A relay is a peer that serves only doors. Merge the kinds.
+- (b) Two kinds. They share the link code: the signature check, the
+  queue and the long poll. **Recommended.**
+- *The reason:* on a peering, the remote engine judges each call. On a
+  relay, the local engine judges each call, because no engine is on
+  the other side. R-13.4 gives the argument.
+
+**D-16. Peer names on a shared engine** (§ 10). New.
+- (a) A peer name is unique on the engine. **Recommended.**
+- (b) A peer name is unique for each owner. Two members can each have
+  `laptop`.
+- *The reason:* a kind name must have one meaning in each document of
+  the engine. Grants, refs, logs and the pages of an administrator store
+  `laptop~ticket`. With (b), the same string names two engines.
+
+**D-17. A guard that reads a remote row while the remote engine is
+away** (§ 14.2). New.
+- (a) The guard refuses. The remedy tells the caller to try again.
+- (b) The guard allows.
+- (c) The ref guard declares its answer to *unknown*. The default is
+  (a). **Recommended.**
+- *The reason:* a guard that allows without evidence is not a guard.
+  Some guards protect a move that is safe in each case, for example a
+  `block`. Such a guard can declare a warning in place of a refusal.
+
+**D-18. Who approves the serve part of a member's peer** (§ 1.3,
+§ 10). New.
+- (a) A second person, as for an integration (four eyes).
+- (b) The owner, when the serve scope is not wider than the grant of the
+  owner. A second person when the audience is `engine`.
+  **Recommended.**
+- *The reason:* the four-eyes rule stops one person from granting
+  power that the person does not hold. A grant bounded by the grant of
+  the owner (R-10.8) cannot do that. Colton asked that a member add a
+  peer with no administrator.
 
 ## Epistemic status
 
-Mostly assembly. What exists, and is reused as it stands:
+Most of this design uses parts that exist. These parts are used as they
+are:
 
 - The signed request (spec-relay.md § 2): Ed25519, four signed lines,
   the 60-second window, `routes.relays/authenticate!`.
-- The long poll and the first-answer-wins queue (spec-relay.md R-4.3 to
-  R-4.6; `relay_calls.clj`). `offer!`, `take!`, `answer!` and `forget!`
-  key on a row id and treat the call map as opaque, so a peer's id works
-  as a relay's does.
-- The router driven without a socket: `waymark10.client`'s `:handler`
-  opt, and `mcp.surface`, whose every tool is a `request` handed to the
-  router (`discover` is a GET of `/api/.well-known/waymark`).
-- The integration as a principal with a person-approved grant
+- The long poll and the queue where the first answer wins (spec-relay.md
+  R-4.3 to R-4.6; `relay_calls.clj`). `offer!`, `take!`, `answer!` and
+  `forget!` use a row id as the key. They do not read the call map.
+- The router with no socket: the `:handler` option of
+  `waymark10.client`, and `mcp.surface`. Each MCP tool sends a request
+  to the router.
+- The integration as a principal with a grant that a person approved
   (spec-integrations.md § 2; `integrations.clj`).
-- The caller headers (spec-mcp-servers.md § 5), the held call (R-14),
-  `Idempotency-Key` replay (`invoke.clj`: a present key replays
-  byte-identical, a reused key with a different body is a 409), the
-  `Waymark-Acknowledge` and `Waymark-Confirm` headers the router reads.
+- The caller headers (spec-mcp-servers.md § 5), the held call (R-14 of
+  spec-mcp-servers.md), the replay of `Idempotency-Key` (`invoke.clj`),
+  and the headers `Waymark-Acknowledge` and `Waymark-Confirm`.
+- The `:decision` key (docs/spec-decision-kind.md). One declaration key
+  becomes states, doors, fields and guards before the law reads them.
 
-What is new: the `peer` kind; three fields on `integration`; far's
-poller; near's mount `/api/-/via/{peer}/`; the rewrite of hrefs and kind
-names; the merge into discovery and into `waymark_powers`; the `~` names
-in the grant vocabulary; the `via` record on far's log; the HTTP power
-routes of D-11; and the persisted attempt key of § 9.
+These parts are new: the `peer` kind; the `:outside-principal` key;
+the link in its two modes; the mount `/api/-/via/{peer}/`; the rewrite
+of hrefs and kind names; the merge into discovery and into
+`waymark_powers`; the `~` names in the grant vocabulary; the
+`peer_caller` record on the log; the HTTP power routes (D-11); the
+persisted attempt key (R-9.6); the event leg (§ 14.1); the tri-state
+ref read (§ 14.2); the stored queries (§ 14.3); the fan-out (§ 14.4);
+the narrowings (§ 14.5); and the kind source of the UI (§ 12).
 
-**Why peering is not the mirror.** `workqueue10.sources.waymark` is the
-one place an engine reads another today: it GETs a filtered collection,
-mints rows of its own from the envelopes, and pushes moves back under
-`If-Match`. That is a *copy*: the queue owns rows that stand for far's,
-with its own states, its own conflicts and its own staleness. Peering
-copies no row. Near holds far's discovery document and nothing else;
-every read is far's answer at the moment it is asked, and every write is
-far's judgment. A mirror is right when near must work while far is
-away; peering is right when the row must have one owner.
+**Where the code and the ticket disagree.** The code is correct in each
+case. This document decides as follows.
+- The ticket says that a wider scope sends an integration back to
+  `proposed`. In the code, only the door `rescope` does this. The engine
+  walks it at boot when a deploy widens the law. No person can widen
+  the scope of an integration. A peer has a scope that a person writes.
+  Thus the shared part has two scope authors (R-1.18).
+- The ticket says that the log records the local caller beside the
+  peer. The log actor already has a `via` key (`invoke/rows.clj`). It
+  names the integration that an outside member spoke through. To use
+  `via` for a peer would change its meaning. Thus the new key is
+  `peer_caller` (R-9.2).
+- The ticket asks for "a principal of its own". In the code, an
+  integration principal is not a type. It is an `:agent` with an id
+  prefix. D-12 keeps this form.
 
-One thing was not checked against code and is named where it matters:
-how the MCP door hands `why` to the router (§ 9, R-9.4). Piece 4 reads
-it and keeps it.
+**Why peering is not the mirror.** `workqueue10.sources.waymark` reads
+a second engine today. It reads a filtered collection, makes its own
+rows, and pushes moves back under `If-Match`. That is a copy: the queue
+owns rows with their own states and their own staleness. Peering copies
+no row. The local engine keeps the published surface, a cursor, and the
+event frames that wait for a wake. Each read is the answer of the remote
+engine at that time. Each write is the judgment of the remote engine.
+Use a mirror when the local engine must work while the remote engine is
+away. Use peering when the row must have one owner.
+
+One point was not checked against the code. It is how the MCP door
+gives `why` to the router (R-9.4). Piece 6 reads it.
 
 ## 1. The rows (A)
 
-### 1.1 Near: `peer`
+### 1.1 The `peer` kind
 
-- **R-1.1** Kind `peer`, navigation tier `system`, core's beside `relay`.
-  Its purpose's `not` names `relay` (a relay carries door calls to
-  servers; a peer serves a whole engine's kinds) and `mcp_server` (a
-  remote engine is not a door server; that design was turned down).
+- **R-1.1** Kind `peer`, navigation tier `system`, in core beside
+  `relay`. Its purpose names `relay` in `not`: a relay carries door
+  calls to servers, and a peer serves a whole engine. Its purpose names
+  `mcp_server` in `not`: a remote engine is not a door server. Its
+  purpose names `integration` in `not`: an integration hears webhook
+  events and makes calls that the law declares.
 - **R-1.2** `name`: required; lowercase letters, digits and single
-  underscores, at most 40, as a relay's. Unique among peers that are not
-  retired. It is refused when it equals a kind or a domain near serves,
-  so `laptop~ticket` can never be read as anything but peer and kind.
-- **R-1.3** `public_key`: required; far's Ed25519 public key, as base64
-  of its 32 raw bytes, refused at `create` and `restate` when it does not
-  decode (relay R-1.3).
-- **R-1.4** `owner`: engine-written at birth, as a relay's (R-1.4).
-- **R-1.5** `audience`: `owner` (default) or `engine` (D-7, § 10).
-- **R-1.6** `seen_at` and the read-time `peer` (`connected`, `away`,
-  `never`), with the relay's words and thresholds (R-1.5, R-1.6).
-- **R-1.7** Engine-written from far's publication (§ 4): `surface` (the
-  mirrored document, hidden from the row's grid, shown on its page),
-  `surface_hash`, `surface_at`, `far_name` (far's own `name` from its
-  well-known, for the reader; never used to route), and `refused`, the
-  sentence of the last publication near refused, or empty.
-- **R-1.8** `note`: optional prose, at most 500.
-- **R-1.9** States `live` and `retired`. Doors: `create`; `restate`
-  (name, public_key, audience, note; the patch form); `retire`, a confirm
-  door whose consequence is *"No request signed by this peer's key is
-  accepted, its kinds and powers leave every discovery on this engine,
-  and every scope entry that names them confers nothing until it is
-  restored."*; `restore`.
-- **R-1.10** `create` and `restate` are a person's. An agent's is held
-  for the person it acts for, as an integration's create is.
+  underscores, at most 40 characters. It is unique among the peers that
+  are not retired, on the whole engine (D-16). The engine refuses a
+  name that is equal to a kind or a domain of the engine.
+- **R-1.3** `peer_public_key`: the Ed25519 public key of the other
+  engine, as base64 of its 32 bytes. The engine refuses a value that
+  does not decode. The pairing (§ 1.5) writes it.
+- **R-1.4** `owner`: the engine writes it at birth. It is the person
+  who created the row, or the person that the creating agent acts for.
+- **R-1.5** `audience`: `owner` (the default) or `engine` (D-7, § 10).
+- **R-1.6** `seen_at` and the read-time field `link` (`connected`,
+  `away`, `never`). The words and the thresholds are the words and the
+  thresholds of the relay (relay R-1.5, R-1.6).
+- **R-1.7** The engine writes these fields from the publication of the
+  other engine (§ 4): `surface` (hidden from the grid, shown on the
+  page), `surface_hash`, `surface_at`, `remote_name` (the `name` in the
+  well-known document of the other engine, for the reader only), and
+  `refused` (the sentence of the last refused publication, or empty).
+- **R-1.8** `note`: optional prose, at most 500 characters.
+- **R-1.9** The states and doors come from `:outside-principal`
+  (§ 1.3): `proposed`, `live`, `paused`, `retired`. The `retire` door
+  needs a confirm. Its consequence is *"No request signed by this peer's
+  key is accepted, its kinds and powers leave each discovery on this
+  engine, and each scope entry that names them confers nothing until
+  it is restored."* The kind adds `restore` from `retired` to
+  `proposed`.
+- **R-1.10** A person creates and restates a peer. The engine holds
+  the create or restate of an agent for the person that it acts for. A
+  peer principal never creates or restates a peer (R-1.25).
 
-### 1.2 Far: `integration`, widened
+### 1.2 The two parts of one row
 
-The integration serves as near's principal on far. What it lacks:
-
-- `scope_wanted` is engine-written from the law (the `:on-event` and
-  `:effect` entries that name it). A peering's scope is no law's; a
-  person chooses it.
-- It has no way to dial out: no URL and no key.
-- Its `secret` is an HMAC secret for inbound events; a peering needs a
-  private key.
-
-- **R-1.11** `integration` gains `peer_url` (near's base URL, `https`
+- **R-1.11** *The mount part.* `mount`: on or off. When it is on, this
+  engine lists the kinds and powers that the other engine publishes, and
+  forwards calls to them. The mount part grants nothing on this engine.
+  The local grants and the owner rule (R-10.6) decide who can use it.
+- **R-1.12** *The serve part.* `serve`: on or off. When it is on, this
+  engine answers the calls of the other engine as the principal
+  `peer:<id>`. `serve_scope` is the scope of that principal. A person
+  writes it. The `approve` door makes the grant `serve_grant` from it.
+- **R-1.13** *Mutual peering* uses the two parts of one row. Each part
+  is independent. Each direction has its own grant: the serve grant of
+  each engine.
+- **R-1.14** `url`: optional; the base URL of the other engine; `https`
   only, except `http://localhost` and `http://127.0.0.1` for tests and
-  for two engines on one machine) and `peer_id` (the id of far's `peer`
-  row on near). Both set: the row is a *peering integration*.
-- **R-1.12** On a peering integration, `scope_wanted` is the person's,
-  written at `create` and `restate`, and the law does not write it. Every
-  rule that reads it stands: `approve` mints the grant with exactly that
-  scope; a restate that widens it moves the row to `proposed` again; a
-  narrowing applies at once.
-- **R-1.13** `secret` names a `secret` row whose value is far's Ed25519
-  private key (the 32-byte seed, base64). The `create` of a peering
-  integration with no `secret` generates the pair: it writes a new
-  secret row with the private key and the read-only `public_key` field
-  of the integration with the public one. The value never leaves the
-  secret row, as every secret's does not. `rotate` generates a new pair;
-  the old key is not accepted by near after the person restates near's
-  `peer` row, so a rotate is a two-engine step and its sentence says so.
-- **R-1.14** `on_behalf_of` stays empty on a peering integration: it acts
-  as itself, and the near caller it served is recorded beside it (§ 9),
-  not impersonated.
-- **R-1.15** `name`, `system`, `pause`, `resume`, `retire` and the
-  four-eyes `approve` mean what they mean on any integration. On a
-  one-person engine the wall is met as it is today: the person's agent
-  proposes (held for the person's tap), and the person approves.
+  for two engines on one machine. When `url` is set, this engine dials
+  the other engine (§ 2). At least one row of the pair has a `url`.
+- **R-1.15** The row has no `secret` field and no webhook field. The
+  private key is in a `secret` row that only the engine reads. The field
+  `own_key` refers to it. The field `own_public_key` shows the public
+  half, read-only.
 
-### 1.3 Setting one up, end to end
+### 1.3 The shared approval part: `:outside-principal`
 
-- **R-1.16** The order, which a guided walk follows:
-  1. On far, the person's agent proposes a peering integration with
-     `peer_url` and the scope far will grant near; the person taps it.
-     Far generates the key pair and shows `public_key`.
-  2. On near, the person creates `peer {name: "laptop", public_key}` and
-     reads its id.
-  3. On far, the person restates the integration with `peer_id`, and
-     approves it (four eyes: the agent proposed, the person decides).
-  4. Far's poller starts (§ 2): `hello`, then the publication, then the
-     long poll. Near's `peer` reads `connected` and its kinds appear.
-  5. On near, a person grants a principal the far kinds and powers it
-     needs (§ 8), or an agent asks for them.
+An integration and a peer have the same lifecycle. Each is an outside
+principal with a grant that a person approved. The rules are these. A
+row starts as `proposed`. A person who did not create it approves it.
+The approval makes the grant. A wider scope sends the row back to
+`proposed`. A person can pause, resume and retire the row.
+
+- **R-1.16** A declaration key, `:outside-principal`, gives these rules
+  to a kind. The engine expands the key before it reads the law, as it
+  expands `:decision` (docs/spec-decision-kind.md) and `:process`
+  (docs/spec-process.md). After the expansion, nothing in the
+  declaration says "outside principal".
+
+  ```clojure
+  :outside-principal
+  {:prefix  "peer:"              ; the principal is peer:<id>, type :agent
+   :scope   {:field :serve_scope ; the scope that the grant is made from
+             :author :person}    ; :person or :law
+   :grant   :serve_grant         ; the grant field, engine-written
+   :when    :serve               ; optional: the grant exists only when this is on
+   :decider :owner-bounded}      ; :four-eyes or :owner-bounded (D-18)
+  ```
+
+- **R-1.17** The key expands to:
+
+  | Declared | Expanded |
+  |---|---|
+  | always | states `proposed`, `live`, `paused`, `retired`; `:initial :proposed`; `:terminal #{:retired}` |
+  | always | fields `created_by`, `allowed_by`, `approved_by`, all engine-written |
+  | `:grant` | the grant field, and the `approve` handler that makes the grant in the transaction of the move and accepts it (as `mint-the-grant` does) |
+  | `:decider` | the guards of `approve`: `the-creator-does-not-decide` and `a-person-or-their-agent-approves` for `:four-eyes`; R-10.8 for `:owner-bounded` |
+  | always | `pause`, `resume`, `retire` with the guard `a-person-holds-it`; `retire` needs a confirm |
+  | `:scope :author :law` | the engine door `rescope` and its guard `the-engine-asks-again` |
+  | `:scope :author :person` | the restate rule of R-1.18 |
+  | `:prefix` | the principal function, and an entry in the registry of R-1.25 |
+  | always | the create guard `a-person-or-their-agent-proposes` |
+
+- **R-1.18** With `:author :person`, a `restate` that makes the scope
+  wider moves the row to `proposed`. The engine writes the difference
+  to `widened_by`. A `restate` that makes the scope narrower applies at
+  once and narrows the grant. A `restate` that turns `serve` on from
+  off is a wider scope.
+- **R-1.19** With `:when`, a row whose `:when` field is off is born
+  `live` and has no grant. Example: a peer with only the mount part.
+- **R-1.20** A key that the author also writes by hand is refused. The
+  expansion does not merge two declarations of one door. This is the
+  rule of `:flow` and `:decision` ("one home for each action").
+- **R-1.21** **Is this pattern correct?** Yes. The `:decision` key
+  shows that a lifecycle with a fixed set of states, doors and guards
+  can be one key. The outside-principal lifecycle is also fixed. The
+  parts that differ (the scope author and the decider) are parameters.
+  The kinds keep their own parts: `rotate` with an HMAC secret, the
+  receipts and the webhook fields stay with `integration`; the two
+  parts, the link and the surface stay with `peer`.
+- **R-1.22** **What changes in `integration`.** Its declaration
+  replaces the states, the doors `approve`, `pause`, `resume`,
+  `rescope` and `retire`, the fields `grant`, `scope_wanted`,
+  `widened_by`, `created_by`, `allowed_by` and `approved_by`, and the
+  create guards with one key:
+
+  ```clojure
+  :outside-principal
+  {:prefix "integration:" :scope {:field :scope_wanted :author :law}
+   :grant :grant :decider :four-eyes}
+  ```
+
+  It keeps `rotate`, its fields and its receipts. It gets no peering
+  field.
+- **R-1.23** **Proof that `integration` does not change.** Piece 1 adds
+  a test. The test compares the normalized declaration of `integration`
+  before and after the change: states, doors, guards in order, safety,
+  consequences, display and schema. They must be equal. The
+  integration tests run with no change. The `:deviations` of
+  `integration` stay as they are.
+
+### 1.4 The principal `peer:<id>`
+
+- **R-1.24** The principal of a peer is `peer:<id>`, type `:agent`,
+  with no `acts-for` (D-12). The peer does not act as a person. A search
+  on 2026-12-05 found the places that read the type of a principal.
+  They are in these 41 files under `waymark10/src/waymark10/`:
+  `client`, `effect`, `guards`, `usability`, `verdict`, `test/packs`,
+  and under `server/`: `amendment_policy`, `amendment_revert`,
+  `amendments`, `attachments`, `definitions`, `delegation`, `goals`,
+  `grants`, `held_calls`, `integrations`, `invitations`,
+  `invoke/births`, `invoke/rows`, `jobs`, `mcp_servers`, `members`,
+  `members/notify`, `members/suspend`, `mirror`, `oidc_rp`, `patch`,
+  `promises`, `quests`, `remedy_takers`, `roles`, `router`,
+  `runner_links`, `scheduled`, `schedules`, `seats/guards`, `secrets`,
+  `teams`, `walks`, `wants`, `webhooks`. Each of these lines branches on
+  `:system`, `:agent` or `:human`. An `:agent` with no `acts-for` gets
+  the narrow branch in each. Thus none of them changes. The search was
+  a pattern search. Piece 2 checks each line again.
+- **R-1.25** These lines read the id prefix of an outside principal:
+  - `server/integrations.clj`: `principal-prefix`, `principal-id`,
+    `principal` and `integration-principal?`. They move to the expansion
+    of R-1.17. A new function, `outside-principal?`, reads the registry
+    of prefixes. *Changes.*
+  - `server/integrations.clj`: the guards
+    `a-person-or-their-agent-proposes` and
+    `a-person-or-their-agent-approves` use `outside-principal?`. Thus a
+    peer cannot propose or approve an integration or a peer. *Changes.*
+  - `server/integrations.clj`: the guard `not-the-integration` keeps
+    `integration-principal?`. Receipts are for integrations only.
+  - `server/mirror.clj`, `stale-caller?`: it keeps the literal
+    `"integration:"`. A peer does not report outside events.
+  - `scenario.clj`: it keeps `"integration:"` for scenario events.
+  - *The size:* about six lines change, all in one file. Two files stay
+    as they are and get a test each. `mcp/act.clj` has a
+    `:principal-prefix` option with another meaning (the prefix of the
+    connector). It does not change.
+- **R-1.26** The log records the peer as the actor. It records the
+  local caller that the peer acted for in `peer_caller` (R-9.2).
+
+### 1.5 Keys and the pairing
+
+- **R-1.27** Each engine makes its own Ed25519 key pair for each peer
+  row, at `create`. The private key goes into a new `secret` row. It
+  never leaves that row. Each engine gives its public key to the other
+  engine. No person copies a key by hand.
+- **R-1.28** *The pairing code.* The `create` of a peer with no
+  `peer_public_key` answers a pairing code. The code holds the URL of
+  this engine, the peer id, `own_public_key`, a nonce and an expiry of
+  15 minutes. The code is one string, base64url. The code is a secret
+  until it expires: the engine shows it one time.
+- **R-1.29** The other engine creates its own peer row with the code in
+  the input `pairing_code`. It then sends `POST /api/-/peers/{id}/pair`
+  to the URL in the code. The body holds the nonce and its own public
+  key. Its own key signs the request. The first engine checks the
+  nonce and the expiry, then writes `peer_public_key`. The pairing is
+  then complete on the two sides. A nonce works one time.
+- **R-1.30** When the engine that made the code cannot be reached (the
+  laptop behind a home router), the other engine shows its own code. The
+  person gives that code to the first engine with the door `pair`.
+- **R-1.31** *`rotate`.* The door makes a new key pair on this engine.
+  The sequence:
+  1. Engine A makes the new pair. It keeps the old private key as
+     `previous_key`.
+  2. Engine A sends `PUT /api/-/peers/{id}/key`. The old key signs the
+     request. The body holds the new public key and a signature of the
+     nonce by the new key.
+  3. Engine B checks the two signatures. It writes the new key as
+     `peer_public_key` and keeps the old key as `previous_peer_key`.
+  4. Engine A signs with the new key from then on.
+  5. Engine B accepts the old key for 24 hours, then deletes it.
+
+  If engine B is away, engine A keeps the old key and tries again. After
+  7 days, the row records the sentence in `refused`, and a person pairs
+  again. `rotate` needs no step by a person on engine B.
+
+### 1.6 The setup
+
+- **R-1.32** *One direction* (the hosted engine mounts the laptop):
+  1. On the hosted engine, the member creates
+     `peer {name: "laptop", mount: on, serve: off}`. The engine answers
+     a pairing code.
+  2. On the laptop, the person creates
+     `peer {name: "hosted", url, pairing_code, mount: off, serve: on,
+     serve_scope}`, and approves it. The pairing completes (R-1.29).
+     The laptop dials. The kinds of the laptop appear on the hosted
+     engine.
+
+  The owner and the principals that act for the owner can then use the
+  remote kinds. A scoped agent of the owner asks for the remote kinds in
+  its grant (§ 8), as for any kind.
+- **R-1.33** *Two directions.* The same two steps, with `mount: on` and
+  `serve: on` on the two rows. Each person approves the serve part on
+  their own engine. On a one-person laptop, the agent of the person
+  proposes and the person approves.
+- **R-1.34** The first revision had five steps (its R-1.16). Two steps
+  now do the same work, because the pairing code carries the keys and
+  the ids.
 
 ## 2. The wire (B)
 
-Far dials out; near never opens a connection to far. Every route below
-is on near, under `/api/-/peers/{id}/`, behind the signed-request check
-of spec-relay.md § 2 with the `peer` row's `public_key`, and stamps
-`seen_at`.
+The link has two modes. Each mode uses the signed request of
+spec-relay.md § 2 with the key of the peer row.
 
-- **R-2.1** `authenticate!` is generalized, not copied: the signature
-  check takes the row (`{:state :data {:public_key}}`) and the request,
-  and `routes.relays` and `routes.peers` each look their row up and call
-  it. The sentences of relay R-2.5 stand, with *peer* for *relay*.
+- **R-2.1** `authenticate!` becomes general. It is not copied. The
+  signature check takes the row (`{:state :data {:peer_public_key
+  :previous_peer_key}}`) and the request. `routes.relays` and
+  `routes.peers` each find their row and call it. The sentences of relay
+  R-2.5 stay, with *peer* for *relay*. Each signed request writes
+  `seen_at`.
 - **R-2.2** `GET /api/-/peers/{id}/hello` answers `{"peer": <name>,
-  "seen_at": <instant>, "protocol": 1}`.
-- **R-2.3** `PUT /api/-/peers/{id}/surface` publishes far's surface
-  (§ 4).
-- **R-2.4** `GET /api/-/peers/{id}/calls?wait=<seconds>` is the long
-  poll, at most 30 seconds, as relay R-4.3. Each call is one engine
-  request:
+  "seen_at": <instant>, "protocol": 1, "clock": <instant>}`.
+- **R-2.3** `PUT /api/-/peers/{id}/surface` publishes the surface of
+  the serving engine (§ 4).
+- **R-2.4** *Poll mode.* The serving engine dials, and the mounting
+  engine has no `url` for it. The serving engine long-polls
+  `GET /api/-/peers/{id}/calls?wait=<seconds>`, at most 30 seconds, as
+  relay R-4.3. Each call is one engine request:
 
   ```json
   {"id": "<call id>",
+   "type": "request",
    "method": "POST",
    "path": "/api/tickets/7d1e…/-/complete",
    "query": "dry_run=1",
@@ -298,502 +572,877 @@ of spec-relay.md § 2 with the `peer` row's `public_key`, and stamps
               "why": "…"}}
   ```
 
-  `path` is far's own path, with near's mount stripped (§ 6). `body` is
-  the request body as a UTF-8 string, or null. `headers` carries only
-  the names in R-2.6.
+  `path` is the path of the serving engine. The local engine removed
+  its mount (§ 6). `body` is the request body as a UTF-8 string, or
+  null. `headers` has only the names in R-2.6. `type` is always
+  `request` in protocol 1. Each other value is reserved (R-13.6).
 - **R-2.5** `POST /api/-/peers/{id}/calls/{call}` with `{"status",
-  "headers", "body"}` hands far's answer to the caller that waits, and
-  answers `{"id", "landed"}`. The first answer wins; a second, or one for
-  a call nobody waits on, lands nothing (relay R-4.4).
-- **R-2.6** Headers cross by an allow list, both ways. Near to far:
-  `content-type`, `accept`, `if-match`, `if-none-match`,
-  `idempotency-key`, `waymark-acknowledge`, `waymark-confirm`, `prefer`.
-  Far to near: `content-type`, `etag`, `location`, `link`,
-  `retry-after`, `waymark-*`. Never `authorization`, `cookie`,
-  `set-cookie`, `x-waymark-grant` or `x-waymark-as`: near's credentials
-  and far's sessions do not cross.
-- **R-2.7** Far runs each call through its own router, in memory, as
-  `integration:<id>` wearing the integration's grant — the shape
-  `waymark10.client`'s `:handler` and `mcp.surface`'s `request` already
-  have — and posts the answer. It runs at most 8 calls at once; the rest
-  wait in its own memory.
-- **R-2.8** The queue is `relay_calls.clj` as it stands, keyed by the
-  peer's id: no change to it. `published-tools` is the relay's alone;
-  the peer's surface lives on its row (R-1.7). A sibling namespace,
-  `peer_calls.clj`, holds what is a peer's own: the forward, the bound,
-  the rewrite and the problems of § 9.
-- **R-2.9** Bounds:
-  - Near waits at most **30 seconds** for an answer, then `forget!`s the
-    call and answers `peer-timeout` (§ 9).
-  - A request body over **1 MiB** is refused by near with 413 before it
-    is queued.
-  - An answer body over **4 MiB** is not posted: far posts a 502 problem,
-    `peer-answer-too-large`, with the size, instead.
-  - At most **256** calls wait per peer; the next is refused at once with
-    503 `peer-busy` and `Retry-After: 5`.
-- **R-2.10** While far is away (not seen within a minute) or has never
-  connected, a forward is refused at once with 503 `peer-away`, naming
-  the peer and `seen_at`, and is not queued (relay R-4.6).
-- **R-2.11** Far's poller: one loop per live peering integration. It
-  calls `hello` at start, publishes, then polls; on a 401 it records the
-  sentence on the integration (`last_error`) and backs off 5, 10, 30, 60
-  seconds; on a network failure the same. A paused or retired
-  integration stops its loop.
+  "headers", "body"}` gives the answer to the caller that waits. It
+  answers `{"id", "landed"}`. The first answer wins (relay R-4.4).
+- **R-2.6** Headers cross by an allow list, in the two directions. To
+  the serving engine: `content-type`, `accept`, `if-match`,
+  `if-none-match`, `idempotency-key`, `waymark-acknowledge`,
+  `waymark-confirm`, `prefer`. Back: `content-type`, `etag`,
+  `location`, `link`, `retry-after`, `waymark-*`. Never
+  `authorization`, `cookie`, `set-cookie`, `x-waymark-grant` or
+  `x-waymark-as`. Credentials and sessions do not cross.
+- **R-2.7** The serving engine runs each call through its own router,
+  in memory, as `peer:<id>` with the serve grant. It runs at most 8
+  calls at the same time. The other calls wait in its memory.
+- **R-2.8** The queue is `relay_calls.clj` with no change, with the
+  peer id as the key. `published-tools` stays the relay's. A new
+  namespace, `peer_calls.clj`, holds the forward, the limits, the
+  rewrite and the problems of § 9.
+- **R-2.9** Limits:
+  - The local engine waits at most **30 seconds** for an answer. Then
+    it calls `forget!` and answers `peer-timeout` (§ 9).
+  - The local engine refuses a request body over **1 MiB** with 413.
+  - The serving engine does not send an answer body over **4 MiB**. It
+    sends a 502 problem, `peer-answer-too-large`, with the size.
+  - At most **256** calls wait for each peer. The local engine refuses
+    the next call at once with 503 `peer-busy` and `Retry-After: 5`.
+- **R-2.10** When the other engine is away (not seen in one minute) or
+  never connected, the local engine refuses a forward at once with 503
+  `peer-away`. The problem names the peer and `seen_at`.
+- **R-2.11** *The dialer.* The engine with the `url` runs one loop for
+  each live peer row. It calls `hello`, publishes when its serve part
+  is on, then polls. On a 401 it records the sentence in `refused` and
+  waits 5, 10, 30, then 60 seconds. On a network failure it does the
+  same. A paused or retired row stops its loop.
+- **R-2.12** *Direct mode.* The mounting engine has the `url` of the
+  serving engine. It sends each request directly, signed, to
+  `POST /api/-/peers/{id}/forward` on the serving engine. The body is
+  the call of R-2.4 without `id`. The answer is the answer of R-2.5.
+  The limits of R-2.9 apply.
+- **R-2.13** The mode follows from the `url` fields. The local engine
+  forwards in direct mode when it has the `url`. It forwards in poll
+  mode when only the serving engine has a `url`. The two modes give the
+  same answer to the caller.
 
 ## 3. Names (C)
 
-D-1 chooses `~`, peer name in front. Every place a kind name travels was
-checked:
+D-1 chooses `~`, with the peer name first. This table shows each place
+where a kind name goes:
 
-| Where | Today | A far kind |
+| Where | Today | A remote kind |
 |---|---|---|
 | Kind name | `[a-z][a-z0-9_]*` (`declaration.clj`) | `laptop~ticket` |
 | Collection href | `/api/{plural}` | `/api/-/via/laptop/tickets` (§ 6) |
 | Schema href | `/api/schemas/{kind}` | `/api/-/via/laptop/schemas/ticket` |
 | Scope entry `kind` | a kind, `*`, or a dotted power | `laptop~ticket` |
-| Scope entry `actions` | far's action names, unchanged | `["complete"]` |
-| `x-ref` / ref string | `ticket:<id>` | `laptop~ticket:<id>` |
-| Filter keys | field names | far's field names, unchanged |
-| Saved views | `?view=` tokens | far's tokens, under far's kind (none on near: § 14) |
+| Scope entry `actions` | the action names of the remote engine | `["complete"]` |
+| `x-ref` / ref string | `ticket:<id>` | `laptop~ticket:<id>` (§ 14.2) |
+| Filter keys | field names | the field names of the remote engine |
+| Saved views | `?view=` tokens | stored queries on the local engine (§ 14.3) |
 | Power token | `email.read` | `laptop~email.read` |
 | Power tool | `emila__read` (split at the first `__`) | `laptop~emila__read` |
 | Domain | `[a-z][a-z0-9_]*` | `laptop~household` |
 
-- **R-3.1** A far kind's name is `<peer>~<far kind>`. A far power token
-  is `<peer>~<far token>`; a far power tool is `<peer>~<far tool>`; a
-  far domain is `<peer>~<far domain>`; a far decision kind is listed by
-  its far kind name.
-- **R-3.2** A remote row keeps far's id. Near addresses it by the pair
-  (far kind name, id), and a ref string reads `laptop~ticket:<uuid>`.
-  The split is always at the first `~`, then (for a ref) at the first
-  `:`; no part can contain the other's separator.
+- **R-3.1** A remote kind name is `<peer>~<remote kind>`. A remote
+  power token is `<peer>~<token>`. A remote power tool is
+  `<peer>~<tool>`. A remote domain is `<peer>~<domain>`. A remote
+  decision kind uses its remote kind name.
+- **R-3.2** A remote row keeps its remote id. The local engine finds it
+  by the pair (remote kind name, id). A ref string reads
+  `laptop~ticket:<uuid>`. The split is at the first `~`, then at the
+  first `:`.
 - **R-3.3** The power door splits a tool name at `~` **before**
-  `resolve-tool` runs. Without that, `laptop~emila__read` would split at
-  `__`, find no row named `laptop~emila`, and fall through to the `gate`
-  passthrough row. A `~` name never reaches `resolve-tool`.
-- **R-3.4** A peer name cannot collide with a near kind or domain
-  (R-1.2). It cannot collide with an `mcp_server` name in a tool, since
-  the `~` decides first (R-3.3). Two peers cannot share a name (R-1.2).
+  `resolve-tool` runs. If it does not, `laptop~emila__read` splits at
+  `__` and falls through to the `gate` row. A `~` name never gets to
+  `resolve-tool`.
+- **R-3.4** A peer name cannot be equal to a kind or a domain of the
+  local engine (R-1.2). It cannot be equal to an `mcp_server` name in a
+  tool, because the `~` decides first (R-3.3). Two peers cannot have
+  the same name (D-16).
+- **R-3.5** Each door refuses a name with more than one `~` in protocol
+  1. The grammar keeps such names for chains (D-14, R-11.7).
 
 ## 4. Discovery (D)
 
-- **R-4.1** Far publishes with `PUT /api/-/peers/{id}/surface`:
+- **R-4.1** The serving engine publishes with
+  `PUT /api/-/peers/{id}/surface`:
 
   ```json
   {"protocol": 1,
    "waymark": "10",
-   "discovery": { … far's /api/.well-known/waymark, as integration:<id> reads it,
-                  with doors.ask as far's waymark_discover adds it … },
-   "powers": { … far's GET /api/-/powers, as integration:<id> reads it … },
+   "discovery": { … /api/.well-known/waymark, as peer:<id> reads it,
+                  with doors.ask as waymark_discover adds it … },
+   "powers": { … GET /api/-/powers, as peer:<id> reads it … },
    "hash": "<sha256, advisory>"}
   ```
 
-  It publishes when its poller starts, and again when the hash of that
-  pair moves; it checks the hash once a minute and after its own boot.
-  Near hashes the document itself; far's hash is advisory (relay R-4.2).
-  The answer is `{"peer": <name>, "outcome": "mirrored" | "unchanged"}`,
-  or R-4.3's refusal.
-- **R-4.2** The first projection is far's: what far serves its
-  integration principal is what far's grant for near admits, by far's own
-  router. Near does not see, and does not ask, what far would show a
-  wider caller.
-- **R-4.3** Near refuses a publication — and keeps the mirror it has —
-  when `protocol` is not one near speaks, when `waymark` is not `"10"`,
-  or when any kind, domain, power token or tool in it contains `~`
-  (§ 11). The refusal is a 422 with one sentence, and the sentence is
-  written to the peer row's `refused`.
-- **R-4.4** The second projection is the near caller's grant, applied
-  when near serves its well-known: a far kind is listed when the caller's
-  grant names it (or the caller is unscoped and D-7 admits them), by the
-  same rule a near kind is — including the bootstrap posture that keeps
-  the vocabulary open (`:vocabulary-open?`), which lists every far kind
-  name far admitted near, with no rows.
-- **R-4.5** The merge, into near's well-known document:
-  - `kinds`: each far kind's `~` name, sorted with the rest.
-  - `resources`: far's entry for each, with `href` rewritten (§ 6),
-    `domain` prefixed, `actions`, `views`, `filters`, `nav`, `purpose`
-    and `scope_default` as far wrote them (kind names in `purpose` and
-    `scope_default` prefixed), and one added key:
+  It publishes when the link starts, and when the hash changes. It
+  calculates the hash one time each minute and after its boot. The local
+  engine calculates the hash itself (R-4.9). The hash of the serving
+  engine is advisory. The answer is `{"peer": <name>, "outcome":
+  "mirrored" | "unchanged"}`, or the refusal of R-4.3.
+- **R-4.2** The first projection belongs to the serving engine. Its
+  router serves `peer:<id>` what the serve grant permits. The local
+  engine does not see a wider surface.
+- **R-4.3** The local engine refuses a publication, and keeps the
+  surface that it has, in these cases: it does not speak `protocol`;
+  `waymark` is not `"10"`; a kind, domain, power token or tool contains
+  `~` (§ 11). The refusal is a 422 with one sentence. The engine writes
+  the sentence to `refused`.
+- **R-4.4** The second projection is the grant of the local caller.
+  The local engine lists a remote kind when the grant of the caller
+  names it, or the caller has no scope and the owner rule admits the
+  caller (R-10.6). The rule is the rule for a local kind. It includes
+  the bootstrap state (`:vocabulary-open?`), which lists each remote
+  kind name with no rows.
+- **R-4.5** The merge into the well-known document:
+  - `kinds`: the `~` name of each remote kind, sorted with the rest.
+  - `resources`: the entry of the serving engine for each kind. The
+    `href` is rewritten (§ 6). The `domain` gets the prefix. `actions`,
+    `views`, `filters`, `nav`, `purpose` and `scope_default` stay as
+    written; the kind names in `purpose` and `scope_default` get the
+    prefix. One key is added:
     `peer: {"name": "laptop", "state": "connected" | "away", "seen_at": …}`.
-  - `domains` and `decisions`: far's, prefixed.
-  - `doors.ask.powers` and `doors.ask.constraints` (and
-    `glob_constraints`): far's, prefixed. `doors.ask.anchor` and
-    `doors.ask.seat` stay near's alone: far's describe the integration.
-  - Far's other `doors` (welcome, knock, events, in_flight …) are not
-    merged: they are far's own doors for far's own callers.
-  - `surfaces` and `expires_at`: not merged.
-- **R-4.6** The `peer` key is how a reader tells a far kind from a near
-  one; no other key changes shape, so a client that ignores it still
-  works.
-- **R-4.7** Away (D-4): a far kind stays listed with `peer.state`
-  `away`, and every call to it is refused at once (R-2.10). A peer that
-  has never published, or is retired, lists nothing. This squares with
-  the absence rule: absence answers *may I see it*; `away` answers *can
-  it be reached now*, and only a caller who may see it is told.
-- **R-4.8** The merge is built in a new namespace (`peers.clj` or
-  `peer_surface.clj`), and `router.clj`'s `well-known` calls it once:
-  `router.clj` may not grow (`ci/ns-size-grandfather.edn`).
+  - `domains` and `decisions`: those of the serving engine, with the
+    prefix.
+  - `doors.ask.powers`, `doors.ask.constraints` and
+    `glob_constraints`: those of the serving engine, with the prefix.
+    `doors.ask.anchor` and `doors.ask.seat` stay those of the local
+    engine.
+  - The other `doors` of the serving engine are not merged.
+  - `surfaces` and `expires_at` are not merged.
+- **R-4.6** The `peer` key tells a reader that a kind is remote. No
+  other key changes shape. A client that ignores the key still works.
+- **R-4.7** Away (D-4): a remote kind stays in the list with
+  `peer.state` `away`. Each call to it is refused at once (R-2.10). A
+  peer that never published, or that is retired, lists nothing.
+  Absence answers "may I see it". `away` answers "can it be reached
+  now". Only a caller who may see the kind gets the second answer.
+- **R-4.8** A new namespace, `peer_surface.clj`, makes the merge.
+  `router.clj` calls it one time in `well-known`. `router.clj` must not
+  get larger (`ci/ns-size-grandfather.edn`).
+- **R-4.9** *The hash.* The local engine hashes the canonical JSON of
+  the publication (sorted keys, no spaces). Before it hashes, it removes
+  each value that changes with time:
+  - `discovery.expires_at`, `discovery.surfaces`, and each `seen_at`,
+    `checked_at` and `expires_at` key at any depth;
+  - the liveness of each power: `state` (`serving`, `dark`) and
+    `available` on a power entry;
+  - `hash` itself.
+
+  The hash keeps each name, href, action, filter, schema, approval and
+  description. Thus it changes only when the surface changes.
+- **R-4.10** A publication with the same hash as the stored hash writes
+  nothing and logs nothing. The answer is `unchanged`.
+- **R-4.11** A publication with a new hash is one logged move on the
+  peer row: the engine door `publish` (`:to :same`). The move writes
+  `surface`, `surface_hash`, `surface_at`, and clears `refused`.
+- **R-4.12** *Dark doors.* The liveness of each power goes on the
+  `hello` answer and on each poll as `dark: [<tool>, …]`. It does not
+  go in the publication. The local engine keeps it in memory. It lists
+  a dark power with `available: false` and the reason *"The server of
+  this power on laptop is dark."* A door that goes dark and comes back
+  many times thus makes no publication and no log entry.
+- **R-4.13** *The rate.* The local engine accepts at most one changed
+  publication each minute for each peer, and at most 60 each day. It
+  answers a faster publication with 429 and `Retry-After`. The serving
+  engine sends only its latest surface when it tries again. After 60 in
+  one day, the local engine writes the sentence to `refused`. It keeps
+  the last good surface.
 
 ## 5. Reading and acting (E)
 
-The forward is at the HTTP layer, so every MCP tool that drives near's
-router (§ 13's table) reaches far without a tool of its own.
+The forward is at the HTTP layer. Thus each MCP tool that drives the
+router of the local engine gets to the remote engine with no new tool.
 
-- **R-5.1** Near mounts `/api/-/via/{peer}/…`. A request there is
-  judged by near for sight only — the caller's grant names the far kind
-  the path addresses, and the action when it is a write (R-8.2), and
-  D-7's owner rule — then forwarded with the mount stripped, and far's
-  answer is returned with its status, the allowed headers and the body
-  rewritten (§ 6).
-- **R-5.2** The kind a path addresses is read from far's mirrored
-  `resources` by its `href` (plural), so near needs no far declaration.
-  A path that matches no mirrored href (`/api/-/…` system routes of far
-  other than those named in this spec) is a 404 on near and is never
-  forwarded.
-- **R-5.3** `waymark_schema` on a far kind: forwarded (`GET
-  /api/schemas/{kind}`); the doors half and `cracks` are far's, rewritten.
-- **R-5.4** `waymark_query`, `waymark_resolve`, `waymark_get` (envelope,
-  summary, export): forwarded. An export file's href is rewritten; the
-  file is read through the mount.
-- **R-5.5** `waymark_invoke`: forwarded, with everything that rides it:
-  - `dry_run` crosses as the query far's router reads.
-  - **confirm**: the router's create and action gates compare
-    `Waymark-Confirm` with the consequence sentence (`router.clj`); the
-    header crosses, so far's router compares far's sentence. Near's MCP
-    confirm gate reads the sentence from far's envelope, as it reads a
-    near row's.
-  - **warnings**: far's warning 409 crosses whole; the retry's
-    `Waymark-Acknowledge` crosses.
-  - **fences**: `If-Match` crosses, and far's etags are far's.
-  - **bulk** (`ids`, `items`, `where`): one forwarded request to far's
-    bulk route; far's per-item report crosses. `where` is far's filter
-    grammar over far's fields, judged by far.
-  - **`at`**: forwarded; the `scheduled_action` row is far's, created by
-    the integration principal, and is far's to run, skip or cancel. The
-    caller reads it as `laptop~scheduled_action` when far granted that.
-  - **`as`** (a clone's cast member): refused on a far kind; the header
-    does not cross (R-2.6).
-- **R-5.6** `waymark_pursue`: near walks it, and each step is an
-  ordinary forwarded invoke. Far's remedies name far's kinds, rewritten
-  to `~` names, so a remedy on another far kind is pursued through the
-  same mount; a remedy the near caller's grant does not admit stops the
-  walk at that door, as today.
-- **R-5.7** `waymark_history`: forwarded; far's log, with `basis` under
-  far's law revision and the `via` of § 9.
-- **R-5.8** `waymark_in_flight` with `kind` naming a far kind: forwarded
-  to far's in-flight with `kind` unprefixed. Without `kind`, near's rows
-  only; § 14 names the fan-out.
+- **R-5.1** The local engine mounts `/api/-/via/{peer}/…`. It judges a
+  request there for sight only: the grant of the caller names the remote
+  kind in the path, and the action for a write (R-8.2), and the owner
+  rule admits the caller (R-10.6). It then forwards the request without
+  the mount. It gives back the status, the allowed headers and the
+  rewritten body (§ 6).
+- **R-5.2** The local engine finds the kind of a path from the `href`
+  in the published `resources`. It needs no remote declaration. A path
+  that matches no published href gets a 404 on the local engine. The
+  local engine does not forward it.
+- **R-5.3** `waymark_schema` on a remote kind is forwarded
+  (`GET /api/schemas/{kind}`). The doors and `cracks` are those of the
+  remote engine, rewritten.
+- **R-5.4** `waymark_query`, `waymark_resolve` and `waymark_get`
+  (envelope, summary, export) are forwarded. The href of an export file
+  is rewritten. The file is read through the mount.
+- **R-5.5** `waymark_invoke` is forwarded, with all its parts:
+  - `dry_run` goes as the query that the remote router reads.
+  - **confirm**: the header `Waymark-Confirm` goes to the remote
+    engine. The remote router compares the sentence of the remote
+    engine. The MCP confirm gate of the local engine reads the sentence
+    from the remote envelope.
+  - **warnings**: the remote warning 409 comes back whole. The
+    `Waymark-Acknowledge` of the next try goes to the remote engine.
+  - **fences**: `If-Match` goes to the remote engine. The etags are
+    those of the remote engine.
+  - **bulk** (`ids`, `items`, `where`): one forwarded request to the
+    remote bulk route. The per-item report comes back.
+  - **`at`**: forwarded. The `scheduled_action` row is on the remote
+    engine, made by `peer:<id>`. The remote engine runs, skips or
+    cancels it.
+  - **`as`** (a cast member on a clone): refused on a remote kind. The
+    header does not cross (R-2.6).
+- **R-5.6** `waymark_pursue`: the local engine walks it. Each step is a
+  forwarded invoke. The remedies of the remote engine name its kinds,
+  rewritten to `~` names. A remedy that the local grant does not permit
+  stops the walk at that door.
+- **R-5.7** `waymark_history` is forwarded. The `basis` uses the law
+  revision of the remote engine. The entry shows `peer_caller` (§ 9).
+- **R-5.8** `waymark_in_flight` with `kind` set to a remote kind is
+  forwarded with `kind` without the prefix. Without `kind`, the local
+  engine fans out (§ 14.4).
 
-## 6. Hrefs and kind names in far's documents (E, D-6)
+## 6. Hrefs and kind names in remote documents (E, D-6)
 
-- **R-6.1** In every forwarded answer near rewrites, in JSON wherever
-  it appears: an href (any string value of a key `href`, `self`, or an
-  `x-options.href`, and every `links` entry) that begins with `/api/`
-  becomes `/api/-/via/{peer}/` plus the rest; a `kind` value, an
-  `x-ref` target, a remedy's `kind.action` and an `x-options.from`
-  naming a far kind gain the `{peer}~` prefix.
-- **R-6.2** An href that is an absolute URL, or does not begin with
-  `/api/`, is removed; an action whose href is removed is moved to
-  `unavailable` with the reason *"far's href leaves its api"*. Far can
-  therefore not point a near client at a near route.
-- **R-6.3** Prose is not rewritten: a summary or a sentence that names
-  `ticket` still says `ticket`. The `peer` key on the kind is what tells
-  a reader whose prose it is.
-- **R-6.4** `Location` and `Link` headers are rewritten by R-6.1's rule.
+- **R-6.1** In each forwarded answer, the local engine rewrites, in
+  JSON at any depth: an href (a string value of a key `href`, `self`,
+  `x-options.href`, or a `links` entry) that starts with `/api/`. It
+  becomes `/api/-/via/{peer}/` and the rest. A `kind` value, an `x-ref`
+  target, a remedy `kind.action` and an `x-options.from` that names a
+  remote kind get the `{peer}~` prefix.
+- **R-6.2** The local engine removes an href that is an absolute URL or
+  that does not start with `/api/`. It moves an action without its href
+  to `unavailable`, with the reason *"The remote href leaves its
+  api."* Thus a remote engine cannot point a client at a local route.
+- **R-6.3** The local engine does not rewrite prose. A summary that
+  says `ticket` still says `ticket`. The `peer` key tells the reader
+  whose prose it is.
+- **R-6.4** The local engine rewrites the headers `Location` and `Link`
+  by the rule of R-6.1.
 
 ## 7. Powers (F)
 
-- **R-7.1** Far serves `GET /api/-/powers` (its `waymark_powers`
-  document) and `POST /api/-/powers/{tool}` (`{arguments, why}` → its
-  `waymark_power` answer), thin over the existing power door, judged
-  exactly as the MCP door judges (D-11). They are on every engine; they
-  are not peering's own.
-- **R-7.2** Near's `waymark_powers` merges far's mirrored powers, as far
-  granted them to the integration, under `~` names, filtered by the near
-  caller's grant on `laptop~<token>`. Each entry keeps far's input schema
-  and `approval`, and gains `peer`.
-- **R-7.3** Near's `waymark_power` on `laptop~emila__read`: near judges
-  that the caller's grant admits a token whose mirrored tools include
-  `emila__read` (R-3.3), then forwards `POST /api/-/powers/emila__read`.
-  Far judges everything else: its powers list, its grant for near, the
-  `why`, the filter, the hold.
-- **R-7.4** A power with approval `person` is held **on far**. Far
-  answers `{"held": true, "held_call": "<id>", "note": …}`; near passes it
-  on with `held_call` rewritten to `laptop~held_call:<id>` and `peer`
-  added. It is an answer, not a refusal, on near's sitting line as on
-  far's.
-- **R-7.5** The tap is far's person's, on far, under far's walls: the
-  caller far sees is the integration, and `the-caller-does-not-decide`
-  holds because no person on far is the integration.
-- **R-7.6** Near's `waymark_held` does not show it: held reads near's
-  watches over near's rows. The caller learns the ending by reading the
-  held call — `waymark_get kind "laptop~held_call"` — which works when
-  far granted near `held_call` reads; R-1.16 step 1 offers that entry by
-  default when far's scope names any power with approval `person`.
+- **R-7.1** Each engine serves `GET /api/-/powers` (its
+  `waymark_powers` document) and `POST /api/-/powers/{tool}`
+  (`{arguments, why}` gives its `waymark_power` answer). The routes are
+  thin over the power door. They judge as the MCP door judges (D-11).
+  They are on each engine, not only for peering.
+- **R-7.2** `waymark_powers` on the local engine merges the published
+  powers, with `~` names, filtered by the grant of the local caller on
+  `laptop~<token>`. Each entry keeps its input schema and `approval`.
+  Each entry gets `peer`.
+- **R-7.3** `waymark_power` on `laptop~emila__read`: the local engine
+  checks that the grant of the caller permits a token whose published
+  tools include `emila__read` (R-3.3). It then forwards
+  `POST /api/-/powers/emila__read`. The remote engine judges the rest.
+- **R-7.4** The remote engine holds a power with approval `person`. It
+  answers `{"held": true, "held_call": "<id>", "note": …}`. The local
+  engine gives it on, with `held_call` rewritten to
+  `laptop~held_call:<id>` and `peer` added. It is an answer, not a
+  refusal.
+- **R-7.5** A person on the remote engine taps it, under the walls of
+  the remote engine. The remote engine sees `peer:<id>` as the caller.
+  `the-caller-does-not-decide` holds, because no person is the peer.
+- **R-7.6** `waymark_held` on the local engine shows the held call
+  through the fan-out (R-14.29). The caller can also read it with
+  `waymark_get kind "laptop~held_call"` when the serve scope names
+  `held_call`. The pairing offers that entry by default when the serve
+  scope names a power with approval `person`.
 
 ## 8. Grants (G)
 
-- **R-8.1** `grants/scope-names-real-kinds` learns `~`: a scope `kind`
-  `laptop~ticket` is real when a live peer named `laptop` has `ticket`
-  in its mirrored `resources`; `laptop~email.read` is real when it is in
-  the mirrored `doors.ask.powers`. `scope-names-real-actions` reads the
-  mirrored entry's `actions`. The refusal's nearest names include far
-  kinds.
+- **R-8.1** `grants/scope-names-real-kinds` learns `~`. A scope `kind`
+  `laptop~ticket` is real when a live peer `laptop` has `ticket` in its
+  published `resources`. `laptop~email.read` is real when it is in the
+  published `doors.ask.powers`. `scope-names-real-actions` reads the
+  `actions` of the published entry.
 - **R-8.2** A new guard on grant scope, `scope-peer-kinds-are-whole`
-  (D-5): an entry on a `~` kind carrying `ids`, `filter`, `fields` or
-  `in_domain` is refused, with the sentence *"Narrow a far kind on far:
-  near cannot filter rows it does not hold."* An entry on a `~` power
-  carrying a `filter` is refused the same way.
-- **R-8.3** The kind `*` reads near's kinds only. A far kind is granted
-  by name, so a grant that read every kind yesterday does not read a
-  laptop today.
-- **R-8.4** A peer retired: its entries stay on every grant and confer
-  nothing; the seat boot sweep reports them among *the scope entries the
-  boot sweep refused*, as it does a kind that left. Restored, they confer
-  again. Away: they stand, and confer sight of the away kinds (R-4.7).
-- **R-8.5** Seats on near may hold far scope as any grant does; a seat's
-  fire is unchanged (§ 13).
-- **R-8.6** An `approval_request` on near may name far kinds and powers;
-  a person on near approves it, and it widens the near grant only. It
-  cannot reach past far's grant for near: a kind far did not grant is
-  not in the mirror, so the ask is refused as naming no real kind.
-  Widening far's side is far's person's restate of the integration
-  (R-1.12).
+  (D-5): the guard refuses an entry on a `~` kind with `ids`, `filter`,
+  `fields` or `in_domain`. The sentence is *"Narrow a remote kind on
+  the remote engine: this engine does not hold its rows."* It refuses an
+  entry on a `~` power with a `filter` in the same way.
+- **R-8.3** The kind `*` reads local kinds only. A grant names a remote
+  kind by name. Thus a grant that read each kind yesterday does not read
+  a laptop today.
+- **R-8.4** When a peer is retired, its entries stay on each grant and
+  give nothing. The boot sweep of seats reports them as refused entries.
+  When the peer is restored, they give sight again. When the peer is
+  away, they stay and give sight of the away kinds (R-4.7).
+- **R-8.5** A seat on the local engine can hold remote scope, as any
+  grant can. The fire of a seat does not change (§ 13).
+- **R-8.6** An `approval_request` on the local engine can name remote
+  kinds and powers. A person on the local engine approves it. It widens
+  the local grant only. It cannot go past the serve grant: a kind that
+  the remote engine did not grant is not in the surface, so the guard
+  refuses the ask. To widen the serve grant, a person on the remote
+  engine restates `serve_scope` (R-1.18).
 
-## 9. Who acted, and the record (H) — and failure (I)
+## 9. Who acted, the record, and failure (H, I)
 
-- **R-9.1** Far's log names the actor `integration:<id>`, as every
-  integration move is named.
-- **R-9.2** Beside it, far's log entry carries `via`: `{"peer": <far's
-  name for near>, "principal", "seat", "acts_for", "sitting"}` from the
-  call's `caller` (R-2.4) — the four caller headers of spec-mcp-servers
-  § 5 as data. `waymark_history` on far shows it. It is near's word, not
-  proof: far trusts it only as far as it trusts near (§ 10).
-- **R-9.3** Near records the call on the sitting's served line as today
-  (tool, bytes, dropped bytes) with the peer's name; no row moved on
-  near, so near writes no row log.
-- **R-9.4** `why` crosses in `caller.why`, and far stores it on its log
-  entry as it stores a local `why`. Piece 4 reads where the MCP door
-  hands `why` to the router today and carries it from there.
-- **R-9.5** **Away**: R-2.10. **Timeout of a read**: 504 `peer-timeout`.
-- **R-9.6** **The ambiguous write.** Near timed out and far may have
-  applied it. `waymark10.client` rule 3 is the discipline: the key is
-  persisted before the first attempt and a retry reuses it.
-  - Near sends every forwarded write with an `Idempotency-Key`: the
-    caller's when it sent one, else one near mints.
-  - Near persists the key it sent, keyed by (principal, peer, method,
-    path, sha256 of the body), for 24 hours, in a small table
-    (`peer_attempt`), before it queues the call.
-  - A timed-out write answers 504 `peer-timeout` with `ambiguous: true`,
-    the key, and the sentence *"Far may have applied this. Send the same
-    call again: it carries the same key, and far replays the first
-    answer instead of acting twice."*
-  - The same call from the same principal within 24 hours finds the
-    persisted key and sends it, so far replays (`invoke.clj`: a present
-    key replays byte-identical). This holds for the MCP door too, whose
-    own `origin-key` is fresh per call: near's table, not the caller,
-    carries the key across the retry.
-- **R-9.7** Far's post of an answer that fails (near restarted) is
-  retried twice within the 30-second bound, then dropped; the call was
-  already a `peer-timeout` on near, and R-9.6 covers it.
-- **R-9.8** **Two revisions.** Far judges under its own law and code;
-  `basis` names far's law revision. Near interprets only hrefs, kind
-  names, problem shapes and the publication's `protocol`. A protocol
-  near does not speak is refused at publication (R-4.3), and the peer
-  keeps its last good mirror, marked by `refused`.
-- **R-9.9** **The 60-second clock.** Every signed request must be within
-  60 seconds of near's clock (relay R-2.4). A far whose clock drifts
-  gets a 401 that says so; its poller records it (R-2.11) and near's
-  peer reads `away`. Both engines must keep NTP time; the setup walk
-  checks the skew at `hello`.
+- **R-9.1** The log of the remote engine names the actor `peer:<id>`.
+- **R-9.2** Beside the actor, the log entry has `peer_caller`:
+  `{"peer": <the name of the local engine>, "principal", "seat",
+  "acts_for", "sitting"}`, from the `caller` of the call (R-2.4). These
+  are the four caller headers of spec-mcp-servers.md § 5 as data.
+  `waymark_history` shows it. It is the word of the local engine, not a
+  proof (§ 10). The key is not `via`: `via` already names the
+  integration that an outside member spoke through.
+- **R-9.3** The local engine records the call on the served line of
+  the sitting (tool, bytes, dropped bytes) with the peer name. No row
+  moved on the local engine, so it writes no row log.
+- **R-9.4** `why` goes in `caller.why`. The remote engine stores it on
+  the log entry as it stores a local `why` (`router/move-why`).
+- **R-9.5** **Away**: R-2.10. **Timeout of a read**: 504
+  `peer-timeout`.
+- **R-9.6** **The ambiguous write.** The local engine timed out, and
+  the remote engine possibly applied the write. The rule is rule 3 of
+  `waymark10.client`: persist the key before the first try, and use it
+  again on each retry.
+  - The local engine sends each forwarded write with an
+    `Idempotency-Key`: the key of the caller, or a key that it makes.
+  - It persists the key with (principal, peer, method, path, sha256 of
+    the body) for 24 hours, in a table (`peer_attempt`), before it
+    sends the call.
+  - A write that timed out answers 504 `peer-timeout` with
+    `ambiguous: true`, the key, and the sentence *"The remote engine
+    possibly applied this. Send the same call again: it carries the
+    same key, and the remote engine replays the first answer."*
+  - The same call from the same principal in 24 hours finds the key and
+    sends it. The remote engine then replays (`invoke.clj`). This is
+    also true for the MCP door: the table, not the caller, keeps the
+    key.
+- **R-9.7** When the serving engine cannot post an answer, it tries two
+  more times in the 30-second limit, then stops. R-9.6 covers the call.
+- **R-9.8** **Two revisions.** The remote engine judges under its own
+  law and code. The local engine reads only hrefs, kind names, problem
+  shapes and `protocol`. The local engine refuses a protocol that it
+  does not speak (R-4.3) and keeps the last good surface.
+- **R-9.9** **The clock.** Each signed request must be in 60 seconds
+  of the clock of the receiving engine (relay R-2.4). A drift gets a
+  401 that says so. The dialer records it (R-2.11). `hello` returns
+  `clock`, and the setup shows the drift.
 
-## 10. Safety (J)
+## 10. Safety and the shared engine (J)
 
-- **R-10.1** **What near can do to far**: exactly what far's grant for
-  the integration admits, judged by far. Far's owner sees every move in
-  far's log under `integration:<id>`, with `via`; `pause` stops every
-  forward at once (the poller stops, near reads `away`), and `retire`
-  revokes the grant.
-- **R-10.2** Near's operator controls near, and so controls what `via`
-  says. Far's owner should grant near only what they would grant
-  near's operator.
-- **R-10.3** **What far can do to near**: publish a document and answer
-  requests. Far's text — summaries, prose, refusals, consequence
-  sentences, remedies, tool descriptions — is data that near's agents
-  read, and a far that is compromised can write instructions into it.
-  What limits it:
-  - Far never widens a near grant: near's grants are judged by near's
-    guards, approved by near's people (R-8.6).
-  - Far adds no tool: the MCP tool list is near's fixed list.
-  - Far's hrefs land only under its own mount (R-6.2), so a document
-    cannot steer a near client to a near route.
-  - Every far kind and power carries `peer`, and near's MCP instructions
-    say that a `peer` entry's text is the peer's, not this engine's.
-  - A seat holds only the far scope its grant names (R-8.3).
+- **R-10.1** **What the local engine can do to the remote engine**: the
+  serve grant permits it, and the remote engine judges it. The remote
+  owner sees each move in the log under `peer:<id>`, with
+  `peer_caller`. `pause` stops each forward at once. `retire` revokes
+  the grant.
+- **R-10.2** The operator of the local engine controls what
+  `peer_caller` says. A remote owner must grant a peer only what the
+  owner gives the operator of the local engine.
+- **R-10.3** **What the remote engine can do to the local engine**:
+  publish a document and answer requests. Its text (summaries, prose,
+  refusals, consequences, remedies, tool descriptions) is data that
+  local agents read. A compromised remote engine can write instructions
+  into it. These limits apply:
+  - The remote engine never widens a local grant. Local guards and local
+    persons decide each local grant (R-8.6).
+  - The remote engine adds no tool. The MCP tool list is fixed.
+  - A remote href goes only under its mount (R-6.2).
+  - Each remote kind and power has `peer`. The MCP instructions of the
+    local engine say that the text of a `peer` entry is the peer's.
+  - A seat holds only the remote scope that its grant names (R-8.3).
 - **R-10.4** **Secrets do not cross**: no credential header (R-2.6), no
-  secret value (far projects its secret fields as it does for any
-  principal), and far's private key stays in far's secret row.
-- **R-10.5** **What near stores of far's**: the mirrored surface on the
-  peer row, and the attempt keys of R-9.6. No row, no answer, no
-  document is cached.
-- **R-10.6** **The owner rule** (D-7). A forward is admitted when the
-  caller's grant names the far kind *and* one of: the caller is the
-  peer's `owner`; the caller acts for the owner (a seat whose grant was
-  minted for the owner, a delegate of the owner, an agent whose
-  `X-Waymark-Acts-For` is the owner); or the peer's `audience` is
-  `engine`. Otherwise near answers as if the kind were absent, since an
-  ungranted kind is absent. Setting `audience: engine` is a confirm door
-  whose consequence names it: *"Anyone this engine grants these kinds
-  may act on the peer as you."*
+  secret value, and no private key.
+- **R-10.5** **What the local engine stores**: the surface on the peer
+  row, the attempt keys (R-9.6), the cursor (R-14.7), the event frames
+  until their wake runs (R-14.10), and the stored queries of § 14.3. It
+  stores no remote row and no remote answer.
+- **R-10.6** **The owner rule** (D-7). The local engine admits a forward
+  when the grant of the caller names the remote kind, *and* one of these
+  is true: the caller is the `owner`; the caller acts for the owner (a
+  seat whose grant was made for the owner, a delegate of the owner, an
+  agent whose `X-Waymark-Acts-For` is the owner); `audience` is
+  `engine`. If none is true, the local engine answers as if the kind is
+  absent. To set `audience: engine` needs a confirm. The consequence is
+  *"Each caller that this engine grants these kinds can act on the peer
+  as you."*
+- **R-10.7** **Who can add a peer.** On a shared engine, each member
+  can create a peer. No administrator is necessary. The member is the
+  `owner`. A member can have at most **5** peers that are not retired.
+  The engine setting `peering.per_member` changes the number. Peers
+  with `audience: engine` count against `peering.engine_limit`
+  (default **20**), not against the member. The name rule is D-16: the
+  guard `peer-name-is-free` refuses a name that is in use. Its remedy
+  proposes `<member handle>_<name>`.
+- **R-10.8** **The serve part of a member's peer.** The hosted engine
+  can serve the laptop of a member. The serve grant must not be wider
+  than the grant of the owner:
+  - At `approve`, the guard `serve-scope-within-owner` refuses a
+    `serve_scope` that the grant of the owner does not permit. The owner
+    approves it (D-18). An agent of the owner proposes it, held for the
+    owner's tap.
+  - At each request, the serving engine judges the call as `peer:<id>`
+    under the serve grant, *and* under the current grant of the owner.
+    The call must pass the two. Thus a member who loses a permission
+    takes it away from the peer at once. The two judgments are on one
+    engine, so they are one policy layer.
+  - A peer with `audience: engine` has the decider `:four-eyes`. An
+    administrator who did not create it approves it.
+- **R-10.9** **What an administrator can do to a member's peer.** An
+  administrator can read the row (not the secret). An administrator can
+  `pause` it and `retire` it. An administrator cannot restate it, use
+  it, or change its `audience`. A pause by an administrator stays until
+  an administrator resumes it; the owner cannot resume it. The row
+  records who paused it in `paused_by`.
+- **R-10.10** **The later case: a team peer.** A third value of
+  `audience`, `team`, is a later case. These rules keep it possible:
+  the owner rule is one function, `admits?(peer, caller)`, with one
+  branch for each value; `owner` stays one principal; the serve bound
+  of R-10.8 is a function of the peer, so a team value can bound by the
+  grant of the team; the listen set (§ 14.1) is for each peer, not for
+  each caller. The value `team` will add one field, `audience_team`.
 
-## 11. Both directions, and no chains (K)
+## 11. Two directions and more than two engines (K)
 
-- **R-11.1** Two engines may peer each other (D-10), each direction its
-  own `peer` row on one side and `integration` row on the other.
-- **R-11.2** **No chain.** A far publishes only its own kinds and
-  powers, never the ones it mounts. Enforced twice:
-  - Far builds its publication from its own registry and power rows,
-    never from its peers' mirrors.
-  - Near refuses a publication that names any `~` kind, domain, token or
-    tool (R-4.3).
-- **R-11.3** A forwarded request whose path is under `/api/-/via/` is
-  refused by far with 404: an integration principal never reaches far's
-  own peers. So the hosted engine reading the laptop, and the laptop
-  reading the hosted engine, never become the hosted engine reading
-  itself.
+- **R-11.1** Two engines can peer with each other (D-10). Each engine
+  has one `peer` row for the other, with the mount part and the serve
+  part on.
+- **R-11.2** **No chain** (D-14). An engine publishes only its own kinds
+  and powers. It never publishes the kinds that it mounts. Two rules
+  enforce this:
+  - The serving engine makes its publication from its own registry and
+    power rows, never from the surfaces of its peers.
+  - The local engine refuses a publication that names a `~` kind,
+    domain, token or tool (R-4.3).
+- **R-11.3** The serving engine refuses with 404 a forwarded request
+  whose path is under `/api/-/via/`. A peer principal never gets to the
+  peers of the serving engine. Thus the hosted engine never reads
+  itself through the laptop.
+- **R-11.4** *The principle.* A remote kind is a kind. Thus an engine
+  can, in principle, serve a remote kind to its peers. This is a chain.
+  The principle permits it. Trust does not.
+- **R-11.5** *Trust.* Engine C gave a grant to its peer B. The grant
+  is for B and the owner of B. Engine C gave no grant to the peers of
+  B. A chain from A through B to C makes the grant of C transitive. No
+  grant in Waymark is transitive. A delegate cannot delegate further
+  unless the grant says so.
+- **R-11.6** *The test case* (Colton's future case). Many members
+  connect personal peers to one hosted engine. Member 1 has laptop L1.
+  Member 2 has laptop L2. The hosted engine mounts L2. L1 mounts the
+  hosted engine. With chains, the hosted engine publishes `l2~ticket`
+  to L1. The owner rule of the hosted engine refuses the forward,
+  because `peer:L1` acts for member 1, not for member 2. But a peer
+  with `audience: engine`, for example a build server, is then open to
+  L1 through the hosted engine. The build server granted the hosted
+  engine, not the laptops of its members. With no chains, L1 never sees
+  the peers of the hosted engine.
+- **R-11.7** *The seam for option (b).* If the owner chooses chains
+  later, these parts make them possible with no new build: the grammar
+  keeps names with more than one `~` (R-3.5); a serve part gets a flag
+  `republish` that is off by default and needs a confirm; the path
+  `a~b~ticket` refuses a name that is twice in the path, so a loop
+  cannot occur; the forward adds the path to `peer_caller`.
 
 ## 12. The web UI (L)
 
-- **R-12.1** The first version is MCP and the HTTP API (D-9). Near's UI
-  skips every kind, domain and decision whose name contains `~`, and the
-  `peer` row's own page shows the mirrored surface for the person who
-  set it up.
+- **R-12.1** *The kind source.* The UI reads each kind through one
+  interface with two implementations. The local source reads the
+  declaration in the process, as now. The remote source reads the
+  published `resources` and the forwarded schema. Each page, form,
+  queue and nav entry uses the interface, not the declaration.
+- **R-12.2** *Nav.* Each peer that the person can use has one section,
+  under its peer name, with its domains. The section shows `connected`
+  or `away` and `seen_at`.
+- **R-12.3** *Lists and rows.* A list page of a remote kind is a
+  forwarded query. A row page is a forwarded envelope. The forms come
+  from the input schemas in the envelope. A confirm door shows the
+  consequence of the remote engine.
+- **R-12.4** *Away.* A page of an away peer shows a banner with
+  `seen_at` and no stale data. The local engine keeps no copy to show.
+- **R-12.5** *Text.* Each remote page shows the peer name next to the
+  title. Remote prose shows as text, never as HTML that the local
+  engine runs.
+- **R-12.6** *The MCP App* (`waymark_show`) renders the same pages, so
+  it gets remote kinds with the UI.
+- **R-12.7** The page of the `peer` row shows the surface, the two
+  parts, the link state, `refused`, and the pairing code at creation.
 
-## 13. The relay and localfire (M), and the tool table
+## 13. The relay, localfire, and the tables (M)
 
-- **R-13.1** With an engine on the laptop, a person's local door servers
-  are ordinary `mcp_server` rows there, and reach the hosted engine as
-  far's powers. The `relay` transport is still for a door server on a
-  network the engine cannot reach where no engine runs — a single box on
-  a home network — and localfire's relay mode (1eda6396) is for a laptop
-  that runs door servers and no engine. Neither is retired by peering.
-- **R-13.2** Fires are unchanged: a near seat still fires through a pull
-  runner link. Peering carries requests, not fires; a far seat is far's
-  and fires on far.
+- **R-13.1** With an engine on the laptop, the door servers of a person
+  are `mcp_server` rows on the laptop. They get to the hosted engine as
+  remote powers. The `relay` kind is still for a door server on a
+  network that the engine cannot reach, where no engine runs. Localfire's
+  relay mode (1eda6396) is for a laptop with door servers and no engine.
+  Peering retires neither of them.
+- **R-13.2** Fires do not change. A local seat fires through a pull
+  runner link. Peering carries requests, not fires. A remote seat is of
+  the remote engine and fires there.
+- **R-13.3** A relay and a peer use the same signed outbound link: the
+  same signature check (R-2.1), the same queue (R-2.8) and the same long
+  poll.
+- **R-13.4** *Is a relay a peer that serves only doors?* In form, yes:
+  its other end publishes only tools. In principle, no. On a peering,
+  the remote engine judges each call: its grant, its guards and its
+  held calls. On a relay, nothing judges at the other end. The local
+  engine judges each call through its own power door and its own
+  `mcp_server` rows. The two kinds put the judgment in different places.
+- **R-13.5** Thus `relay` and `peer` stay two kinds (D-15). They share
+  functions, not rows.
+- **R-13.6** *Can one link carry the two types of traffic?* On the
+  wire, yes. The call has `type` (R-2.4). Protocol 1 sends `request`
+  only. A later protocol can add `door` for relay calls. In principle,
+  it is not necessary: an engine on the laptop already makes its door
+  servers into remote powers (R-13.1). The type field is the seam.
 
-Every MCP tool against a far kind:
+**The MCP tools on a remote kind:**
 
-| Tool | Far kind | Why |
+| Tool | Remote kind | Why |
 |---|---|---|
-| `waymark_discover` | answered by near | the merged mirror (§ 4); no round trip |
-| `waymark_schema` | forwarded | far's schema and doors, rewritten (R-5.3) |
-| `waymark_query` | forwarded | far's rows, far's filters (R-5.4) |
+| `waymark_discover` | the local engine answers | the merged surface (§ 4); no round trip |
+| `waymark_schema` | forwarded | the remote schema and doors, rewritten (R-5.3) |
+| `waymark_query` | forwarded | remote rows, remote filters (R-5.4) |
 | `waymark_get` | forwarded | envelope, summary and export (R-5.4) |
-| `waymark_invoke` | forwarded | far judges; dry_run, confirm, warnings, bulk and `at` cross (R-5.5); `as` refused |
-| `waymark_pursue` | answered by near, each step forwarded | the walk is near's; every step is far's invoke (R-5.6) |
-| `waymark_history` | forwarded | far's log, with `via` (R-5.7) |
-| `waymark_in_flight` | forwarded with `kind`; near only without | no fan-out in the first version (R-5.8, § 14) |
-| `waymark_held` | near only | watches and cues are near's rows (R-7.6, § 14) |
-| `waymark_show` | later | the MCP App renders near's UI, which skips far kinds (§ 12) |
-| `waymark_resolve` | forwarded | a query with an `:in` filter on far's field (R-5.4) |
-| `waymark_powers` | answered by near | far's mirrored powers, merged (R-7.2) |
-| `waymark_power` | forwarded | far's power door judges and holds (R-7.3) |
-| `waymark_sit` | refused | seats are an engine's own; a far seat is sat on far |
+| `waymark_invoke` | forwarded | the remote engine judges; dry_run, confirm, warnings, bulk and `at` cross (R-5.5); `as` refused |
+| `waymark_pursue` | the local engine walks; each step forwarded | (R-5.6) |
+| `waymark_history` | forwarded | the remote log, with `peer_caller` (R-5.7) |
+| `waymark_in_flight` | forwarded with `kind`; fan-out without | (R-5.8, § 14.4) |
+| `waymark_held` | local cues, and a fan-out | (§ 14.4) |
+| `waymark_show` | the UI with its kind source | (R-12.6) |
+| `waymark_resolve` | forwarded | a query with an `:in` filter (R-5.4) |
+| `waymark_powers` | the local engine answers | published powers, merged (R-7.2) |
+| `waymark_power` | forwarded | the remote power door judges and holds (R-7.3) |
+| `waymark_sit` | refused | a seat is of one engine; sit a remote seat on the remote engine |
 
-## 14. Not in the first version (N)
+**The engine features on a remote kind.** Each row gives one of three
+answers: *forward* (the forward does it without a change), a section
+(a mechanism in this document does it), or *not possible* (with the
+reason).
 
-- **A near row that refs a far row** (a ticket blocked by a far ticket).
-  A guard that reads a far row would make a near judgment wait on far
-  and fail when far is away. It would take: a ref type that names a
-  peer, a read that may answer *unknown*, and a guard rule for unknown.
-- **Subscriptions and seat wakes on far's log.** Near's watches and
-  wakes read near's log. It would take far publishing its transition
-  frames (`/api/-/live`) over the long poll's reverse leg, and near
-  keeping a cursor per peer.
-- **Dashboards and saved views over far kinds.** They are near rows
-  whose `where` near evaluates; near holds no far rows. It would take a
-  view that is a stored forwarded query, answered live.
-- **Narrowing on a far kind in a near grant** (D-5 (a)). It would take
-  far accepting a narrowing it did not write, which is a second policy
-  layer; the better road is a far-side grant per near principal.
-- **Notifiers and jobs** over far kinds: both are near's machinery
-  reading near's log and rows.
-- **`waymark_in_flight` and `waymark_held` across peers**: a fan-out to
-  every connected peer, merged and marked, with a bound per peer.
-- **The web UI** (D-9).
+| Feature | Answer |
+|---|---|
+| Subscriptions | § 14.1: the listen set and the event leg. A subscription on `laptop~ticket` adds its kind and actions to the listen set; a frame wakes it. |
+| Seat wakes | § 14.1: a seat `woken_by` a remote action adds it to the listen set. |
+| Watches | § 14.3 and § 14.4: the cue of a watch is a stored query, answered live. |
+| Notice rules | § 14.1: a rule on a remote kind listens for its actions. |
+| Notifiers | § 14.1: a notifier reads the frame and the wake fields. It reads the row live when it needs more. |
+| Saved views | § 14.3: a stored query on the local engine. |
+| Dashboards | § 14.3: each tile is a stored query; tiles of an away peer show `away`. |
+| Refs: `blocked_by`, `parent`, each `x-ref` | § 14.2: tri-state read; `unknown` while away. |
+| Judgments and verdicts | forward: the remote engine judges; `basis`, `judgment` and `waiting_on` come back. A local guard over a remote row: § 14.2. |
+| Promises and their query checks | § 14.3: a check on a remote kind is a stored query. A promise on remote transitions: § 14.1. |
+| Measures | § 14.3: a measure over a remote kind counts with `rows=none`; the samples are local rows. |
+| Scheduled actions | forward for `at` on a remote invoke (R-5.5). A local scheduled action that targets a remote kind: § 14.2 (its validity reads the row; `unknown` skips it after its grace). |
+| Jobs | § 14.1 and § 14.3: a job reads frames or runs stored queries. |
+| Quests | § 14.1: a quest step on a remote kind listens for the action. |
+| Walkthroughs | § 14.1, as quests. |
+| Invitations | forward when the serve scope names `invitation`: the invitation is a row of the remote engine, and its guards judge `peer:<id>`. A person-only wall refuses the peer. To invite a person to a remote engine through a peer is thus not possible in principle: membership is the decision of a remote person. |
+| in_flight | § 14.4: fan-out. |
+| held | § 14.4: fan-out. |
+| history | forward (R-5.7). |
+| Grant narrowing | § 14.5: on the remote engine. On the local engine, not possible in principle: the local engine holds no remote row to filter (R-8.2). |
+| Web UI | § 12. |
+
+## 14. The parts that the first revision did not design (N)
+
+Each part is designed here as requirements. No part stays out because
+of effort.
+
+### 14.1 Events between peers
+
+Waymark makes many events. A peer must not get each event of the other
+engine. The design filters at the source.
+
+- **R-14.1** *The listen set.* The local engine calculates, for each
+  peer, the set of `{kind, actions, fields}` that it listens for. Each
+  local feature that can wake on a remote kind adds to it: live
+  subscriptions, seat `woken_by`, notice rules, notifiers, promises,
+  jobs, quests and walkthroughs, and the refs of § 14.2. `actions` is a
+  list of action names, or `*`.
+- **R-14.2** One function, `listen-set`, calculates it. Each feature
+  registers a contributor. The function runs when a contributing row
+  changes, and at boot.
+- **R-14.3** The local engine sends the listen set with
+  `PUT /api/-/peers/{id}/listen` `{"set": […], "hash"}`. It sends it
+  only when the hash changes, at most one time each 10 seconds. The set
+  has at most 500 entries; the remote engine refuses a larger set with
+  413.
+- **R-14.4** The serving engine stores the listen set on its peer row
+  (`listen`, engine-written, not logged). It sends a transition only
+  when its kind and action are in the set *and* the serve grant permits
+  `peer:<id>` to read the row, after the narrowings of § 14.5. It never
+  sends the full stream (`/api/-/events`).
+- **R-14.5** *The frame.* One transition is one frame:
+
+  ```json
+  {"seq": 88121, "kind": "ticket", "id": "7d1e…", "action": "complete",
+   "from": "open", "to": "done", "at": "2026-12-05T09:01:02Z",
+   "version": "v13", "wake": {"priority": 1}}
+  ```
+
+  `seq` is the log sequence of the serving engine. `wake` has only the
+  fields that a local contributor named in `fields`, at most 8 fields
+  and 256 bytes. A frame is at most 512 bytes.
+- **R-14.6** *Batches.* The serving engine sends frames in batches of
+  at most 100 frames, or after 1 second, whichever is first. In poll
+  mode it sends `POST /api/-/peers/{id}/events`. In direct mode the
+  local engine long-polls
+  `GET /api/-/peers/{id}/events?after=<seq>&wait=30`. This is the
+  reverse leg that protocol 1 reserves.
+- **R-14.7** *The cursor.* The local engine keeps one cursor for each
+  peer: the last `seq` that it stored. It acknowledges the cursor in
+  the next request. The serving engine keeps the acknowledged cursor on
+  its peer row (`cursor`, engine-written, not logged).
+- **R-14.8** *After an absence.* When the link comes back, the serving
+  engine replays from the cursor. The replay limit is **10 000** frames
+  or **24 hours**, whichever is first. After the limit, it sends one gap
+  mark: `{"gap": {"from": <seq>, "to": <seq>, "kinds": […]}}`.
+- **R-14.9** *After a gap.* The local engine reads the rows again. For
+  each contributor on a kind in the gap, it runs the catch-up of that
+  contributor: a forwarded query with `updated_after` the time of the
+  cursor. A subscription then wakes one time with `resync: true`, not
+  one time for each lost transition.
+- **R-14.10** *What the local engine stores.* It stores a frame in
+  `peer_event` until the wake runs, then deletes it. It stores no other
+  data of the frame. A frame with no contributor is not stored.
+- **R-14.11** *Back-pressure, remote to local.* When `peer_event` has
+  more than **5 000** frames for one peer, the local engine answers 429
+  with `Retry-After`. The serving engine then stops sending and keeps
+  its cursor. No frame is lost. A lag over the replay limit becomes a
+  gap (R-14.8).
+- **R-14.12** *Back-pressure, local to remote.* The serving engine
+  sends at most **60** batches each minute for each peer. It sends at
+  most **8** batches at the same time over all peers. A peer that is
+  behind gets the next batch after the others.
+- **R-14.13** *The cost.* The remote engine makes N transitions each
+  minute. A frame is at most 512 bytes. A batch adds about 600 bytes
+  of signed headers.
+  - The local engine listens for nothing: no frame. Direct mode costs
+    two empty long polls each minute, about 1.2 KB, for each value of N.
+    Poll mode costs nothing more than the call poll.
+  - The local engine listens for one kind with share f of the
+    transitions: f·N frames, at most f·N·512 bytes, in at most 60
+    batches. Example: N = 1 000, f = 0.05: 50 frames, at most 26 KB
+    each minute.
+  - The local engine listens for all permitted kinds with share p:
+    p·N frames. Example: N = 1 000, p = 1: at most 512 KB each minute,
+    about 8.5 KB each second, in at most 60 batches.
+  - R-14.12 limits each case to at most 6 000 frames each minute for
+    each peer. Above that, the lag grows, and R-14.8 applies.
+
+### 14.2 Refs between engines
+
+- **R-14.14** A local field with an `x-ref` can name a remote kind:
+  `blocked_by: ["laptop~ticket:7d1e…"]`. The guard
+  `names-a-row-that-stands` reads the remote row through the forward,
+  as the caller, at write time. The ref must be visible to the caller.
+- **R-14.15** *The read.* A guard reads a remote ref through one
+  function, `ref-state`, with a limit of **5 seconds**. It answers one
+  of three values:
+  - `known`, with the state and the version;
+  - `gone`: the remote engine answered 404, or the row is out of the
+    grant (the remote engine answers the two in the same way);
+  - `unknown`: the peer is away, or the read timed out.
+- **R-14.16** *A guard and `unknown`* (D-17). A guard that reads a ref
+  declares `:on-unknown`: `:refuse` (the default) or `:warn`. A refusal
+  names the remedy *"Try again when laptop is connected."* A warning is
+  advisory; `acknowledge_warnings` lets the caller go on. Example:
+  `the-blockers-are-open-and-not-itself` declares `:warn`, because to
+  block is safe. A guard that permits `unblock` or `complete` keeps
+  `:refuse`.
+- **R-14.17** *Changes to the remote row.* The ref adds its kind and
+  its actions to the listen set (R-14.1). A frame on the row wakes the
+  local subscriptions on it. Example: a subscription hears `complete`
+  on `laptop~ticket` and unblocks the local ticket.
+- **R-14.18** *A deleted row.* The serving engine sends a frame with
+  `"action": "-delete"` for a deleted row of a listened kind. The local
+  ref then reads `gone`.
+- **R-14.19** *A row that goes out of the grant.* When the serve grant
+  becomes narrower, the serving engine sends a `regrant` frame for each
+  listened kind. The local engine reads its refs of that kind again. A
+  ref that reads `gone` stays in the field as text. The row page shows
+  *"gone from laptop"*. The owner of the row gets a cue in `held`.
+- **R-14.20** `parent` on a remote kind follows the same rules. A
+  local child of a remote parent is permitted. A remote child of a
+  local parent is a row of the remote engine, and its rules apply.
+
+### 14.3 Views, dashboards, and stored queries
+
+- **R-14.21** A saved view on a remote kind is a *stored query*: a
+  local row with `{kind, filter, sort, fields}`. The local engine checks
+  the filter keys and sort keys against the published `filters` at
+  save time.
+- **R-14.22** The remote engine answers each stored query live, through
+  the forward, as the viewer. The local engine keeps no result.
+- **R-14.23** A dashboard tile on a remote kind is a stored query. The
+  local engine runs the tiles of each peer in parallel, each with a
+  limit of 5 seconds. A count tile uses `rows=none`. A tile of an away
+  peer shows `away` and `seen_at`.
+- **R-14.24** A promise check, a measure and a watch cue on a remote
+  kind are stored queries. A measure stores its samples as local rows.
+  A check that gets `unknown` records `unknown`, not a failure.
+- **R-14.25** When the published `filters` of a kind change and a
+  stored query names a filter that is gone, the stored query answers a
+  refusal that names the filter. The local engine shows it on the
+  view.
+
+### 14.4 in_flight and held between peers
+
+- **R-14.26** `waymark_in_flight` without `kind` answers the local rows
+  and a fan-out. The local engine sends the forwarded in-flight request
+  to each connected peer that the caller can use, in parallel, with the
+  filters of the caller (`domain` and `holder` with the prefix
+  removed).
+- **R-14.27** *Limits.* Each peer gets **3 seconds** and **100 rows**.
+  At most **8** peers are asked at the same time.
+- **R-14.28** *The answer.* Each remote row has `peer`. Each remote
+  holder has the prefix (`laptop~code-seat`). The answer has `peers`:
+  `{"answered": […], "away": […], "timed_out": […], "truncated":
+  […]}`. It names each peer that did not answer.
+- **R-14.29** `waymark_held` answers the local cues and a fan-out with
+  the same limits. For each peer, the local engine asks for the held
+  calls of `peer:<id>` whose `peer_caller.principal` is the caller. A
+  watch whose cue is a stored query on a remote kind runs that query.
+
+### 14.5 Narrowing (D-5)
+
+- **R-14.30** The serving engine holds the narrowings, on the serve part
+  of its peer row: `narrowings`, a list of `{caller, scope}`. `caller`
+  matches `peer_caller.principal` or `peer_caller.acts_for`. `scope` is
+  a scope with `ids`, `filter`, `fields` and `in_domain`, as on a
+  local grant.
+- **R-14.31** A person on the serving engine writes them with
+  `restate`. Each `scope` must be within `serve_scope`. A narrowing
+  never widens. Thus a change of narrowings never moves the row to
+  `proposed`.
+- **R-14.32** At each request, the serving engine finds the narrowing
+  that matches the caller and judges the call under the serve grant
+  narrowed by it. With no match, the serve grant applies whole.
+- **R-14.33** *One policy layer.* The serving engine writes each
+  narrowing and enforces it. The local engine writes no narrowing on a
+  remote kind (R-8.2).
+- **R-14.34** *The limit of trust.* `peer_caller` is the word of the
+  local engine (R-10.2). A dishonest local engine can name a caller
+  with a wider narrowing. It cannot go past the serve grant. Thus a
+  narrowing protects against mistakes of an honest local engine, not
+  against a hostile one. The serve grant protects against a hostile
+  one.
 
 ## 15. The build plan (O)
 
-Each piece is one pull request with its own done-when. Two engines on
-one machine (two engines in one test JVM, far driving near through
-`waymark10.client`'s `:handler`) is the harness from piece 1 on.
+Each piece is one pull request with its own done-when. The pieces are
+in the sequence of their dependencies. The harness from piece 3 on is
+two engines in one test JVM, each driving the other through the
+`:handler` option of `waymark10.client`.
 
-1. **The smallest proof: near lists one far kind.**
-   `peer` kind (§ 1.1) with create, restate, retire, restore; the signed
-   check generalized (R-2.1); `hello` and `PUT surface` (R-2.2, R-2.3,
-   R-4.1, R-4.3); the merge into well-known for an unscoped caller
-   (R-4.5, R-4.7). The test publishes by hand-signed requests.
-   Files: `server/peers.clj` (new), `server/routes/peers.clj` (new),
-   `server/routes/relays.clj` (extract the check), `server/router.clj`
-   (one call in `well-known`), `modules.clj` (enrol beside `relay`),
-   `test/waymark10/peers_test.clj` (new).
-   *Done when* near's `/api/.well-known/waymark` lists `laptop~ticket`
-   with its rewritten href and `peer.state` `connected`, and `away` a
-   minute later.
-2. **Far dials out.** The integration's peering fields, the key pair,
-   person-set `scope_wanted` (§ 1.2); far's poller (R-2.11) publishing
-   on connect and on a moved hash.
-   Files: `server/integrations.clj`, `server/peering/far.clj` (new),
-   `test/waymark10/peering_far_test.clj` (new).
-   *Done when* two engines, set up by the walk of R-1.16, show far's
-   kinds in near's discovery with no hand-signed request.
-3. **Reads.** The mount `/api/-/via/{peer}/` (R-5.1, R-5.2); the queue
-   reused and the forward (R-2.4 to R-2.10); the rewrite (§ 6); sight by
-   the near grant (R-4.4, R-8.1 to R-8.4); the owner rule (R-10.6).
+1. **The shared approval part.** The `:outside-principal` key and its
+   expansion (§ 1.3). `integration` declared through it (R-1.22).
+   Files: `resource.clj` (the expansion), `server/integrations.clj`,
+   `test/waymark10/outside_principal_test.clj` (new).
+   *Done when* the normalized declaration of `integration` is equal
+   before and after (R-1.23) and the integration tests pass with no
+   change.
+2. **The outside principal registry.** `outside-principal?` and the
+   registry of prefixes; the guards of R-1.25; a check of each line of
+   R-1.24. Files: `server/integrations.clj`,
+   `server/outside_principal.clj` (new).
+   *Done when* a principal `peer:x` cannot propose or approve an
+   integration, and `stale-caller?` still refuses it.
+3. **The `peer` kind and the pairing.** The kind (§ 1.1, § 1.2) with
+   its key pair, the pairing code and `pair` (R-1.27 to R-1.30), the
+   general signature check (R-2.1), `hello` (R-2.2), and `rotate`
+   (R-1.31). Files: `server/peers.clj` (new),
+   `server/routes/peers.clj` (new), `server/routes/relays.clj`,
+   `modules.clj`, `test/waymark10/peers_test.clj` (new).
+   *Done when* two engines pair in the two steps of R-1.32, each row
+   reads `connected`, and a rotate completes with no person on the
+   other engine.
+4. **The surface.** The publication, the hash and its exclusions, the
+   `publish` move, the rate limit and the dark doors (R-4.1 to R-4.13);
+   the merge into discovery. Files: `server/peer_surface.clj` (new),
+   `server/router.clj` (one call), `server/peering/remote.clj` (new;
+   the serving side, which the first revision named `far.clj`),
+   `test/waymark10/peering_remote_test.clj` (new; the first revision
+   named it `peering_far_test.clj`).
+   *Done when* the local discovery lists `laptop~ticket`, a power that
+   goes dark ten times makes no publication and no log entry, and a
+   changed surface is one logged move.
+5. **Reads.** The mount (R-5.1, R-5.2); the two modes of the link
+   (R-2.4 to R-2.13); the rewrite (§ 6); sight by the local grant (§ 8);
+   the owner rule, the member limits, the name rule and the admin
+   doors (R-10.6 to R-10.9); the serve bound (R-10.8).
    Files: `server/peer_calls.clj` (new), `server/routes/peers.clj`,
-   `server/peering/far.clj`, `server/grants.clj`, `server/discover.clj`.
-   *Done when* a scoped MCP session's `waymark_schema`, `waymark_query`,
-   `waymark_get` and `waymark_history` on `laptop~ticket` answer far's
-   rows, a session without the scope finds the kind absent, and a read
-   while far is away answers `peer-away`.
-4. **Writes.** Invoke with dry_run, confirm, warnings, fences, bulk and
-   `at` (R-5.5); pursue (R-5.6); `via` and `why` on far's log (R-9.1 to
-   R-9.4); the ambiguous write and `peer_attempt` (R-9.6, R-9.7).
-   Files: `server/peer_calls.clj`, `server/peering/far.clj`, the log
-   writer that stores `why`, a migration for `peer_attempt`.
-   *Done when* a far guard's refusal with a remedy reaches the near
-   caller rewritten, a confirm door refuses without far's sentence and
-   runs with it, and a write whose answer is dropped replays on retry
-   instead of acting twice.
-5. **Powers.** Far's HTTP power routes (R-7.1); the merge into
-   `waymark_powers` (R-7.2); the `~` split before `resolve-tool` (R-3.3);
-   the forward (R-7.3); the held answer (R-7.4 to R-7.6).
-   Files: `server/routes/powers.clj` (new), `server/mcp/gate.clj`,
-   `server/mcp_servers.clj`, `server/peer_calls.clj`.
-   *Done when* `waymark_power` on `laptop~emila__read` answers far's
-   tool, and on a `person` power answers `held` with a held call a
-   person allows on far and the near caller then reads as `done`.
-6. **Both directions, the shared engine, and the notes.** Mutual
-   peering with the chain refusals (§ 11); `audience: engine` (R-10.6);
-   the UI skip (R-12.1); near's MCP instructions on peer text (R-10.3);
-   `docs/agent-notes.md` and the vocabulary.
-   Files: `server/peers.clj`, `server/peering/far.clj`, the UI's nav
-   reader, `server/mcp/surface.clj`, docs.
-   *Done when* two engines peer each other, neither lists the other's
-   mounts, and a non-owner on a shared near is refused a far kind until
-   the owner sets `audience: engine`.
+   `server/peering/remote.clj`, `server/grants.clj`,
+   `server/discover.clj`.
+   *Done when* `waymark_schema`, `waymark_query`, `waymark_get` and
+   `waymark_history` on `laptop~ticket` answer remote rows in each
+   mode; a caller without the scope finds the kind absent; a second
+   member is refused the peer of the first.
+6. **Writes.** Invoke with dry_run, confirm, warnings, fences, bulk and
+   `at` (R-5.5); pursue (R-5.6); `peer_caller` and `why` on the remote
+   log (R-9.1 to R-9.4); the ambiguous write and `peer_attempt` (R-9.6,
+   R-9.7). Files: `server/peer_calls.clj`, `server/peering/remote.clj`,
+   `server/invoke/rows.clj`, a migration for `peer_attempt`.
+   *Done when* a remote refusal with a remedy gets to the local caller
+   rewritten, a confirm door refuses without the remote sentence and
+   runs with it, and a write with a lost answer replays.
+7. **Powers.** The HTTP power routes (R-7.1); the merge into
+   `waymark_powers` (R-7.2); the `~` split (R-3.3); the forward (R-7.3);
+   the held answer (R-7.4, R-7.5). Files: `server/routes/powers.clj`
+   (new), `server/mcp/gate.clj`, `server/mcp_servers.clj`,
+   `server/peer_calls.clj`. *Done when* `waymark_power` on
+   `laptop~emila__read` answers the remote tool, and a `person` power
+   answers `held`.
+8. **Events.** The listen set and its contributors, the frame, the
+   batches, the cursor, the replay and the gap, the back-pressure
+   (R-14.1 to R-14.13); subscriptions, seat wakes, notice rules,
+   notifiers, promises, jobs, quests and walkthroughs on remote kinds.
+   Files: `server/peering/events.clj` (new), `server/peering/remote.clj`,
+   a migration for `peer_event`, the contributor registration in each
+   feature. *Done when* a local subscription on `laptop~ticket` wakes on
+   a remote `complete`, a peer with an empty listen set gets no frame,
+   and a 25-hour absence ends in one gap and one `resync` wake.
+9. **Refs.** `ref-state` and the three answers, `:on-unknown` on ref
+   guards, the delete and regrant frames (R-14.14 to R-14.20).
+   *Done when* a local ticket blocked by a remote ticket unblocks when
+   the remote ticket completes, and `complete` refuses with the retry
+   remedy while the peer is away.
+10. **Stored queries.** Views, tiles, checks, measures and watch cues on
+    remote kinds (R-14.21 to R-14.25). *Done when* a dashboard with a
+    local and a remote tile shows the remote tile as `away` while the
+    peer is away.
+11. **The fan-out.** in_flight and held across peers (R-14.26 to
+    R-14.29), and the held call of R-7.6. *Done when* in_flight names
+    an away peer under `peers.away` and answers the local rows.
+12. **Narrowings.** R-14.30 to R-14.34 on the serving engine.
+    *Done when* a narrowing on one caller hides rows from that caller
+    only, and a narrowing wider than `serve_scope` is refused.
+13. **The UI.** The kind source (R-12.1), then the nav, lists, rows,
+    forms and the away banner (R-12.2 to R-12.7). This piece can split
+    into two pull requests: the kind source with the local source only,
+    then the remote source. *Done when* a person completes a remote
+    ticket from the UI of the local engine.
+14. **Notes.** The MCP instructions on peer text (R-10.3),
+    `docs/agent-notes.md` and the vocabulary.
+
+**The seams.** A seam lets a later piece land without a new build of an
+earlier piece.
+- Protocol 1 reserves the reverse leg of the long poll for events
+  (R-14.6). Piece 5 builds the leg with no frames. Piece 8 adds frames.
+- The call has `type` (R-2.4). A later protocol can carry relay calls
+  on the same link (R-13.6).
+- The grammar keeps names with more than one `~` (R-3.5, R-11.7). Chains
+  can land with no change to names.
+- `ref-state` answers three values from piece 9 on. A later guard uses
+  it with no change to the read.
+- The kind source of the UI has one interface (R-12.1). The remote
+  source lands with no change to the pages.
+- `listen-set` takes contributors (R-14.2). A new feature registers one
+  with no change to the event leg.
+- `admits?(peer, caller)` has one branch for each `audience` value
+  (R-10.10). The value `team` lands as one branch and one field.
+- `:outside-principal` takes its decider and its scope author as
+  parameters (R-1.16). A third outside kind uses the key with no change
+  to the expansion.
 
 ## 16. A worked example, on the wire
 
-Near is the hosted engine (`name: "kopsa"`). Far is the laptop engine,
-which near calls `laptop`; it serves `ticket`, and a door server `emila`
-whose `mail.send` power has approval `person`. Far's integration for
-near grants `ticket` (read, `complete`, `unblock`), `held_call` (read)
-and `mail.send`. On near, a seat's grant names `laptop~ticket` with
-`["complete"]` and `laptop~mail.send`. The peer's owner is the person
-the seat acts for. Bodies are trimmed to what matters; `…` marks a cut.
+The local engine is the hosted engine (`name: "kopsa"`). The remote
+engine is the laptop, which the hosted engine calls `laptop`. The
+laptop serves `ticket`, and a door server `emila` whose `mail.send`
+power has approval `person`. The serve scope of the laptop for the
+hosted engine grants `ticket` (read, `complete`, `unblock`),
+`held_call` (read) and `mail.send`. On the hosted engine, the grant of
+a seat names `laptop~ticket` with `["complete"]` and
+`laptop~mail.send`. The owner of the peer is the person that the seat
+acts for. The laptop dials (poll mode). The bodies are short; `…`
+marks a cut.
 
-**1. Far publishes** (far → near, signed):
+**1. The laptop publishes** (laptop to hosted, signed):
 
 ```http
 PUT /api/-/peers/5c0a…/surface
@@ -811,7 +1460,8 @@ Waymark-Relay-Signature: q3Vt…
 → 200 {"peer": "laptop", "outcome": "mirrored"}
 ```
 
-**2. The seat discovers** (`waymark_discover` → near's well-known):
+**2. The seat discovers** (`waymark_discover` reads the well-known
+document of the hosted engine):
 
 ```json
 {"name": "kopsa",
@@ -826,28 +1476,29 @@ Waymark-Relay-Signature: q3Vt…
                    "anchor": {"grant_id": "9333…"}, …}}}
 ```
 
-`laptop~held_call` is absent: far granted it, but the seat's near grant
-does not name it.
+`laptop~held_call` is absent. The laptop granted it, but the grant of
+the seat does not name it.
 
-**3. A query** (`waymark_query kind "laptop~ticket" filter {state: "open"}`).
-Near judges sight, then queues; far's long poll takes it:
+**3. A query** (`waymark_query kind "laptop~ticket" filter {state:
+"open"}`). The hosted engine judges sight, then queues the call. The
+long poll of the laptop takes it:
 
 ```http
-GET /api/-/peers/5c0a…/calls?wait=30          (far → near, signed)
+GET /api/-/peers/5c0a…/calls?wait=30          (laptop to hosted, signed)
 
-→ 200 {"calls": [{"id": "c-41", "method": "GET", "path": "/api/tickets",
-                  "query": "state=open", "headers": {"accept": "application/json"},
-                  "body": null,
+→ 200 {"calls": [{"id": "c-41", "type": "request", "method": "GET",
+                  "path": "/api/tickets", "query": "state=open",
+                  "headers": {"accept": "application/json"}, "body": null,
                   "caller": {"principal": "type=seat; id=02ee…",
                              "seat": "name=code-seat; id=02ee…",
                              "acts_for": "coljamkop", "sitting": "4bef…"}}]}
 ```
 
-Far runs `GET /api/tickets?state=open` through its router as
-`integration:77b2…` and posts:
+The laptop runs `GET /api/tickets?state=open` through its router as
+`peer:77b2…`. It judges the call under its serve grant, then posts:
 
 ```http
-POST /api/-/peers/5c0a…/calls/c-41             (far → near, signed)
+POST /api/-/peers/5c0a…/calls/c-41             (laptop to hosted, signed)
 
 {"status": 200, "headers": {"content-type": "application/json"},
  "body": "{\"items\": [{\"id\": \"7d1e…\", \"kind\": \"ticket\", \"state\": \"blocked\",
@@ -859,7 +1510,7 @@ POST /api/-/peers/5c0a…/calls/c-41             (far → near, signed)
 The seat reads the page rewritten: `"kind": "laptop~ticket"`,
 `"self": "/api/-/via/laptop/tickets/7d1e…"`.
 
-**4. An invoke far refuses with a remedy**
+**4. An invoke that the laptop refuses with a remedy**
 (`waymark_invoke kind "laptop~ticket" id "7d1e…" action "complete"`):
 
 ```http
@@ -867,35 +1518,100 @@ The seat reads the page rewritten: `"kind": "laptop~ticket"`,
           idempotency-key: peer/kopsa/0f3c…
           body {"close_reason": "Merged as PR #812."}
 
-(far posts) {"status": 422, "headers": {"content-type": "application/problem+json"},
-             "body": "{\"title\": \"Refused\", \"guard\": \"not-blocked\",
-                      \"detail\": \"A blocked ticket cannot complete.\",
-                      \"remedies\": [{\"door\": \"ticket.unblock\",
-                                     \"href\": \"/api/tickets/7d1e…/-/unblock\"}]}"}
+(laptop posts) {"status": 422, "headers": {"content-type": "application/problem+json"},
+                "body": "{\"title\": \"Refused\", \"guard\": \"not-blocked\",
+                         \"detail\": \"A blocked ticket cannot complete.\",
+                         \"remedies\": [{\"door\": \"ticket.unblock\",
+                                        \"href\": \"/api/tickets/7d1e…/-/unblock\"}]}"}
 ```
 
-The seat receives far's refusal as far wrote it, with the remedy
+The seat gets the refusal as the laptop wrote it. The remedy is
 rewritten to `laptop~ticket.unblock` at
-`/api/-/via/laptop/tickets/7d1e…/-/unblock`. Its grant names only
-`complete`, so `waymark_pursue` would stop at that door: near's grant
-for the seat, not far's, is what blocks it. Far's log records nothing,
-since nothing moved; a landed move would read actor
-`integration:77b2…`, `via {peer: "kopsa", principal: "type=seat;
-id=02ee…", …}`.
+`/api/-/via/laptop/tickets/7d1e…/-/unblock`. The grant of the seat
+names only `complete`. Thus `waymark_pursue` stops at that door: the
+local grant of the seat blocks it, not the serve grant. The log of the
+laptop records nothing, because nothing moved. A move that lands reads
+actor `peer:77b2…` and `peer_caller {peer: "kopsa", principal:
+"type=seat; id=02ee…", …}`.
 
-**5. A power far holds for a person**
+**5. A power that the laptop holds for a person**
 (`waymark_power tool "laptop~emila__send" arguments {to, text, why}`).
-Near splits at `~` (R-3.3), finds `emila__send` under
-`laptop~mail.send` in the mirror, sees the seat's grant admits it, and
-queues `POST /api/-/powers/emila__send`. Far's power door holds it and
-posts `{"status": 200, "body": "{\"held\": true, \"held_call\":
-\"a9e4…\", \"note\": \"waiting on a person's tap\"}"}`. The seat reads:
+The hosted engine splits at `~` (R-3.3). It finds `emila__send` under
+`laptop~mail.send` in the surface. The grant of the seat permits it.
+The hosted engine queues `POST /api/-/powers/emila__send`. The power
+door of the laptop holds the call and posts `{"status": 200, "body":
+"{\"held\": true, \"held_call\": \"a9e4…\", \"note\": \"waiting on a
+person's tap\"}"}`. The seat reads:
 
 ```json
 {"held": true, "held_call": "laptop~held_call:a9e4…",
  "note": "waiting on a person's tap", "peer": "laptop"}
 ```
 
-The person taps Allow on the laptop. The seat cannot read the ending
-until a near person adds `laptop~held_call` to its grant (R-7.6); with
-it, `waymark_get kind "laptop~held_call" id "a9e4…"` answers `done`.
+The person taps Allow on the laptop. The seat sees the held call in
+`waymark_held` through the fan-out (R-14.29).
+
+**6. An event** (the hosted engine listens for `complete` on
+`laptop~ticket`, because a local ticket is blocked by `7d1e…`):
+
+```http
+POST /api/-/peers/5c0a…/events                (laptop to hosted, signed)
+
+{"after": 88120,
+ "frames": [{"seq": 88121, "kind": "ticket", "id": "7d1e…",
+             "action": "complete", "from": "open", "to": "done",
+             "at": "2026-12-05T09:01:02Z", "version": "v13", "wake": {}}]}
+
+→ 200 {"cursor": 88121}
+```
+
+The local subscription hears `complete` on `laptop~ticket` and unblocks
+the local ticket. The hosted engine then deletes the frame.
+
+## Requirements whose meaning changed
+
+The new language changed the text of each requirement. These
+requirements also changed their meaning:
+
+- **R-1.1** adds `integration` to `not`.
+- **R-1.2** makes the name unique on the whole engine (D-16).
+- **R-1.3** was the public key that a person typed. Now the pairing
+  writes it, and the field is `peer_public_key`.
+- **R-1.4** adds the person of the creating agent.
+- **R-1.6** renames the read-time field from `peer` to `link`.
+- **R-1.7** renames `far_name` to `remote_name`.
+- **R-1.9** takes its states from `:outside-principal`. The first
+  revision had only `live` and `retired`.
+- **R-1.10** adds that a peer principal never creates a peer.
+- **R-1.11** to **R-1.15** were the changes to `integration`. Now they
+  are the two parts, `url` and the keys of the `peer` row.
+- **R-1.16** was the setup in five steps. Now it is the
+  `:outside-principal` key. The setup is R-1.32 to R-1.34.
+- **R-1.17** to **R-1.34** are new.
+- **R-2.1** reads `peer_public_key` and `previous_peer_key`.
+- **R-2.2** adds `clock`.
+- **R-2.4** adds `type`, and is the poll mode only.
+- **R-2.7** runs the call as `peer:<id>`, not `integration:<id>`.
+- **R-2.11** was the poller of the remote engine. Now it is the loop of
+  the engine that has the `url`.
+- **R-2.12** and **R-2.13** are new.
+- **R-3.5** is new.
+- **R-4.1** and **R-4.2** read as `peer:<id>`.
+- **R-4.9** to **R-4.13** are new.
+- **R-5.8** fans out without `kind`.
+- **R-7.5** sees `peer:<id>`.
+- **R-7.6** shows the held call in `waymark_held`.
+- **R-8.6** widens the serve grant with a restate of `serve_scope`.
+- **R-9.1** names `peer:<id>`.
+- **R-9.2** names the record `peer_caller`, not `via`.
+- **R-9.4** names `router/move-why`.
+- **R-10.5** adds the cursor, the frames and the stored queries.
+- **R-10.7** to **R-10.10** are new.
+- **R-11.1** uses one row on each engine.
+- **R-11.3** names `peer:<id>`.
+- **R-11.4** to **R-11.7** are new.
+- **R-12.1** was "the UI skips remote kinds". Now it is the kind
+  source. **R-12.2** to **R-12.7** are new.
+- **R-13.3** to **R-13.6** are new.
+- **R-14.1** to **R-14.34** are new. Section 14 was a list of parts
+  that the first version left out.
