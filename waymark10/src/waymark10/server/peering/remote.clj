@@ -11,9 +11,10 @@
   IT IS SENT WHEN THE HASH CHANGES (R-4.1). `tick!` reckons the hash of
   each serving peer after boot and each minute after (the :peers
   module's hook), and sends a changed one only. A power whose server
-  goes dark stays in the publication as it was last sent; the dark list
-  rides `hello` instead (R-4.12), so a door that flickers publishes
-  nothing."
+  is dark is listed from its row as if it were live, so it stays in the
+  publication — across a restart too, and when it is dark at boot; the
+  dark list rides `hello` instead (R-4.12), so a door that flickers
+  publishes nothing."
   (:require [waymark10.resource :as res]
             [waymark10.server.discover :as discover]
             [waymark10.server.gate-proxy :as gate]
@@ -71,18 +72,8 @@
       (assoc :decisions (->> rs (filter (comp res/decision val)) (map (comp name key)) sort vec)))))
 
 (defonce ^:private sent
-  ;; peer id → {:hash :powers} of the last publication the other engine took
+  ;; peer id → {:hash} of the last publication the other engine took
   (atom {}))
-
-(defn- with-dark
-  "`powers`, keeping each entry of the last publication whose server is
-  dark now (R-4.12)."
-  [powers before dark]
-  (reduce (fn [pw sect]
-            (update pw sect #(into (or % {})
-                                   (filter (fn [[tool _]] (contains? dark (str tool))))
-                                   (get before sect))))
-          powers [:links :actions]))
 
 (defn publication
   "What peer `row` may read here, as R-4.1 shapes it; nil when it serves
@@ -93,9 +84,9 @@
       (let [pub {:protocol 1
                  :waymark "10"
                  :discovery (discovery eng vis)
-                 :powers (with-dark (gate/affordances-for eng vis)
-                                    (:powers (get @sent (str (:id row))))
-                                    (set (dark-tools eng)))}]
+                 ;; the dark rows' tools too, read from their rows and
+                 ;; not from memory, so a restart changes no hash (R-4.12)
+                 :powers (gate/affordances-for eng vis #{:live :dark})}]
         (assoc pub :hash (surface/hash-of pub))))))
 
 (defn publish!
@@ -116,7 +107,7 @@
                                    k (wire/write-json pub))
                  body (try (wire/read-json (str (:body resp))) (catch Exception _ (:body resp)))]
              (when (peers/ok? resp)
-               (swap! sent assoc (str id) (select-keys pub [:hash :powers]))
+               (swap! sent assoc (str id) (select-keys pub [:hash]))
                (peers/seen! eng id (Instant/now)))
              (assoc resp :body body))))))))
 
