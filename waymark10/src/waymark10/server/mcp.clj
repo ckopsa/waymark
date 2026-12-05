@@ -306,7 +306,7 @@
                                    (if (string? f)
                                      f
                                      (str/join "," (map str f))))))
-        self (str "/api/" (:plural rdef))
+        self (mcp-wire/collection-href rdef)
         ;; captioned (§ 3): the line is written before the call's beats
         refused (stage-caption! eng session rdef self nil args)
         resp (when-not refused
@@ -428,7 +428,7 @@
                                  :argument "fields"
                                  :given (:fields args)})))
           rdef (rdef-of eng kind)
-          self (str "/api/" (:plural rdef) "/" id)
+          self (str (mcp-wire/collection-href rdef) "/" id)
           ;; captioned (§ 3): the line is written before the call's beat
           refused (stage-caption! eng session rdef self nil args)
           ;; staged (§ 2): the stage is set before the read, which moves

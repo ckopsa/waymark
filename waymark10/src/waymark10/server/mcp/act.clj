@@ -747,6 +747,7 @@
                   (assoc session :why why)
                   session)
         rdef (rdef-of eng kind)
+        _ (mcp-wire/local-only! rdef "waymark_invoke")
         aname (or (declared-action rdef action)
                   (inv/door-name rdef (keyword action)))
         ;; an aliased name is read as its new door here, and posted
@@ -1032,6 +1033,7 @@
   envelope and its keys pass through as the route spelled them."
   [eng call session {:keys [kind id action input choices max_depth dry_run]}]
   (let [rdef (rdef-of eng kind)
+        _ (mcp-wire/local-only! rdef "waymark_pursue")
         aname (or (declared-action rdef action) (keyword action))
         cs (pursue-session eng call session)
         start (client/get-doc cs (cond-> (str "/api/" (:plural rdef))
@@ -1078,7 +1080,7 @@
   (let [rdef (rdef-of eng kind)]
     (pass-through
      (call (request session :get
-                    (str "/api/" (:plural rdef) "/" id "/-/history")
+                    (str (mcp-wire/collection-href rdef) "/" id "/-/history")
                     (when limit {:query (str "limit=" (long limit))}))))))
 
 ;; ── waymark_in_flight: the body ─────────────────────────────────────
@@ -1213,6 +1215,7 @@
   Concealed rows are unmatched rows; the description says so."
   [eng call session {:keys [kind by values filter fields]}]
   (let [rdef (rdef-of eng kind)
+        _ (mcp-wire/local-only! rdef "waymark_resolve")
         by (str by)]
     (if-not (contains? (set (resolvable-fields rdef)) by)
       (refusal (not-resolvable rdef by))
