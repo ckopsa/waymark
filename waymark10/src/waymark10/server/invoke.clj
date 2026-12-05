@@ -556,6 +556,9 @@
              ;; the house's :rounding (docs/spec-ledger-money.md §2),
              ;; which (round m) reads
              :rounding (:rounding engine)
+             ;; the engine's peering opts (docs/spec-peering.md R-10.7):
+             ;; the limits of peers.clj's guards
+             :peering (:peering engine)
              ;; the vocabulary hook (waymark-vnc): kind → its declared
              ;; action-name strings, nil for a kind this engine does
              ;; not serve — the same registry check-action! and render

@@ -215,21 +215,6 @@
                  :when (map? pub)]
              [row pub])))))
 
-(defn- remote-names
-  "`v` with each href through the peer, and each `kind` the peer serves
-  with its prefix, at any depth (§ 6). Prose stays as written."
-  [v peer served]
-  (cond
-    (map? v)
-    (into {} (keep (fn [[k x]]
-                     (case (text k)
-                       "href" (when-some [h (rewrite/via peer x)] [k h])
-                       "kind" [k (if (contains? served (text x)) (str peer "~" (text x)) x)]
-                       [k (remote-names x peer served)])))
-          v)
-    (sequential? v) (mapv #(remote-names % peer served) v)
-    :else v))
-
 (defn- strung
   "JSON value `v` with its keys strings, as rewrite/document reads it."
   [v]
@@ -319,7 +304,7 @@
   the peer, and each power token it names under `{pn}~`."
   [pn e]
   (let [pre #(some->> % text (str pn "~"))]
-    (cond-> (remote-names e pn #{})
+    (cond-> (keyed (rewrite/document pn #{} (strung e)))
       (some? (:capability e)) (update :capability pre)
       (some? (:token e)) (update :token pre)
       (sequential? (:powers e))

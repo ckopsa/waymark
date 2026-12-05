@@ -53,6 +53,8 @@
    "A secret's value is one no agent sees or writes, and a held replace would be an agent's own text of it waiting for a tap."
    :a-person-holds-it
    "An integration is a principal with its own grant (docs/spec-integrations.md § 2): an agent that could propose, approve, rotate or retire one would be minting a principal and its powers, so only a person moves it."
+   :the-owner-or-a-manager
+   "It stands on a peer's pause and retire beside :a-person-holds-it, which already refuses an agent there: a hold on it would open no door an agent's call could pass (docs/spec-peering.md R-10.9)."
    :a-model-says-why-it-ungrooms
    "It asks the model for its own reason, which no person's approval can stand in for: the agent passes it by filling `shelved_because`, not by waiting for a tap."})
 
