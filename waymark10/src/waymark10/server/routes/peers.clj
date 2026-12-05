@@ -242,7 +242,8 @@
       (when (< (long peer-events/max-entries) (count (:set doc)))
         (throw (p/problem :listen-too-large 413 "The listen set is too large"
                           {:detail (str "A listen set has at most " peer-events/max-entries " entries.")})))
-      (router/json-response 200 (peer-events/listen! eng id (:set doc) (:hash doc))))))
+      (router/json-response 200 (peer-events/listen! eng id (:set doc) (:hash doc)
+                                                     (peer-calls/serve-visibility eng (peers/peer-row eng id)))))))
 
 (defn- events-get
   "GET /api/-/peers/{id}/events?after=<seq>&wait=n — the reverse leg of

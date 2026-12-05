@@ -682,6 +682,11 @@
                    [:maybe [:string {:max 100}]])
    (engine-written :cursor "Its cursor" "The last seq of this engine's log the other engine acknowledged it read (R-14.7)."
                    [:maybe :int])
+   [:listen_refused {:optional true
+                     :x-display {:raw true
+                                 :label "Its refused listen entries"
+                                 :help "The entries of that listen set whose filter this engine cannot judge for the other engine, in JSON: a field the kind does not make filterable, or one the serve grant hides (R-14.4a). Engine-written."}}
+    [:maybe [:string {:max 100000}]]]
    [:refused {:optional true
               :x-display {:widget "prose"
                           :label "What was refused"

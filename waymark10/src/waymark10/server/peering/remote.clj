@@ -303,7 +303,8 @@
                                                            :body body}))]
              (when (peers/ok? resp)
                (swap! listened assoc-in [(str id) :taken] h)
-               (peers/seen! eng id (Instant/now)))
+               (peers/seen! eng id (Instant/now))
+               (events/refused! eng row (vec (:refused (read-body resp)))))
              resp)))))))
 
 (defn serve-events!
@@ -328,6 +329,9 @@
   it holds is not the one of what this engine listens for there
   (R-14.3); or {:busy seconds} (R-14.11)."
   [eng row doc]
+  ;; the entries of the listen set the other engine refused (§ 14.1)
+  (when (sequential? (:listen_refused doc))
+    (events/refused! eng row (:listen_refused doc)))
   (let [out (events/take-frames! eng row (vec (:frames doc)) (:cursor doc))]
     (if (:busy out)
       out
@@ -393,14 +397,15 @@
            (do (events/acknowledge! eng id cursor) nil)
            (let [resp (peers/send! url :post (str "/api/-/peers/" remote "/events") k
                                    (wire/write-json {:frames frames :cursor cursor
-                                                     :listen_hash (:listen_hash d)}))
+                                                     :listen_hash (:listen_hash d)
+                                                     :listen_refused (events/refused-of row)}))
                  doc (when (peers/ok? resp) (read-body resp))]
              (swap! pushed assoc (str id) (System/currentTimeMillis))
              (when (map? doc)
                (peers/seen! eng id (Instant/now))
                (events/acknowledge! eng id (:cursor doc))
                (when (map? (:listen doc))
-                 (events/listen! eng id (:set (:listen doc)) (:hash (:listen doc)))))
+                 (events/listen! eng id (:set (:listen doc)) (:hash (:listen doc)) vis)))
              resp)))))))
 
 (defn- pull!
