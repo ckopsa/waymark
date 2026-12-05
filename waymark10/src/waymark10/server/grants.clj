@@ -189,6 +189,7 @@
             ;; spellings-of: the ids a reader answers to (waymark-27j).
             ;; members requires nothing that requires grants
             [waymark10.server.members :as members]
+            [waymark10.server.peering.owner :as po]
             [waymark10.server.problems :as p]
             ;; a-manager: widening authority is a manager's (R-3.2);
             ;; the requester role unscoped-visibility narrows (R-3.4);
@@ -271,21 +272,6 @@
 
 (declare private-kind?)
 
-(defn- edit-distance
-  "The Levenshtein distance between two strings: how many single
-  letters inserted, dropped or changed turn a into b."
-  [a b]
-  (peek
-   (reduce (fn [prev [i ca]]
-             (reduce (fn [row [j cb]]
-                       (conj row (min (inc (peek row))
-                                      (inc (nth prev (inc j)))
-                                      (+ (nth prev j) (if (= ca cb) 0 1)))))
-                     [(inc i)]
-                     (map-indexed vector b)))
-           (vec (range (inc (count b))))
-           (map-indexed vector a))))
-
 (defn- nearest-kinds
   "Up to three kind names this engine serves and a scope may name,
   nearest the one asked for — what the refusal hands back in place of
@@ -296,7 +282,7 @@
          (remove private-kind?)
          (keep #(some-> (:kind %) name))
          distinct
-         (map (fn [k] [(edit-distance asked k) k]))
+         (map (fn [k] [(scope/edit-distance asked k) k]))
          sort
          (take 3)
          (mapv second))))
@@ -331,6 +317,7 @@
                                 (scope/every-kind? e)
                                 (when (scope/every-kind-narrows? e)
                                   "* that names doors, rows or fields")
+                                (po/remote? k) (when-not (po/published find-rows k) k)
                                 (str/includes? k ".")
                                 ;; a dotted token names a POWER
                                 ;; (waymark-fp62.10.4). The rows hold
@@ -368,7 +355,7 @@
   (if-some [names-of (:action-names ctx)]
     (if-some [bad (first
                    (for [e (:scope inp)
-                         :let [known (names-of (:kind e))]
+                         :let [known (po/actions-of names-of (:find ctx) (:kind e))]
                          :when known
                          a (:actions e)
                          :when (not (contains? known (str a)))]
@@ -1144,7 +1131,7 @@
    ;; attenuation ceiling, landed at the mint): delegation
    ;; attenuates, never widens; the widening path stays the ask
    :create-guards [a-seat-or-a-scope
-                   scope-names-real-kinds scope-names-real-actions
+                   scope-names-real-kinds scope-names-real-actions po/scope-peer-kinds-are-whole
                    scope-filters-are-filterable
                    scope-omits-private-kinds
                    scope-ends-are-stated
@@ -1184,7 +1171,7 @@
              ;; changed in between — approval-effects! catches and
              ;; warns, the grant honestly does not move
              :guards [approval-route-only
-                      scope-names-real-kinds scope-names-real-actions
+                      scope-names-real-kinds scope-names-real-actions po/scope-peer-kinds-are-whole
                       scope-filters-are-filterable
                       scope-omits-private-kinds
                       scope-ends-are-stated
@@ -1872,7 +1859,7 @@
                    ;; naming the kind's real actions — never approved
                    ;; into a scope that can never match
                    scope-names-real-kinds
-                   scope-names-real-actions
+                   scope-names-real-actions po/scope-peer-kinds-are-whole
                    scope-filters-are-filterable
                    scope-omits-private-kinds
                    scope-ends-are-stated]
