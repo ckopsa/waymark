@@ -21,7 +21,10 @@
   read, and acknowledges it in its next request. A transition that
   crosses but is older than 24 hours, or older than the newest 10 000
   that cross, is not replayed: one gap mark stands for all of them, and
-  each contributor on a kind in it wakes one time, with `resync`.
+  each contributor on a kind in it wakes one time, with `resync`. The
+  time of the cursor is kept beside its seq, and a gap mark is stored
+  with it as `since`: a contributor that asks for the catch-up wakes
+  with the ids of the rows that changed after it (`catch-up`).
 
   WHAT THE MOUNTING ENGINE STORES (R-14.10, R-14.11) is the frame, in
   `peer_event`, until its wakes ran; a frame no contributor hears is not
@@ -36,6 +39,7 @@
             [waymark10.server.listen :as listen]
             [waymark10.server.members :as members]
             [waymark10.server.peer-attempts :as attempts]
+            [waymark10.server.peering.owner :as owner]
             [waymark10.server.store :as store]
             [waymark10.server.store.postgres]
             [waymark10.time :refer [instant-of]]
@@ -66,6 +70,8 @@
 
 (def max-waiting "The most frames waiting for one peer here (R-14.11)." 5000)
 
+(def catch-up-pages "The most pages of 100 rows one kind's catch-up reads (R-14.9)." 10)
+
 (def batch-ms "The least time between two batches for one peer: 60 each minute (R-14.12)." 1000)
 
 (def batches-at-once "The most batches read at the same time over all peers (R-14.12)." 8)
@@ -94,7 +100,8 @@
 ;; ── the contributors (R-14.1, R-14.2) ──────────────────────────────────
 
 (defonce ^:private contributors
-  ;; name → {:entries (fn [eng]) :wake! (fn [eng heard]) :kinds #{…}}
+  ;; name → {:entries (fn [eng]) :wake! (fn [eng heard]) :kinds #{…}
+  ;;         :catch-up true}
   (atom {}))
 
 (defn register!
@@ -105,8 +112,10 @@
   kind's full name, or {:peer :gap} for a gap mark, whose `kinds` are
   full names. `kinds` is the set of local kinds whose rows hold its
   entries: a change on one of them reckons the listen set again
-  (peering.remote/start-listener!). A name registered again replaces
-  the one before."
+  (peering.remote/start-listener!). With `catch-up` true, the wake of
+  a gap runs the catch-up first (R-14.9, `catch-up`), and the gap it
+  hears carries `found`, {full kind [id …]}. A name registered again
+  replaces the one before."
   [k spec]
   (swap! contributors assoc k spec)
   k)
@@ -491,6 +500,25 @@
   (let [st (:storage eng)]
     (seq-of (store/with-tx st #(store/cursor-get st % (cursor-name id))))))
 
+(defn- at-name [id] (str "peer-at:" id))
+
+(defn cursor-time
+  "The time of peer `id`'s cursor (R-14.9), kept beside its seq: the
+  `at` of the newest frame this engine took from it, or the time of its
+  first take when no frame had come yet. An Instant, or nil."
+  [eng id]
+  (let [st (:storage eng)]
+    (when-some [ms (seq-of (store/with-tx st #(store/cursor-get st % (at-name id))))]
+      (Instant/ofEpochMilli (long ms)))))
+
+(defn- newest-at
+  "The latest `at` among `frames`, an Instant, or nil."
+  [frames]
+  (reduce (fn [a f]
+            (let [t (try (some-> (:at f) str Instant/parse) (catch Exception _ nil))]
+              (if (and t (or (nil? a) (.isAfter ^Instant t ^Instant a))) t a)))
+          nil (filter map? frames)))
+
 (defn- seq-in [f]
   (seq-of (if (:gap f) (get-in f [:gap :to]) (:seq f))))
 
@@ -499,8 +527,9 @@
   [peer f]
   (if-some [g (:gap f)]
     {:peer peer
-     :gap {:from (seq-of (:from g)) :to (seq-of (:to g))
-           :kinds (mapv #(str peer "~" %) (listed (:kinds g)))}}
+     :gap (cond-> {:from (seq-of (:from g)) :to (seq-of (:to g))
+                   :kinds (mapv #(str peer "~" %) (listed (:kinds g)))}
+            (:since g) (assoc :since (text (:since g))))}
     {:peer peer
      :t (cond-> {:id (seq-of (:seq f)) :kind (str peer "~" (:kind f)) :resource-id (text (:id f))
                  :action (text (:action f)) :from-state (text (:from f)) :to-state (text (:to f))
@@ -518,6 +547,62 @@
     (or (get @locks k)
         (get (swap! locks (fn [m] (if (contains? m k) m (assoc m k (Object.))))) k))))
 
+(defn- href-of
+  "The collection href publication `pub` gives remote kind `k`, or nil."
+  [pub k]
+  (some (fn [[n e]] (when (= k (text n)) (some-> (:href e) str not-empty)))
+        (get-in pub [:discovery :resources])))
+
+(defn- enc ^String [s]
+  (java.net.URLEncoder/encode (str s) "UTF-8"))
+
+(defn catch-up
+  "R-14.9: the rows of each kind of gap `g` that changed after its
+  `since`, read on peer `row`'s engine through the link — a forwarded
+  GET of the kind's collection with `updated_after`, which that engine
+  reads off its transition log → {full kind [id …]}. At most
+  `catch-up-pages` pages of 100 are read for one kind. A gap with no
+  `since`, a kind the publication gives no href, or an answer that is
+  not 200 gives no more ids, with a warning, and the wake runs on."
+  [eng row g]
+  ;; resolved at the call: peer-calls reaches the grants, and through
+  ;; them more of the engine than this namespace should load
+  (let [forward! (requiring-resolve 'waymark10.server.peer-calls/forward!)
+        peer (str (get-in row [:data :name]))
+        pub (owner/publication-of row)
+        since (text (:since g))]
+    (into (sorted-map)
+          (for [full (:kinds g)
+                :let [k (if (str/starts-with? full (str peer "~"))
+                          (subs full (inc (count peer)))
+                          full)
+                      href (href-of pub k)]]
+            [full
+             (if-not (and since href)
+               (do (warn! "no catch-up of " full " from peer " peer ": "
+                          (if since "its collection has no published href" "the cursor has no time"))
+                   [])
+               (loop [n 1 ids []]
+                 (let [resp (forward! eng (str (:id row))
+                                      {:method :get :path href
+                                       :query (str "updated_after=" (enc since)
+                                                   "&page%5Bsize%5D=100&page%5Bnumber%5D=" n)
+                                       :headers {"accept" "application/json"}})
+                       ok? (= 200 (:status resp))
+                       items (when ok?
+                               (get-in (wire/read-json (str (:body resp))) [:data :items]))
+                       ids (into ids
+                                 (keep #(or (text (:id %))
+                                            (some-> (:self %) str (str/split #"/") last)))
+                                 items)]
+                   (cond
+                     (not ok?)
+                     (do (warn! "the catch-up of " full " from peer " peer
+                                " answered " (:status resp))
+                         ids)
+                     (and (= 100 (count items)) (< n (long catch-up-pages))) (recur (inc n) ids)
+                     :else ids))))]))))
+
 (defn wake!
   "Run the wakes of the frames waiting for peer `row`, oldest first, and
   delete each one when every contributor ran it (R-14.10). A contributor
@@ -531,9 +616,12 @@
       (loop [n 0]
         (let [batch (waiting st id 100)
               ran (reduce (fn [ran [s f]]
-                            (if (try (let [heard (heard-of peer f)]
-                                       (doseq [[_ {w :wake!}] @contributors :when w]
-                                         (w eng heard)))
+                            (if (try (let [heard (heard-of peer f)
+                                           found (delay (catch-up eng row (:gap heard)))]
+                                       (doseq [[_ {w :wake! c :catch-up}] @contributors :when w]
+                                         (w eng (cond-> heard
+                                                  (and c (:gap heard))
+                                                  (assoc-in [:gap :found] @found)))))
                                      true
                                      (catch Exception e
                                        (warn! "the wake of frame " s " from peer " id
@@ -550,7 +638,9 @@
   "The batch `frames` from peer `row`, read on its engine up to log seq
   `cursor` (R-14.7, R-14.10, R-14.11): each frame past this engine's
   cursor that a contributor hears is stored in peer_event, the cursor
-  moves on, and the wakes run → {:taken n :cursor c}. While more than
+  moves on, and the wakes run → {:taken n :cursor c}. The time of the
+  cursor moves with it (`cursor-time`), and a gap mark is stored with
+  the time before this batch as its `since` (R-14.9). While more than
   5 000 frames wait for this peer it takes nothing → {:busy seconds}."
   [eng row frames cursor]
   (let [st (:storage eng)
@@ -559,6 +649,7 @@
     (if (busy? eng id)
       {:busy 5}
       (let [mine (cursor-of eng id)
+            since (cursor-time eng id)
             entries (entries-of eng)
             kept (vec (for [f frames
                             :when (map? f)
@@ -566,10 +657,13 @@
                             :when (and s (or (nil? mine) (< (long mine) (long s)))
                                        (let [heard (heard-of peer f)]
                                          (some #(hears-any? % heard) entries)))]
-                        [s f]))
-            top (reduce max (or mine 0) (keep identity (cons (seq-of cursor) (map seq-in (filter map? frames)))))]
+                        [s (cond-> f
+                             (and (map? (:gap f)) since) (assoc-in [:gap :since] (str since)))]))
+            top (reduce max (or mine 0) (keep identity (cons (seq-of cursor) (map seq-in (filter map? frames)))))
+            at (or (newest-at frames) since (Instant/now))]
         (put-frames! st id kept)
         (when (or (some? mine) (some? (seq-of cursor)) (seq kept))
-          (store/with-tx st #(store/cursor-set! st % (cursor-name id) top)))
+          (store/with-tx st #(store/cursor-set! st % (cursor-name id) top))
+          (store/with-tx st #(store/cursor-set! st % (at-name id) (.toEpochMilli ^Instant at))))
         (wake! eng row)
         {:taken (count kept) :cursor top}))))

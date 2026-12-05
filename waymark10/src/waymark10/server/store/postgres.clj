@@ -429,9 +429,14 @@
   "One cond → [sql-fragment params]. An :any-of cond is the OR of its
   :of alternatives, each a conjunction of conds: the sight of a grant
   whose scope filters one kind in several entries (grants/conds-of).
-  Every other cond is `leaf-cond-sql`'s."
+  A :changed-after cond (updated_after, R-14.9 of docs/spec-peering.md)
+  reads the transition log: the row's id among the resource ids of its
+  kind's transitions after the time — a read ix_wm10_t_at serves, so no
+  kind's table needs a column or an index of its own for it. Every
+  other cond is `leaf-cond-sql`'s."
   [cols {:keys [op of] :as c}]
-  (if (= :any-of op)
+  (cond
+    (= :any-of op)
     (let [alts (for [conds of
                      :let [parts (map #(cond-sql cols %) conds)]]
                  [(if (seq parts)
@@ -440,7 +445,13 @@
                   (mapcat second parts)])]
       [(str "(" (str/join " OR " (map first alts)) ")")
        (vec (mapcat second alts))])
-    (leaf-cond-sql cols c)))
+
+    (= :changed-after op)
+    [(str "id::text IN (SELECT resource_id FROM waymark10_transitions"
+          " WHERE kind = ? AND at > waymark10_ts(?))")
+     [(name (:kind c)) (str (:value c))]]
+
+    :else (leaf-cond-sql cols c)))
 
 ;; ── elected singletons (pg_advisory_lock) ───────────────────────────
 ;; Lived in server/coherence.clj until waymark-db9.4. It moved here

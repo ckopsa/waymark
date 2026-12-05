@@ -272,8 +272,11 @@
     names a second kind, the anti-join: {:op :no-row, :target :id|:data,
     :field name, :from {:kind k, :target :id|:data, :field name, :conds
     [conds]}} keeps the row when NO row of k under those conds carries
-    this row's id (or its field's text) in the named place. The
-    collection's four reads answer it: count-matching, ids-matching,
+    this row's id (or its field's text) in the named place. One more
+    reads the log, updated_after's: {:op :changed-after, :target :id,
+    :kind k, :value time} keeps the row when a transition of kind k on
+    it is logged after the time (R-14.9 of docs/spec-peering.md). The
+    collection's four reads answer both: count-matching, ids-matching,
     search-rows and facet-counts.")
   (sum-matching [st tx kind of conds]
     "Exact SUM of the :of data field over the cond-matched rows (same
