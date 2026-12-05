@@ -22,6 +22,7 @@
   (:require [clojure.string :as str]
             [waymark10.server.grants :as grants]
             [waymark10.server.outside-principal :as op]
+            [waymark10.server.peer-attempts :as attempts]
             [waymark10.server.peers :as peers]
             [waymark10.server.problems :as p]
             [waymark10.server.relay-calls :as relay-calls]
@@ -130,10 +131,23 @@
             :seen_at (get-in row [:data :seen_at])}))
 
 (defn- timed-out [row]
+  (assoc (problem :peer-timeout 504 "The peer did not answer"
+                  {:detail (str "The engine of peer " (peer-name row) " gave no answer in "
+                                (quot (long *answer-ms*) 1000) " seconds, and the call is forgotten.")
+                   :peer (peer-name row)})
+         ::timed-out true))
+
+(def ambiguous-sentence
+  "What a write whose answer was lost tells its caller (R-9.6)."
+  (str "The remote engine possibly applied this. Send the same call again: it carries the"
+       " same key, and the remote engine replays the first answer."))
+
+(defn- ambiguous [row k]
   (problem :peer-timeout 504 "The peer did not answer"
-           {:detail (str "The engine of peer " (peer-name row) " gave no answer in "
-                         (quot (long *answer-ms*) 1000) " seconds, and the call is forgotten.")
-            :peer (peer-name row)}))
+           {:detail ambiguous-sentence
+            :peer (peer-name row)
+            :ambiguous true
+            :idempotency_key k}))
 
 (defn- busy [row]
   (problem :peer-busy 503 "The peer is busy"
@@ -232,6 +246,25 @@
       (do (relay-calls/forget! cid) (timed-out row))
       (landed got))))
 
+(defn- write?
+  "Is `call` a write that may land twice: not a read, and not a dry run?"
+  [call]
+  (and (not (#{"GET" "HEAD" "OPTIONS"} (:method call)))
+       (not (re-find #"(?:^|&)dry_run=(?:1|true)(?:&|$)" (str (:query call))))))
+
+(defn- caller-value [call k]
+  (let [c (:caller call)]
+    (when (map? c) (or (get c k) (get c (name k))))))
+
+(defn- attempt-of
+  "The attempt `call` to peer `id` is, as peer-attempts finds it again."
+  [id call]
+  {:principal (caller-value call :principal)
+   :peer (str id)
+   :method (:method call)
+   :path (:path call)
+   :body (:body call)})
+
 (defn forward!
   "Forward `request` — {:method :path :query :headers :body :caller}, the
   path the serving engine's own — to peer `id`, and give its answer:
@@ -246,7 +279,13 @@
   caller — who may forward, or what they may read or do there: the
   mount and the local grant judge that before this is called, and the
   serving engine judges the call under its own law, as peer:<id> with
-  the serve grant. Every answer it gives is a value; it throws nothing."
+  the serve grant. Every answer it gives is a value; it throws nothing.
+
+  A WRITE carries an `Idempotency-Key`, written to `peer_attempt` before
+  it is sent (R-9.6): the caller's own, or the one the same call had in
+  the last 24 hours, or a new one. A write whose answer did not come in
+  the 30 seconds answers 504 `peer-timeout` with `ambiguous: true` and
+  that key; one whose answer came forgets it."
   [eng id request]
   (let [row (peers/peer-row eng id)
         st (some-> (:state row) name)
@@ -271,7 +310,17 @@
 
       :else
       (try
-        (if (direct? row) (direct! eng row call) (poll! row call))
+        (let [attempt (when (write? call) (attempt-of id call))
+              k (when attempt
+                  (attempts/key-of! (:storage eng) attempt
+                                    (get-in call [:headers "idempotency-key"]) (now-of eng)))
+              sent (cond-> call k (assoc-in [:headers "idempotency-key"] k))
+              answer (if (direct? row) (direct! eng row sent) (poll! row sent))]
+          (cond
+            (not (::timed-out answer)) (do (when attempt (attempts/forget! (:storage eng) attempt))
+                                           answer)
+            k (ambiguous row k)
+            :else (dissoc answer ::timed-out)))
         (finally (leave-place! id))))))
 
 ;; ── the serving engine ─────────────────────────────────────────────────
@@ -312,19 +361,37 @@
         (swap! handlers assoc k [eng h])
         h))))
 
+(defn peer-caller
+  "R-9.2: the local caller `call` names, as this engine's log keeps it
+  beside peer:<id> — {peer principal seat acts_for sitting}, where `peer`
+  is this engine's own name for the other engine, not a word the other
+  engine sends. It is the other engine's word, not a proof. nil when the
+  call names no one."
+  [row call]
+  (let [said (into {}
+                   (keep (fn [k] (when-some [v (some-> (caller-value call k) str not-empty)] [k v])))
+                   [:principal :seat :acts_for :sitting])]
+    (when (seq said) (assoc said :peer (peer-name row)))))
+
 (defn- run-locally
   "`call` through this engine's router, in memory, as peer:<id> with
-  `vis` → the answer of R-2.5."
+  `vis` → the answer of R-2.5. The caller it names rides the principal
+  to the log as `peer_caller` (R-9.2), and its `why` is the move's
+  (R-9.4), as a local invoke's is (router/move-why)."
   [eng row vis call]
   (let [[uri q] (str/split (str (:path call)) #"\?" 2)
         query (or (some-> (:query call) str not-empty) q)
+        pc (peer-caller row call)
+        why (some-> (caller-value call :why) str str/trim not-empty)
         resp ((handler-of eng)
               (cond-> {:request-method (keyword (str/lower-case (str (:method call))))
                        :uri uri
                        :headers (headers-to-serving (:headers call))
-                       :waymark10/peer-call {:principal (op/principal peers/principal-prefix row)
+                       :waymark10/peer-call {:principal (cond-> (op/principal peers/principal-prefix row)
+                                                          pc (assoc :peer-caller pc))
                                              :visibility vis}}
                 query (assoc :query-string query)
+                why (assoc :waymark10/why why)
                 (some? (:body call)) (assoc :body (text-of (:body call)))))]
     {:status (:status resp)
      :headers (headers-back (:headers resp))
