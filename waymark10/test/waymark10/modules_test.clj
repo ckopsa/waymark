@@ -371,6 +371,10 @@
                ;; …and piece 5c: the mount, a caller's read of a
                ;; peer's rows (spec-peering.md R-5.1)
                "/api/-/via/:peer/*path"
+               ;; …and piece 7: the merged powers read and one
+               ;; power's call, local and remote (R-7.1)
+               "/api/-/powers"
+               "/api/-/powers/:tool"
                ;; the dashboard slot's measure (dashboard measures
                ;; 1/3): one slot's number over its time window
                "/api/dashboard_slots/:id/-/measure"
