@@ -579,6 +579,37 @@
     (is (= "red" (:checks_verdict d)))
     (is (= ["test10 (shard 3)"] (:failing_checks d)))))
 
+;; ── The link carries what the birth knew (ticket b565ffa6) ───────────────
+
+(deftest a-change-linked-after-its-pull-requests-birth-learns-its-paths
+  ;; the order that failed: the pull request row is born with its files,
+  ;; mergeable word and green checks already read, and only then linked
+  (let [clock (atom (Instant/parse "2026-09-18T16:00:00Z"))
+        adapter (pr/forge-mirror)
+        eng (boot adapter clock)
+        state (gh/fake-state)
+        _ (inv/create! eng :repo_policy {:repository repo :required_checks ["gate"]}
+                       {:principal a-person})
+        source (gh/fake-source state {:store (forge/cursor-store eng)})
+        head (format "%040x" 1)]
+    (a-seat-row! eng 51)
+    (gh/seed-pull! state repo (assoc-in (a-pull 51) [:head :sha] head)
+                   {:files [{:filename "docs/spec-peering.md"}]})
+    (gh/seed-check! state repo head (a-check 1 head "completed" "success"))
+    (forge/pass! {:source source :engine eng :log-fn (fn [& _] nil)})
+    (pr/connect! adapter eng source)
+    (mirror/discover! eng :pull_request)
+    (is (= ["docs/spec-peering.md"]
+           (get-in (the-pull-request eng 51) [:data :touched_paths])))
+    (forge/pass! {:source source :engine eng :log-fn (fn [& _] nil)})
+    (doors/drain! eng)
+    (let [c (the-change eng 51)]
+      (is (= (str (:id (the-pull-request eng 51))) (get-in c [:data :pull_request])))
+      (testing "the change carries the paths and merge word its pull request was born with"
+        (is (= ["docs/spec-peering.md"] (get-in c [:data :touched_paths])))
+        (is (= "clean" (get-in c [:data :mergeable])))
+        (is (= head (get-in c [:data :head_sha])))))))
+
 ;; ── The change follows its facts (ticket 6a530e5d) ──────────────────────
 
 (deftest a-change-follows-its-pull-requests-facts
