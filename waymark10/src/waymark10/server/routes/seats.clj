@@ -76,6 +76,7 @@
             [waymark10.server.invoke :as inv]
             [waymark10.server.keys :as keys]
             [waymark10.server.listen :as listen]
+            [waymark10.server.peering.fanout :as fanout]
             [waymark10.server.problems :as p]
             [waymark10.server.router :as router]
             [waymark10.server.routes.relays :as relay-routes]
@@ -1666,7 +1667,9 @@
   the caller's grant admits, with its waiting_on, grouped by who holds
   it (ticket d0407b84, waymark10.server.in-flight). `holder=me` is the
   caller's own group, the front page's one read (spec-first-run
-  R-3.1). Anonymous gets the concealment 404, as the cracks audit does."
+  R-3.1). Anonymous gets the concealment 404, as the cracks audit does.
+  Without `kind`, and when no peer asks, the peers the caller can use
+  answer too (docs/spec-peering.md R-14.26, peering.fanout)."
   [eng]
   (fn [req]
     (let [principal (router/principal-of req)]
@@ -1679,10 +1682,15 @@
                                   (when-some [v (some-> (get params (name k))
                                                         str str/trim not-empty)]
                                     [k v])))
-                          in-flight/filter-keys)]
-        (router/json-response 200 (in-flight/read-all
-                                   eng (router/visibility-of req)
-                                   (in-flight/with-me eng principal filters)))))))
+                          in-flight/filter-keys)
+            vis (router/visibility-of req)
+            doc (in-flight/read-all eng vis (in-flight/with-me eng principal filters))]
+        (router/json-response 200
+                              (if (or (:kind filters)
+                                      (:waymark10/peer-call req)
+                                      (str/starts-with? (str (:id principal)) "peer:"))
+                                doc
+                                (fanout/in-flight eng principal vis filters doc)))))))
 
 (defn- held-doc
   "GET /api/-/watches/held — every row the caller's held watches match
