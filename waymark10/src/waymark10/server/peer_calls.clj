@@ -450,7 +450,8 @@
   serve grant is not active. With `pc`, the local caller a call names,
   the serve grant is narrowed by the narrowing that names that caller
   (R-14.32): its entries the serve grant covers, so it never widens
-  (R-14.34). With no narrowing, the serve grant applies whole."
+  (R-14.34), a `*` entry of the serve grant judged as the kinds it
+  reads. With no narrowing, the serve grant applies whole."
   ([eng row] (serve-visibility eng row nil))
   ([eng row pc]
    (when (and (= "live" (some-> (:state row) name)) (true? (get-in row [:data :serve])))
@@ -462,7 +463,9 @@
              (grants/visibility eng
                                 (assoc-in grant [:data :scope]
                                           (op/scope-within (vec (:scope n))
-                                                           [(vec (get-in grant [:data :scope]))]))
+                                                           [(grants/expand-every-kind
+                                                             (grants/engine-rdefs eng)
+                                                             (vec (get-in grant [:data :scope])))]))
                                 who)
              (grants/visibility eng gid who))))))))
 

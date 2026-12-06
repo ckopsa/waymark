@@ -51,7 +51,8 @@
 (defn- serving
   "The laptop serving `ticket` to the hosted engine under `scope`, with
   one open and one closed ticket → {:laptop :lid :open :closed}."
-  []
+  ([] (serving scope))
+  ([scope]
   (let [{hosted :eng hosted-url :url} (engine-at)
         {laptop :eng} (engine-at)
         h (:row (inv/create! hosted :peer {:name "laptop" :mount true :serve false} {:principal colton}))
@@ -66,7 +67,7 @@
         closed (new! "Mend the fence")]
     (inv/invoke! laptop :ticket closed :close {} {:principal colton})
     (inv/invoke! laptop :peer lid :approve {} {:principal colton})
-    {:laptop laptop :lid lid :open open :closed closed}))
+    {:laptop laptop :lid lid :open open :closed closed})))
 
 (defn- refusal [thunk]
   (try (thunk) nil
@@ -93,6 +94,19 @@
     (testing "another caller, and a call that names none, get the serve grant whole"
       (is (= 200 (status laptop lid open {:principal "ben"})))
       (is (= 200 (status laptop lid open nil))))))
+
+(deftest a-narrowing-under-a-star-serve-scope-is-accepted
+  (let [{:keys [laptop lid open closed]} (serving [{:kind "*" :actions []}])]
+    (inv/invoke! laptop :peer lid :restate
+                 {:narrowings [{:caller "ana"
+                                :scope [{:kind "ticket" :actions [] :filter {:state "closed"}}]}]}
+                 {:principal colton})
+    (is (= 1 (count (get-in (peers/peer-row laptop lid) [:data :narrowings]))))
+    (testing "the caller it names sees only what it admits under the `*`"
+      (is (= 200 (status laptop lid closed {:principal "ana"})))
+      (is (= 404 (status laptop lid open {:principal "ana"}))))
+    (testing "another caller gets the serve grant whole"
+      (is (= 200 (status laptop lid open {:principal "ben"}))))))
 
 (deftest a-narrowing-wider-than-serve-scope-is-refused
   (let [{:keys [laptop lid]} (serving)
