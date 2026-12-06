@@ -587,6 +587,37 @@
       (t/deny {:vars {:n n :limit limit}})
       (t/allow))))
 
+(defn- restated
+  "The value of `k` the row has after this restate: the input's, when it
+  names `k`, or the row's own."
+  [row inp k]
+  (if (contains? inp k) (get inp k) (get-in row [:data k])))
+
+(g/defguard narrowings-within-serve-scope
+  {:judges [:narrowings :serve_scope]
+   :vars [:caller]
+   :explain "The narrowing on `{caller}` is wider than serve_scope. A narrowing never widens what this peer may do here."
+   :open "Make that narrowing's scope narrower, or serve_scope wider with restate."}
+  [row inp _ctx]
+  ;; R-14.31: each scope within serve_scope, so a change of narrowings
+  ;; never asks for a new approve
+  (let [held (vec (restated row inp :serve_scope))]
+    (if-some [wide (some #(when (op/scope-beyond (vec (:scope %)) [held]) %)
+                         (restated row inp :narrowings))]
+      (t/deny {:vars {:caller (str (:caller wide))}})
+      (t/allow))))
+
+(defn narrowing-for
+  "The narrowing of peer `row` that names the local caller `pc` (R-14.32):
+  the one whose `caller` is its principal, else the one whose `caller`
+  is the principal it acts for. nil when none does, and the serve grant
+  applies whole."
+  [row pc]
+  (let [narrowings (get-in row [:data :narrowings])
+        on (fn [v] (when-some [v (some-> v str not-empty)]
+                     (some #(when (= v (some-> (:caller %) str)) %) narrowings)))]
+    (or (on (:principal pc)) (on (:acts_for pc)))))
+
 (defn- engine-written [k label help schema]
   [k {:optional true :x-display {:label label :help (str help " Engine-written.")}} schema])
 
@@ -625,6 +656,18 @@
            :examples ["The laptop's engine, which mounts this one's tickets."]
            :x-display {:widget "prose" :label "Note" :help "What this peer is, or where it runs."}}
     [:maybe [:string {:max 500}]]]])
+
+(def ^:private narrowings-field
+  "What one local caller of the other engine may do here, within
+  serve_scope (R-14.30). A person writes it with restate, never at the
+  create."
+  [:narrowings {:optional true
+                :x-display {:label "Narrowings"
+                            :help "For one caller on the other engine, named by its principal or by the principal it acts for: a scope within serve_scope that its calls are judged under. A caller no narrowing names gets the serve grant whole."}}
+   [:maybe [:vector [:map
+                     [:caller {:not-a-ref "A principal id on the other engine, as its peer_caller names it; no row here resolves it."}
+                      [:string {:min 1 :max 200}]]
+                     [:scope grants/scope-schema]]]]])
 
 (def ^:private code-field
   [:pairing_code {:optional true
@@ -714,7 +757,7 @@
                 :help "connected when the other engine was heard within a minute, away when longer ago, never when it has not been. Worked out at read time from Last seen."}
                :fn link-field}}
    :unique [[:name {:while #{:proposed :live :paused}}]]
-   :schema (into [:map] (concat own-fields engine-fields))
+   :schema (into [:map] (concat own-fields [narrowings-field] engine-fields))
    :create-schema (into [:map] (conj own-fields code-field))
    :filterable {:state #{:eq :in}
                 :name #{:eq}
@@ -728,13 +771,14 @@
    :outside-principal
    {:prefix principal-prefix
     :scope {:field :serve_scope :author :person}
+    :restates [:narrowings]
     :grant :serve_grant
     :when :serve
     :decider :owner-bounded
     :manager-doors true
     :guards {:create {:before [a-peer-name-is-plain a-peer-url-is-https a-pairing-code-is-current]
                       :after [peer-name-is-free peer-limit-for-the-member peer-limit-for-the-engine]}
-             :restate {:after [peer-name-is-free peer-limit-for-the-engine]}}
+             :restate {:after [peer-name-is-free peer-limit-for-the-engine narrowings-within-serve-scope]}}
     :shown approve-shown
     :words words}
    :actions
