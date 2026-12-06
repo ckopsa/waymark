@@ -2453,7 +2453,8 @@ async function peerRemoteStory() {
   const idOf = words => {
     const item = items.find(i => JSON.stringify(i).includes(words));
     if (!item) throw new Error("the laptop holds no ticket with " + words);
-    return String(item.id);
+    /* a collection item names its row by self, not by id */
+    return String(item.id ?? String(item.self).split("/").pop());
   };
   const tid = idOf("Fix the gate");
   const mid = idOf("evil.example");
