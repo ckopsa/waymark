@@ -18,7 +18,8 @@
   `peer_public_key`, and the key a rotate replaced for 24 hours. `pair`
   is signed by a key this engine does not know yet: it is judged against
   the key its body names, and opened only by the nonce of the code this
-  row shows, within its 15 minutes, one time.
+  row's create answered, within its 15 minutes, one time: the row keeps
+  that nonce's hash and its expiry, never the code.
 
   The engine writes what a request proved through the row's hidden
   doors `paired` and `rekeyed`, as the peers' engine actor, so the log
@@ -97,10 +98,6 @@
                                    :clock (str (now-of eng))
                                    :dark (remote/dark-tools eng)})))))
 
-(defn- same? [a b]
-  (MessageDigest/isEqual (.getBytes (str a) StandardCharsets/UTF_8)
-                         (.getBytes (str b) StandardCharsets/UTF_8)))
-
 (defn- pair-post
   "POST /api/-/peers/{id}/pair — {nonce, public_key, peer}: the other
   engine's key, for the code this row shows (R-1.29). The body's key
@@ -109,12 +106,11 @@
   (fn [{{:keys [id]} :path-params :as req}]
     (let [row (peers/peer-row eng id)
           st (some-> (:state row) name)
-          code (peers/read-code (get-in row [:data :pairing_code]))
           now (now-of eng)]
       (when-not row (refuse! "No peer has this id."))
       (when (= "retired" st)
         (refuse! "This peer is retired, so no request signed by its key is accepted."))
-      (when-not (and code (peers/current-code? code now))
+      (when-not (peers/code-open? row now)
         (refuse! "This peer shows no pairing code that is still current; ask its engine for a new one."))
       (let [bs (relay-routes/body-of req)
             doc (json-of bs)
@@ -122,7 +118,7 @@
                                     {:state :live :data {:peer_public_key (:public_key doc)}}
                                     "peer")
             held (get-in row [:data :peer_public_key])]
-        (when-not (same? (:nonce code) (:nonce doc))
+        (when-not (peers/nonce-fits? row (:nonce doc))
           (refuse! "The nonce is not the one this peer's pairing code holds."))
         (when (and (some? held) (not= held (:public_key doc)))
           (refuse! "This peer is paired with another key already; pair it again from a new code."))

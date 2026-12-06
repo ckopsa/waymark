@@ -55,10 +55,10 @@
   ([scope]
   (let [{hosted :eng hosted-url :url} (engine-at)
         {laptop :eng} (engine-at)
-        h (:row (inv/create! hosted :peer {:name "laptop" :mount true :serve false} {:principal colton}))
+        h (#(assoc (:row %) :answer (:answer %)) (inv/create! hosted :peer {:name "laptop" :mount true :serve false} {:principal colton}))
         _ (holding! laptop colton scope)
         l (:row (inv/create! laptop :peer {:name "hosted" :url hosted-url
-                                           :pairing_code (get-in h [:data :pairing_code])
+                                           :pairing_code (get-in h [:answer :pairing_code])
                                            :mount false :serve true :serve_scope scope}
                              {:principal colton}))
         lid (str (:id l))

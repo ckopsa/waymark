@@ -38,11 +38,23 @@
         (f)))
     (f)))
 
+(defn- answered
+  "`res` with the secret its row's :on-create gave the caller alone
+  (land/answer, the peer's pairing code) lifted to :answer: it rode the
+  row's metadata out of the transaction, and is written nowhere — not
+  the row, not the log, not the idempotent replay's stored bytes."
+  [res]
+  (if-some [a (when (and (map? res) (not (contains? res :answer)))
+                (:waymark10.server.invoke/answer (meta (:row res))))]
+    (assoc res :answer a)
+    res))
+
 (defn tx
   "store/with-tx over `f` for a write, its remote refs read before the
-  transaction opens (reading-refs)."
+  transaction opens (reading-refs); a birth's one-time answer lifted
+  (answered)."
   [engine kind opts ids body f]
-  (reading-refs engine kind opts ids body #(store/with-tx (:storage engine) f)))
+  (answered (reading-refs engine kind opts ids body #(store/with-tx (:storage engine) f))))
 
 (declare balance-over)
 

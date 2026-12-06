@@ -67,12 +67,12 @@
         _ (swap! peers/handlers assoc
                  hosted-url (engine/handler hosted)
                  laptop-url (engine/handler laptop))
-        h (:row (inv/create! hosted :peer {:name "laptop" :mount true :serve false
+        h (#(assoc (:row %) :answer (:answer %)) (inv/create! hosted :peer {:name "laptop" :mount true :serve false
                                            :url laptop-url}
                              {:principal colton}))
         _ (grant! laptop colton scope)
         l (:row (inv/create! laptop :peer {:name "hosted" :url hosted-url
-                                           :pairing_code (get-in h [:data :pairing_code])
+                                           :pairing_code (get-in h [:answer :pairing_code])
                                            :mount false :serve true :serve_scope scope}
                              {:principal colton}))
         lid (str (:id l))

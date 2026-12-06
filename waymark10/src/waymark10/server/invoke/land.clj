@@ -391,7 +391,9 @@
   envelope (router's \"answer\"), and it is written nowhere — not the
   row, not the log, not the idempotent replay's stored bytes. It is for
   a door that mints a secret its row keeps only the hash of (members
-  :offer_reentry, ticket 2c9d2586)."
+  :offer_reentry, ticket 2c9d2586), and for a kind's :on-create, whose
+  create answers it the same way (reads/tx lifts it off the born row;
+  the peer's pairing code, R-1.28)."
   [row m]
   (vary-meta row assoc :waymark10.server.invoke/answer m))
 

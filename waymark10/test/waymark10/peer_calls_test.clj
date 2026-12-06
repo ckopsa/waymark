@@ -65,12 +65,12 @@
   [{:keys [direct? serve?]}]
   (let [{hosted :eng hosted-url :url} (engine-at)
         {laptop :eng laptop-url :url} (engine-at)
-        h (:row (inv/create! hosted :peer (cond-> {:name "laptop" :mount true :serve false}
+        h (#(assoc (:row %) :answer (:answer %)) (inv/create! hosted :peer (cond-> {:name "laptop" :mount true :serve false}
                                             direct? (assoc :url laptop-url))
                              {:principal colton}))
         _ (holding! laptop colton scope)
         l (:row (inv/create! laptop :peer (cond-> {:name "hosted" :url hosted-url
-                                                   :pairing_code (get-in h [:data :pairing_code])
+                                                   :pairing_code (get-in h [:answer :pairing_code])
                                                    :mount false :serve (boolean serve?)}
                                             serve? (assoc :serve_scope scope))
                              {:principal colton}))
