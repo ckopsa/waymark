@@ -23,7 +23,7 @@
     :owns :links :related
     :display :label-template :summary :summary-fn :summary-line :deviations
     :purpose
-    :on-create :mirror :at-rest-migrate :data-migrate :on-rehearse
+    :on-create :mirror :at-rest-migrate :data-migrate :on-rehearse :remote-refs
     :retain :keep :on-event :on-fact
     :decision :process :outside-principal :own-surface :no-own-surface :answered-at-a-door
     :waits :left-by :reached-by :expected-age :default-expected-age :decided :holder-field
