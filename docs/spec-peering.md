@@ -1715,6 +1715,28 @@ engine. The design filters at the source.
   is still judged at write time (R-14.14). The release of R-14.17 and
   the re-read of R-14.19 follow the same rule: read first, then open
   the transaction.
+
+  A write that runs inside another write's transaction reads nothing:
+  it gets what the outer write read. The outer write reads, with its
+  own refs, each remote ref it can know before its transaction opens:
+  those its input holds, at any depth, and those its `:remote-refs`
+  names. A guard of the inner write that asks for a ref that was not
+  read does not throw. It refuses with a sentence that names the ref
+  and says that this door cannot judge a ref to a row of a peer, and
+  the outer transaction rolls back as it does for each other refusal.
+  The paths:
+  - `invoke-in!` and `create-in!` (the claim, the cascade of expire, a
+    close that releases its leases, work-over running finish) run in a
+    transaction their caller has opened: a remote ref refuses.
+  - A ctx `:rehearse` of a door inside a write: a ref that the rehearsed
+    input holds rides the input of the outer write, so it was read with
+    it and is judged; a ref that only the target's stored row names
+    refuses.
+  - `create-mints!` runs no create guard and `adopt!` runs no guard, so
+    neither judges a ref and neither reads one.
+
+  On each other path, a ref that was not read still throws, so a new
+  path is found by a test.
 - **R-14.16** *A guard and `unknown`* (D-17). A guard that reads a ref
   declares `:on-unknown`: `:refuse` (the default) or `:warn`. A refusal
   names the remedy *"Try again when laptop is connected."* A warning is
