@@ -164,20 +164,39 @@
     (t/deny {:vars {:key bad}})
     (t/allow)))
 
+(defn- caller-for
+  "The caller the owner rule judges for principal `p`, built as
+  owner/caller-of builds it: `p`, and, when `p` sits a seat, the seat's
+  owner, read on first use."
+  [ctx p]
+  {:principal p
+   :seat-person (delay
+                  (when-some [sid (members/seat-id (:id p))]
+                    (when-some [read' (:read ctx)]
+                      (some-> (read' :seat sid) (get-in [:data :owner]) str str/trim not-empty))))})
+
 (g/defguard a-remote-cue-names-a-peer-you-use
   {:judges [:cues]
    :reads [:principal :grant :storage]
    :vars [:kind]
-   :open "The wall is about sight: a cue on `{peer}~{kind}` runs as you, so it names only a kind of a peer the owner rule and your grant let you use (docs/spec-peering.md R-14.24)."
-   :explain "The cue kind {kind} is not a kind of a peer you may use."}
-  [_row inp ctx]
+   :open "The wall is about sight: a cue on `{peer}~{kind}` runs as the member the watch is for, so it names only a kind of a peer the owner rule lets that member use, and that the owner rule and your grant let you use (docs/spec-peering.md R-14.24)."
+   :explain "The cue kind {kind} is not a kind of a peer you, and the member this watch is for, may use."}
+  [row inp ctx]
   (let [vis (when-some [s (:surface (:grant ctx))] {:surface s})
-        caller {:principal (:principal ctx)}]
+        pid (str (:id (:principal ctx)))
+        caller (caller-for ctx (:principal ctx))
+        for' (or (some-> (:for inp) str not-empty)
+                 (some-> (get-in row [:data :for]) str not-empty)
+                 pid)
+        member (when (not= for' pid)
+                 (caller-for ctx {:id for' :type (if (members/seat-id for') :agent :human)}))]
     (if-some [bad (when-not (engine? ctx)
                     (some (fn [cue]
                             (let [k (str (:kind cue))]
                               (when (and (sq/remote? k)
-                                         (not (owner/sees? (:find ctx) caller vis k)))
+                                         (not (and (owner/sees? (:find ctx) caller vis k)
+                                                   (or (nil? member)
+                                                       (owner/sees? (:find ctx) member nil k)))))
                                 k)))
                           (:cues inp)))]
       (t/deny {:vars {:kind bad}})
