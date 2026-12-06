@@ -25,7 +25,14 @@
   THE DEFAULT. Every member gets one held watch, \"Waiting on you\",
   at boot and at their first sign-in (`seed!`, run by this namespace's
   consumer on each member's transition). It is a row: its member may
-  restate it or drop it, and a dropped one is not seeded again."
+  restate it or drop it, and a dropped one is not seeded again.
+
+  A REMOTE CUE. A cue whose kind is `{peer}~{kind}` is a stored query
+  (docs/spec-peering.md R-14.24, R-14.29): the held read runs it
+  through peering.stored/run as the reader, with its limits, and shows
+  the rows the other engine answers. While the peer is away the cue
+  shows one row that says so, never an empty cue or old rows. Only a
+  member who may use the peer names its kind in a cue."
   (:require [clojure.string :as str]
             [waymark10.guards :as g]
             [waymark10.ref-wall :as ref-wall]
@@ -36,10 +43,12 @@
             [waymark10.server.members :as members]
             [waymark10.server.members.setup-cards :as setup-cards]
             [waymark10.server.oidc :as oidc]
+            [waymark10.server.peering.owner :as owner]
             [waymark10.server.render :as render]
             [waymark10.server.seats.fields :as seat-fields]
             [waymark10.server.seats.inbox :as inbox]
             [waymark10.server.store :as store]
+            [waymark10.stored-query :as sq]
             [waymark10.summary :as summary]
             [waymark10.types :as t]))
 
@@ -154,6 +163,25 @@
                       (:cues inp))]
     (t/deny {:vars {:key bad}})
     (t/allow)))
+
+(g/defguard a-remote-cue-names-a-peer-you-use
+  {:judges [:cues]
+   :reads [:principal :grant :storage]
+   :vars [:kind]
+   :open "The wall is about sight: a cue on `{peer}~{kind}` runs as you, so it names only a kind of a peer the owner rule and your grant let you use (docs/spec-peering.md R-14.24)."
+   :explain "The cue kind {kind} is not a kind of a peer you may use."}
+  [_row inp ctx]
+  (let [vis (when-some [s (:surface (:grant ctx))] {:surface s})
+        caller {:principal (:principal ctx)}]
+    (if-some [bad (when-not (engine? ctx)
+                    (some (fn [cue]
+                            (let [k (str (:kind cue))]
+                              (when (and (sq/remote? k)
+                                         (not (owner/sees? (:find ctx) caller vis k)))
+                                k)))
+                          (:cues inp)))]
+      (t/deny {:vars {:kind bad}})
+      (t/allow))))
 
 ;; ── handlers ────────────────────────────────────────────────────────
 
@@ -314,7 +342,8 @@
    :default-filters {:state "active"}
    :own-surface {:by :for
                  :actions #{:create :restate :drop :dismiss :undismiss}}
-   :create-guards [the-watcher-or-the-mayor-names-it every-cue-filter-reads]
+   :create-guards [the-watcher-or-the-mayor-names-it every-cue-filter-reads
+                   a-remote-cue-names-a-peer-you-use]
    :on-create born
    :actions
    {:restate
@@ -324,7 +353,8 @@
              (assoc-in cues-entry [1 :optional] true)]
      :edit {:prefill [:name :cues]}
      :record true
-     :guards [the-watcher-or-the-mayor-moves-it every-cue-filter-reads]
+     :guards [the-watcher-or-the-mayor-moves-it every-cue-filter-reads
+              a-remote-cue-names-a-peer-you-use]
      :handler restate-it
      :safety {:idempotent true :reversible false :confirm false
               :one-way "The cues before are replaced; the log keeps what was written."}
@@ -570,6 +600,80 @@
      :door nil
      :watch {:id "refs-gone" :name "Refs gone from a peer"}}))
 
+(defn- enc [s] (java.net.URLEncoder/encode (str s) "UTF-8"))
+
+(defn- remote-where
+  "Remote cue `cue` as the stored query's `where`: its states as
+  `state`, then its filter, in the collection door's grammar."
+  [cue]
+  (->> (concat (when-some [ss (seq (:states cue))]
+                 [["state" (str/join "," (map text ss))]])
+               (map (fn [[f v]] [(text f) (text v)]) (:filter cue)))
+       (map (fn [[f v]] (str (enc f) "=" (enc v))))
+       (str/join "&")
+       not-empty))
+
+(defn- remote-items
+  "R-14.24, R-14.29: the items of remote cue `cue` of `watch` from
+  `answer`, the stored query's (peering.stored/run): one for each row
+  the other engine answered; one that says the peer is away while it is
+  away or gave no answer in time; one that names the refusal; none when
+  the reader does not see the kind."
+  [watch cue answer]
+  (let [ck (str (:kind cue))
+        pn (:peer answer)
+        base {:kind ck
+              :peer pn
+              :since nil
+              :watch {:id (str (:id watch)) :name (get-in watch [:data :name])}
+              :rank (rank cue ck)}]
+    (case (:state answer)
+      "ok" (for [it (get-in answer [:body :data :items])
+                 :let [id (or (some-> (:id it) str not-empty)
+                              (some-> (:self it) str (str/split #"/") last))
+                       row {:id id :state (some-> (:state it) text) :data (:data it)}]
+                 :when id]
+             (assoc base
+                    :id id
+                    :state (:state row)
+                    :summary (or (some-> (:title cue) str not-empty)
+                                 (some-> (:summary it) str not-empty)
+                                 (str ck " " id))
+                    :note (inbox/cue-note cue (first (:actions cue)) row)
+                    :door (when (seq (:states cue))
+                            (some-> (first (:actions cue)) text not-empty))))
+      "away" [(assoc base
+                     :id (str pn "~away")
+                     :state "away"
+                     :away true
+                     :seen_at (:seen_at answer)
+                     :summary (str pn " is away")
+                     :note (str "Peer " pn " is away"
+                                (when-some [s (some-> (:seen_at answer) str not-empty)]
+                                  (str ", last heard from at " s))
+                                ", so this cue cannot say what " ck " holds now.")
+                     :door nil)]
+      "refused" [(assoc base
+                        :id (str pn "~refused")
+                        :state "refused"
+                        :summary (str "The cue on " ck " was refused")
+                        :note (str/join "; " (:problems answer))
+                        :door nil)]
+      [])))
+
+(defn- remote-answers
+  "The stored query of each remote cue of `watches`, run as the reader,
+  each in parallel with the others, keyed by [watch index, cue index].
+  Each waits only as long as the stored query's own limit."
+  [eng vis principal watches]
+  (when-some [run @sq/runner]
+    (into {}
+          (for [[wi w] (map-indexed vector watches)
+                [ci cue] (map-indexed vector (get-in w [:data :cues]))
+                :when (sq/remote? (:kind cue))]
+            [[wi ci] (future (run eng principal vis {:kind (str (:kind cue))
+                                                     :where (remote-where cue)}))]))))
+
 (defn held-read
   "The held read (GET /api/-/watches/held, waymark_held) for one
   principal: every row a cue of their held watches matches now, in
@@ -583,6 +687,7 @@
         me (subs token (count "member:"))
         watches (vec (watches-of eng [me pid]))
         rs (inv/resources eng)
+        remote (remote-answers eng vis principal watches)
         entries (when (seq watches)
                   (into [] (mapcat :rows)
                         (:groups (in-flight/read-all eng vis {:holder token}))))
@@ -594,7 +699,9 @@
                       {:seen #{} :items []}
                       (for [[wi w] (map-indexed vector watches)
                             [ci cue] (map-indexed vector (get-in w [:data :cues]))
-                            it (matches eng rs vis w cue entries)]
+                            it (if-some [f (get remote [wi ci])]
+                                 (remote-items w cue @f)
+                                 (matches eng rs vis w cue entries))]
                         (assoc it :rank [wi ci (:rank it)])))
         marks (into #{}
                     (comp (mapcat #(get-in % [:data :dismissed]))
