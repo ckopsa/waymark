@@ -629,9 +629,14 @@ function renderCollection(view, doc, hints) {
   const kind = doc.kind.replace("_collection", "");
   const panel = el("div", {class:"panel"});
   const colName = titles(kind);
+  /* a remote kind names its peer beside the title (R-12.5) */
+  const peer = (kindSource(wellKnownNow, kind) || {}).peer;
   panel.append(el("div", {class:"crumbs"},
     el("a", {href:"#"}, "Workspace"), " / ", colName));
-  panel.append(el("h2", {}, colName));
+  panel.append(el("h2", {}, colName, peer
+    ? el("span", {class: "peer-name", "data-surface": "peer-name",
+                  style: "opacity:.6;font-weight:400;margin-left:.5em"}, peer.name)
+    : null));
   /* the server's own sentence, verbatim — it carries the honest filter
      echo ("filtered: state=retired") and count */
   if (doc.summary) panel.append(el("div", {class:"metaline"}, doc.summary));
