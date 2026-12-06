@@ -1472,7 +1472,8 @@ routes only. R-5.9 names the change.
   It shows the two public keys, `own_public_key` and
   `peer_public_key`: they are public, and the two people can compare
   them to make sure that the pairing is with the correct engine. It
-  does not show `own_key`, the id of the secret row: that is a
+  does not show `own_key` or `previous_key`, the ids of secret rows
+  (the current key and the one the last rotate replaced): each is a
   reference no person can use. The private key stays in its secret
   row and no page and no `waymark_show` ever shows it.
 
