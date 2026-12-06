@@ -1132,8 +1132,9 @@
   "The store cursor (`store/cursor-get`, `store/cursor-set!`) under which
   the event a sitting last pulled its inbox through is kept, as a chat's
   is (`chat-cursor`), so a restart or a full `hint-cursors` does not
-  lose it (ticket 3698602a). One row per sitting that pulled; the
-  engine never drops it."
+  lose it (ticket 3698602a). One row per sitting that pulled; it is
+  dropped when the sitting ends (seats.inbox `drop-sitting-cursor!`,
+  which spells this same name)."
   [sitting-id]
   (str "sitting-inbox:" sitting-id))
 
