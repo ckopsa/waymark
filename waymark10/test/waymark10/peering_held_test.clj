@@ -15,7 +15,6 @@
             [waymark10.server.invoke :as inv]
             [waymark10.server.mcp :as mcp]
             [waymark10.server.mcp.gate :as mcp-gate]
-            [waymark10.server.peer-surface :as surface]
             [waymark10.server.peering.remote :as remote]
             [waymark10.server.peers :as peers]
             [waymark10.server.store :as store]
@@ -95,22 +94,6 @@
     (inv/invoke! eng :grant (str (:id g)) :accept {} {:principal p})
     (str (:id g))))
 
-(defn- powers-asked!
-  "Mirror on `hosted` the laptop's own publication for peer `lid`, with
-  its powers' tokens under discovery's doors.ask.powers, where a grant
-  naming laptop~<token> looks for them (R-8.1). The publication leaves
-  them out today; a follow-up ticket names that gap."
-  [hosted hid laptop lid]
-  (let [pub (dissoc (remote/publication laptop (peers/peer-row laptop lid)) :hash)
-        tokens (->> [:links :actions]
-                    (mapcat #(vals (get-in pub [:powers %])))
-                    (keep #(when (map? %) (some-> (:capability %) str not-empty)))
-                    distinct sort vec)]
-    (surface/publish! hosted (peers/peer-row hosted hid)
-                      (assoc-in pub [:discovery :doors :ask :powers] tokens)
-                      ;; past the minute the laptop's own publish started
-                      (.plusSeconds (Instant/now) 120))))
-
 (defn- paired
   "The hosted engine with the shared peer `laptop`, which Colton owns and
   every member may use; the laptop serves `emila` and `ticket` to it;
@@ -141,7 +124,6 @@
         lid (str (:id l))]
     (inv/invoke! laptop :peer lid :approve {} {:principal colton})
     (remote/publish! laptop lid)
-    (powers-asked! hosted (str (:id h)) laptop lid)
     {:hosted hosted :laptop laptop :direct? direct? :log log
      :hid (str (:id h)) :lid lid
      :coltons (grant! hosted colton member-scope)

@@ -110,12 +110,19 @@
   [eng row]
   (when (serving? row)
     (when-some [vis (visibility eng row)]
-      (let [pub {:protocol 1
+      (let [;; the dark rows' tools too, read from their rows and
+            ;; not from memory, so a restart changes no hash (R-4.12)
+            powers (gate/affordances-for eng vis #{:live :dark})
+            ;; the tokens a grant naming peer~<token> looks for (R-8.1)
+            tokens (->> [:links :actions]
+                        (mapcat #(vals (get powers %)))
+                        (keep #(when (map? %) (some-> (:capability %) str not-empty)))
+                        distinct sort vec)
+            pub {:protocol 1
                  :waymark "10"
-                 :discovery (discovery eng vis)
-                 ;; the dark rows' tools too, read from their rows and
-                 ;; not from memory, so a restart changes no hash (R-4.12)
-                 :powers (gate/affordances-for eng vis #{:live :dark})}]
+                 :discovery (cond-> (discovery eng vis)
+                              (seq tokens) (assoc-in [:doors :ask :powers] tokens))
+                 :powers powers}]
         (assoc pub :hash (surface/hash-of pub))))))
 
 (defn publish!
