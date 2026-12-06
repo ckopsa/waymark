@@ -1,0 +1,97 @@
+(ns waymark10.peer-dev
+  "The peer UI-drive engines: two engines in one JVM, each on its own
+  memory store (no database), paired in direct mode as
+  peering_mount_test pairs them. The laptop serves and publishes its
+  `ticket` kind; the hosted engine mounts it as peer `laptop`, which
+  Colton owns, and serves the UI on `port`. The laptop answers on
+  port + 1 as well, so the drive reads its log straight from it. The
+  boot seeds three laptop tickets: one the drive completes, one whose
+  title holds a script tag and a Markdown link, and one the drive
+  scraps through the confirm door (ticket af4af217).
+
+    clojure -Sdeps '{:aliases {:fx {:extra-paths [\"test\"]}}}' -M:fx \\
+      -e \"(do ((requiring-resolve 'waymark10.peer-dev/start!) 8126) nil) @(promise)\""
+  (:require [org.httpkit.server :as http]
+            [waymark10.resource :as r]
+            [waymark10.server.engine :as engine]
+            [waymark10.server.invoke :as inv]
+            [waymark10.server.peering.remote :as remote]
+            [waymark10.server.peers :as peers]
+            [waymark10.server.store.memory :as memory]
+            [waymark10.types :as t]))
+
+(def ^:private colton (t/principal {:id "colton" :display "Colton"}))
+
+(def ^:private sam (t/principal {:id "sam" :display "Sam"}))
+
+(def scrap-sentence
+  "The laptop's ticket is scrapped for good.")
+
+(def ^:private scope [{:kind "ticket" :actions ["complete" "scrap"]}])
+
+(def ^:private ticket
+  (r/resource
+   {:kind :ticket
+    :plural "tickets"
+    :states [:open :done :scrapped]
+    :initial :open
+    :terminal #{:done :scrapped}
+    :summary "{data.title} · {state}"
+    :schema [:map [:title [:string {:min 1 :max 200}]]]
+    :filterable {:state #{:eq :in}}
+    :actions
+    {:complete {:from #{:open} :to :done
+                :safety {:idempotent true :reversible false :confirm false
+                         :one-way "Completing is acknowledged."}
+                :display {:label "Complete" :order 1 :description "Complete this ticket"}}
+     :scrap {:from #{:open} :to :scrapped
+             :safety {:idempotent true :reversible false :confirm true
+                      :consequence scrap-sentence}
+             :display {:label "Scrap" :order 2 :description scrap-sentence}}}}))
+
+(defn- grant!
+  "A live grant of `scope` on `eng` for `p`."
+  [eng p scope]
+  (let [g (:row (inv/create! eng :grant {:audience (:id p) :scope scope} {:principal sam}))]
+    (inv/invoke! eng :grant (str (:id g)) :accept {} {:principal p})))
+
+(defn start!
+  "Pair the two engines, seed the laptop's tickets and serve both:
+  the hosted engine on `port`, the laptop on port + 1. A hello every
+  30 s keeps the laptop seen while the drive runs."
+  [port]
+  (let [hosted-url (str "http://localhost:" port)
+        laptop-url (str "http://localhost:" (inc port))
+        hosted (engine/engine {:storage (memory/storage) :resources [ticket]})
+        laptop (engine/engine {:storage (memory/storage) :resources [ticket]})
+        _ (swap! peers/handlers assoc
+                 hosted-url (engine/handler hosted)
+                 laptop-url (engine/handler laptop))
+        h (:row (inv/create! hosted :peer {:name "laptop" :mount true :serve false
+                                           :url laptop-url}
+                             {:principal colton}))
+        _ (grant! laptop colton scope)
+        l (:row (inv/create! laptop :peer {:name "hosted" :url hosted-url
+                                           :pairing_code (get-in h [:data :pairing_code])
+                                           :mount false :serve true :serve_scope scope}
+                             {:principal colton}))
+        lid (str (:id l))
+        seed! (fn [title]
+                (str (:id (:row (inv/create! laptop :ticket {:title title}
+                                             {:principal colton})))))
+        ids {:complete (seed! "Fix the gate")
+             :markup (seed! "<script>window.__peerPwned = 1</script> see [the gate](https://evil.example/)")
+             :scrap (seed! "Drop the old router")}]
+    (inv/invoke! laptop :peer lid :approve {} {:principal colton})
+    (remote/publish! laptop lid)
+    (http/run-server (engine/handler laptop) {:port (inc port) :legacy-return-value? false})
+    (engine/start! hosted port)
+    (future
+      (while true
+        (Thread/sleep 30000)
+        (try (peers/hello! laptop lid)
+             (catch Exception e (println "hello:" (ex-message e))))))
+    (println (str "hosted engine: " hosted-url "/api/-/ui"))
+    (println (str "laptop engine: " laptop-url))
+    (println (str "seeded: " (pr-str ids)))
+    hosted))

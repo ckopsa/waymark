@@ -2134,6 +2134,34 @@ jobs:
         env:
           SHOTS: ${{ runner.temp }}/ui-access-shots
         run: node waymark10/scripts/ui-drive.mjs access
+      # Two peered engines in one JVM, on memory stores (no database):
+      # waymark10.peer-dev serves the hosted engine on 8126 and the
+      # laptop it mounts on 8127. ui-drive.mjs's `peer` mode completes a
+      # remote ticket through the UI and reads the laptop's own log, shows
+      # a remote title's markup as text, and sends a remote confirm door's
+      # sentence as Waymark-Confirm (ticket af4af217).
+      - name: Boot the peered engines
+        working-directory: waymark10
+        run: |
+          sdeps="${CLJ_SDEPS%\}} :aliases {:fx {:extra-paths [\"test\"]}}}"
+          nohup clojure -Sthreads 1 -Sdeps "$sdeps" -M:fx -e \
+            "(do ((requiring-resolve 'waymark10.peer-dev/start!) 8126) nil) @(promise)" \
+            > "$RUNNER_TEMP/peer-dev.log" 2>&1 &
+          for _ in $(seq 1 120); do
+            if curl -fsS http://localhost:8126/api/-/ui > /dev/null 2>&1 &&
+               curl -fsS -H 'x-waymark-principal: colton' http://localhost:8127/api/tickets > /dev/null 2>&1; then
+              cat "$RUNNER_TEMP/peer-dev.log"
+              exit 0
+            fi
+            sleep 2
+          done
+          cat "$RUNNER_TEMP/peer-dev.log"
+          echo "the peered engines never answered on 8126 and 8127"
+          exit 1
+      - name: Drive a remote ticket through the UI
+        env:
+          SHOTS: ${{ runner.temp }}/ui-access-shots
+        run: node waymark10/scripts/ui-drive.mjs peer
       # the drive's screenshots ("Accept as quest": the offer, the tracker)
       - name: Upload the drive's screenshots
         if: always()
@@ -2145,7 +2173,9 @@ jobs:
           retention-days: 7
       - name: Engine log
         if: failure()
-        run: cat "$RUNNER_TEMP/access-dev.log" || true
+        run: |
+          cat "$RUNNER_TEMP/access-dev.log" || true
+          cat "$RUNNER_TEMP/peer-dev.log" || true
 
   # ── THE PHONE QUEST DRIVE ────────────────────────────────────────────
   #
