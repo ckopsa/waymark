@@ -131,6 +131,18 @@
         "a list slot still fetches its top rows")
     (is (str/includes? page ".slot-spark-line"))))
 
+(deftest a-remote-tile-rides-the-page
+  ;; peering piece 10: the grid reads /-/tiles once; a slot whose tile
+  ;; is not `local` draws from it (away with seen_at, a refusal's
+  ;; problems), and a local one still reads its collection
+  (let [page (sut/assemble)]
+    (is (str/includes? page "/-/tiles`"))
+    (is (str/includes? page "const tilesP = dashTiles(doc.self);"))
+    (is (str/includes? page "return fillRemotePanel(panel, tile, openHref, problem);")
+        "the remote fork sits in fillSlotPanel")
+    (is (str/includes? page "tile.seen_at"))
+    (is (str/includes? page "tile.problems.map("))))
+
 ;; ── addresses and hands in a field cell (waymark-tx8n) ────────────
 ;; Fields that hold a row's address rendered as dead strings: "What is
 ;; it about" on a hypothesis screen listed /api/people/01H… and left
