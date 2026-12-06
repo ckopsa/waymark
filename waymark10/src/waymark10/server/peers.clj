@@ -598,10 +598,12 @@
    :vars [:caller]
    :explain "The narrowing on `{caller}` is wider than serve_scope. A narrowing never widens what this peer may do here."
    :open "Make that narrowing's scope narrower, or serve_scope wider with restate."}
-  [row inp _ctx]
+  [row inp ctx]
   ;; R-14.31: each scope within serve_scope, so a change of narrowings
-  ;; never asks for a new approve
-  (let [held (vec (restated row inp :serve_scope))]
+  ;; never asks for a new approve; a `*` entry is judged as the kinds it
+  ;; reads, so a narrowing may name one of them
+  (let [held (grants/expand-every-kind (some-> (:rdefs ctx) (apply []))
+                                       (vec (restated row inp :serve_scope)))]
     (if-some [wide (some #(when (op/scope-beyond (vec (:scope %)) [held]) %)
                          (restated row inp :narrowings))]
       (t/deny {:vars {:caller (str (:caller wide))}})
