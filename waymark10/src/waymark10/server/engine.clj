@@ -147,6 +147,30 @@
                   "apply the plan (make migrate10 APPLY=1) or boot with :auto-migrate")))
       (migrate/assert-known-states! storage rdefs))))
 
+(defn peering
+  "The peer limits (docs/spec-peering.md R-10.7) peers.clj's guards read
+  through the ctx: {:per-member n :engine-limit n}. Each is the
+  :peering option's, else WAYMARK10_PEERING_PER_MEMBER and
+  WAYMARK10_PEERING_ENGINE_LIMIT — `peering.per_member` and
+  `peering.engine_limit` as the refusals name them — read once at
+  boot. A value that is not a whole number refuses the boot. `env` is
+  any (fn [name] value); tests pass a map."
+  ([opts] (peering opts #(System/getenv ^String %)))
+  ([opts env]
+   (let [read (fn [var]
+                (when-some [v (some-> (env var) str/trim not-empty)]
+                  (let [n (parse-long v)]
+                    (if (nat-int? n)
+                      n
+                      (throw (ex-info (str var " is not a whole number: " v)
+                                      {:var var :value v}))))))
+         from-env (cond-> {}
+                    (some? (read "WAYMARK10_PEERING_PER_MEMBER"))
+                    (assoc :per-member (read "WAYMARK10_PEERING_PER_MEMBER"))
+                    (some? (read "WAYMARK10_PEERING_ENGINE_LIMIT"))
+                    (assoc :engine-limit (read "WAYMARK10_PEERING_ENGINE_LIMIT")))]
+     (not-empty (merge from-env (:peering opts))))))
+
 (defn engine
   "The booted engine. render-fn runs inside the invoke transaction,
   so it stays pure: no storage reads, and the probe runs for the
@@ -210,11 +234,6 @@
                                       :role-retry-ms :law-refresh-debounce-ms
                                       :report-pass
                                       :members :collab-heartbeat-ms
-                                      ;; the peer limits (docs/spec-peering.md
-                                      ;; R-10.7): {:per-member n
-                                      ;; :engine-limit n}, read by
-                                      ;; peers.clj's guards through the ctx
-                                      :peering
                                       :presence-heartbeat-ms
                                       :collab-ticket-ttl-ms
                                       :intents-heartbeat-ms
@@ -300,6 +319,9 @@
                                        (catch java.time.format.DateTimeParseException _
                                          (throw (ex-info (str "WAYMARK_ENGINE_EXPIRES_AT is not an instant: " at)
                                                          {:expires-at at})))))
+                    ;; the peer limits: the :peering option, else the
+                    ;; operator's settings (see `peering`)
+                    :peering (peering opts)
                     :registry (atom reg)
                     ;; the assembled selection, kept because the
                     ;; router seam asks for it again at handler time

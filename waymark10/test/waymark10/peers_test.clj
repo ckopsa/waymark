@@ -265,6 +265,25 @@
       (is (= "retired" (state-of eng one)))
       (is (some? (peer! eng colton "three"))))))
 
+(deftest a-configured-limit-reaches-the-guard
+  (testing "the operator's settings are read into :peering"
+    (is (= {:per-member 1 :engine-limit 3}
+           (engine/peering {} {"WAYMARK10_PEERING_PER_MEMBER" "1"
+                               "WAYMARK10_PEERING_ENGINE_LIMIT" " 3 "})))
+    (is (nil? (engine/peering {} {})))
+    (is (= {:per-member 4 :engine-limit 3}
+           (engine/peering {:peering {:per-member 4}}
+                           {"WAYMARK10_PEERING_PER_MEMBER" "1"
+                            "WAYMARK10_PEERING_ENGINE_LIMIT" "3"}))
+        "the :peering option wins over the setting")
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (engine/peering {} {"WAYMARK10_PEERING_PER_MEMBER" "many"}))))
+  (testing "a configured `peering.per_member` of 1 refuses a member's second peer"
+    (let [eng (solo {:peering (engine/peering {} {"WAYMARK10_PEERING_PER_MEMBER" "1"})})]
+      (peer! eng colton "one")
+      (is (= "peer-limit-for-the-member"
+             (refused-by (refusal #(peer! eng colton "two"))))))))
+
 (deftest a-name-in-use-is-refused-with-a-free-one
   (let [eng (solo)]
     (peer! eng colton "laptop")
