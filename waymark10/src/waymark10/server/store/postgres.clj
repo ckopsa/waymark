@@ -1393,6 +1393,11 @@
          consumer (long position)])
     nil)
 
+  (cursor-delete! [_ tx consumer]
+    (jdbc/execute-one!
+     tx ["DELETE FROM waymark10_cursors WHERE consumer = ?" consumer])
+    nil)
+
   (claim-job-lease! [_ tx job-id holder ttl-seconds]
     (let [res (jdbc/execute-one!
                tx [(str "INSERT INTO waymark10_job_leases"

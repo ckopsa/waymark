@@ -557,3 +557,17 @@
                                           (with-feed-token (:data row) next-token expires now)
                                           (:next-flip-at row))
                       {:token next-token :expires_at expires})))))))))))
+
+(defn drop-sitting-cursor!
+  "The sitting `sitting-id` ended: the store cursor its inbox pulls kept
+  (routes/seats `sitting-cursor`, the same name) has no reader left, so
+  its row is dropped (ticket d9ceaaf5). Absent is a no-op. Never throws."
+  [eng sitting-id]
+  (try
+    (let [st (:storage eng)
+          c (str "sitting-inbox:" sitting-id)]
+      (store/with-tx st #(store/cursor-delete! st % c)))
+    (catch Exception e
+      (binding [*out* *err*]
+        (println "waymark10 inbox: sitting" sitting-id
+                 "kept its inbox cursor —" (ex-message e))))))
