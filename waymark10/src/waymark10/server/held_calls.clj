@@ -1761,8 +1761,9 @@
   if some did, it fails naming them. A door with no digests keeps the
   strict version fence.
 
-  `sink`, when given, is an atom that receives an invite's sign-in
-  link (`invite-link`)."
+  `sink`, when given, is an atom of a map that receives an invite's
+  sign-in link (`invite-link`) as :invite-link, and a birth's one-time
+  answer (a peer's pairing code, land/answer) as :answer."
   [eng row sink]
   (let [{:keys [kind action id if_match prefill_digests]} (get-in row [:data :door])
         picked (chosen row)
@@ -1805,7 +1806,12 @@
                       (throw e))))
             written (:row res)]
         (when-some [link (when sink (invite-link kind written))]
-          (reset! sink link))
+          (swap! sink assoc :invite-link link))
+        ;; a held peer create's pairing code (ticket 41162284): it
+        ;; rides the allowing person's answer alone, as an invite's
+        ;; link does, and `finish!` below writes none of it
+        (when-some [a (when sink (:answer res))]
+          (swap! sink assoc :answer a))
         (finish! eng (:id row) :land
                  {:answer (wire/write-json
                            (cond-> {:kind (name kind) :action (name action)}
@@ -1836,7 +1842,8 @@
   already committed, and a wire failure is a fact about the call, not
   about the tap.
 
-  `sink`, when given, receives an invite's sign-in link (HC3)."
+  `sink`, when given, receives an invite's sign-in link (HC3) and a
+  birth's one-time answer (forward-door!)."
   ([eng row] (forward! eng row nil))
   ([eng row sink]
    (when (= :allowed (:state row))
@@ -2046,15 +2053,20 @@
            (:transition out)
            (nil? (:replayed? out))
            (= :allowed (:state (:row out))))
-    (let [link (atom nil)]
+    (let [sink (atom {})]
       (try
-        (forward! eng (:row out) link)
+        (forward! eng (:row out) sink)
         (catch Exception e
           (warn! "the forward of held call " (:id (:row out)) " failed ("
                  (ex-message e) ")")))
       ;; HC3 (ticket a052edca): an invite's sign-in link rides this
-      ;; answer alone, the allowing person's; no row keeps it
-      (cond-> out @link (assoc :invite-link @link)))
+      ;; answer alone, the allowing person's; no row keeps it. A held
+      ;; peer create's pairing code rides it the same way, as :answer
+      ;; (ticket 41162284), which the router answers beside the row
+      (let [{:keys [invite-link answer]} @sink]
+        (cond-> out
+          invite-link (assoc :invite-link invite-link)
+          answer (assoc :answer answer))))
     out))
 
 ;; ── the notifier (bead waymark-fp62.10.3) ───────────────────────────
