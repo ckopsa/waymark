@@ -63,6 +63,8 @@
             (map? doc) {:ref :known :peer peer
                         :state (some-> (:state doc) name)
                         :version (some-> (or (get-in doc [:meta :version]) (:version doc)) str)}
+            ;; a pause on the other engine reads as away (R-14.19)
+            (= :paused (peer-calls/not-served resp)) {:ref :unknown :peer peer}
             (contains? #{403 404 410} status) {:ref :gone :peer peer}
             :else {:ref :unknown :peer peer}))))))
 

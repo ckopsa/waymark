@@ -128,6 +128,22 @@
 (defn- problem [type status title data]
   (answer-of (p/problem type status title data)))
 
+(defonce ^{:doc "(fn [eng peer-id]), run on its own thread when a forward to that
+  peer is refused because its engine does not serve this one (R-14.19,
+  rule 3). peering.remote fills it: this namespace may not require the
+  events."}
+  not-served-hook (atom nil))
+
+(defn not-served
+  "What answer `resp` says when the other engine does not serve this one,
+  its 403 `peer-not-served`: :paused for a pause there, which reads as
+  away (R-14.19), else :refused; nil for each other answer."
+  [resp]
+  (when (= 403 (:status resp))
+    (let [doc (try (wire/read-json (str (:body resp))) (catch Exception _ nil))]
+      (when (and (map? doc) (str/includes? (str (:type doc)) "peer-not-served"))
+        (if (= "paused" (some-> (:standing doc) str)) :paused :refused)))))
+
 (defn- away [row]
   (problem :peer-away 503 "The peer is away"
            {:detail (str "The engine of peer " (peer-name row)
@@ -320,7 +336,10 @@
                   (attempts/key-of! (:storage eng) attempt
                                     (get-in call [:headers "idempotency-key"]) (now-of eng)))
               sent (cond-> call k (assoc-in [:headers "idempotency-key"] k))
-              answer (if (direct? row) (direct! eng row sent) (poll! row sent))]
+              answer (if (direct? row) (direct! eng row sent) (poll! row sent))
+              ;; R-14.19, rule 3: the other engine serves this one no more
+              _ (when (= :refused (not-served answer))
+                  (when-some [f @not-served-hook] (future (f eng id))))]
           (cond
             (not (::timed-out answer)) (do (when attempt (attempts/forget! (:storage eng) attempt))
                                            answer)
@@ -516,7 +535,8 @@
                           (nil? row) "No peer has this id."
                           (not= "live" st) (str "This peer is " st ", so this engine runs no call for it.")
                           :else "This peer has no approved serve grant, so this engine runs no call for it.")
-                :peer (peer-name row)})
+                :peer (peer-name row)
+                :standing st})
       (let [sem (slots-of id)]
         (.acquire sem)
         (try

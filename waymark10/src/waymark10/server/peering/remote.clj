@@ -56,6 +56,11 @@
 
 (events/set-forwarder! #'peer-calls/forward!)
 
+;; a forward the other engine refused because it serves this one no more
+;; runs the re-read of R-14.19, rule 3
+(reset! peer-calls/not-served-hook
+        (fn [eng id] (events/unserved! eng (peers/peer-row eng id))))
+
 (defn dark-tools
   "Each mirrored tool whose server is dark now: `dark` on the hello
   answer (R-4.12)."
@@ -368,7 +373,9 @@
                               k nil)
             doc (when (peers/ok? resp) (read-body resp))]
         (if-not (map? doc)
-          (assoc resp :taken 0)
+          (do (when (= :refused (peer-calls/not-served resp))
+                (events/unserved! eng row))
+              (assoc resp :taken 0))
           (do (peers/seen! eng id (Instant/now))
               (merge {:status (:status resp)}
                      (events/take-frames! eng row (vec (:frames doc)) (:cursor doc)))))))))

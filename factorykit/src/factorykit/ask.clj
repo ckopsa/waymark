@@ -237,6 +237,14 @@
                                     :within {:kind kind :action :complete}}
                                    opts)))}))
 
+(defn- holders
+  "The blocked asks of `kind` whose blockers name remote ask `ref`, as
+  [kind id]."
+  [eng kind ref]
+  (vec (for [row (rows-of eng kind {:state "blocked"})
+             :when (some #{ref} (map str (get-in row [:data :blocked_by])))]
+         [(name kind) (str (:id row))])))
+
 (defn release-remote!
   "R-14.17: remote ask `ref` was heard to move. When it reads ended, the
   asks of `kind` that wait on it are released as a local ending releases
@@ -246,6 +254,9 @@
   [eng kind ref]
   (let [ctx (engine-ctx eng kind)
         r ((:ref-state ctx) ref)]
+    ;; R-14.19: a gone ref stays in the field, shown and cued, and
+    ;; releases nothing; known again lets the cue go
+    (ref-wall/mark-ref! (holders eng kind ref) ref r)
     (cond
       (= :unknown (:ref r)) :unknown
       (and (= :known (:ref r)) (ended-state? (:state r)))
@@ -290,7 +301,13 @@
                (swap! unread assoc peer
                       (into #{} (filter #(and (contains? waited %)
                                               (= :unknown (release-remote! eng kind %))))
-                            tried))))}))
+                            tried))))
+    ;; R-14.19: a regrant frame, or the link's report that the peer
+    ;; serves this engine no more, reads the blockers of those kinds again
+    :regrant! (fn [eng _peer fulls]
+                (doseq [ref (waited-on eng kind)
+                        :when (contains? fulls (:full (ref-wall/remote-ref ref)))]
+                  (release-remote! eng kind ref)))}))
 
 ;; ── the change link (step 3b) ───────────────────────────────────────
 
