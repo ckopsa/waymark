@@ -10,13 +10,19 @@
   copies a key by hand.
 
   TWO STEPS PAIR TWO ENGINES (R-1.28, R-1.29, R-1.32). A create with no
-  `pairing_code` answers this engine's own code on the row: the url of
-  this engine (WAYMARK10_PUBLIC_URL), the row's id, its public key, a
-  nonce and an expiry of 15 minutes, one base64url string. The other
-  engine creates its own row with that code; its create writes the key
-  and the row the code names, and POSTs its own public key to
-  `/api/-/peers/{id}/pair` there, signed by its new key. When that
-  engine cannot be reached, the row shows its own code instead, and a
+  `pairing_code` answers this engine's own code: the url of this engine
+  (WAYMARK10_PUBLIC_URL), the row's id, its public key, a nonce and an
+  expiry of 15 minutes, one base64url string. The code is shown ONE
+  TIME, in the create's answer (land/answer, members' :offer_reentry
+  posture): the row keeps only the nonce's hash and the expiry
+  (`pairing_nonce_hash`, `pairing_expires_at`), so no get, query,
+  history, log or frame shows it again. A code that is lost is not
+  shown again: the person retires the row and makes a new peer. The
+  other engine creates its own row with that code; its create writes
+  the key and the row the code names, and POSTs its own public key to
+  `/api/-/peers/{id}/pair` there, signed by its new key; that route
+  checks the nonce against the hash and the expiry. When that engine
+  cannot be reached, the create answers its own code instead, and a
   person gives it to the first engine through `pair` (R-1.30).
 
   `rotate` (R-1.31) makes a new pair and sends the new public key to
@@ -32,6 +38,8 @@
             [waymark10.guards :as g]
             [waymark10.resource :refer [defresource defhandler]]
             [waymark10.server.grants :as grants]
+            [waymark10.server.invoke.land :as land]
+            [waymark10.server.keys :as keys]
             [waymark10.server.outside-principal :as op]
             [waymark10.server.problems :as p]
             [waymark10.server.relays :as relays]
@@ -140,6 +148,20 @@
   "Is `code` (read) still before its expiry at `now`?"
   [code ^Instant now]
   (boolean (some-> (instant-of (:expires code)) (.isAfter now))))
+
+(defn code-open?
+  "Does peer `row` wait on a pairing code still before its expiry at
+  `now`? The row keeps the code's nonce hash and its expiry, never the
+  code (R-1.28)."
+  [row ^Instant now]
+  (let [d (:data row)]
+    (boolean (and (some? (:pairing_nonce_hash d))
+                  (some-> (instant-of (:pairing_expires_at d)) (.isAfter now))))))
+
+(defn nonce-fits?
+  "Is `nonce` the one whose hash peer `row` keeps? Constant time."
+  [row nonce]
+  (keys/equal? (keys/hash-b64 nonce) (get-in row [:data :pairing_nonce_hash])))
 
 ;; ── the dial ───────────────────────────────────────────────────────────
 
@@ -327,14 +349,23 @@
           (get-in [:data :value])
           private-key))
 
+(def ^:private shown-once
+  "Shown one time: this engine keeps only its hash. It stays good for 15 minutes; a code that is lost is not shown again, so retire this peer and make a new one.")
+
 (defn- with-code
-  "The row showing this engine's own pairing code, fresh."
+  "The row with this engine's own pairing code, fresh (R-1.28): the row
+  keeps the nonce's hash and the expiry, and the code rides the
+  create's answer, one time."
   [row ctx]
-  (let [expires (str (.plus (now-of ctx) (Duration/ofMinutes code-minutes)))]
-    (assoc-in row [:data :pairing_code]
-              (pairing-code {:url @own-url :peer (str (:id row))
-                             :key (get-in row [:data :own_public_key])
-                             :nonce (nonce) :expires expires}))))
+  (let [expires (str (.plus (now-of ctx) (Duration/ofMinutes code-minutes)))
+        n (nonce)
+        code (pairing-code {:url @own-url :peer (str (:id row))
+                            :key (get-in row [:data :own_public_key])
+                            :nonce n :expires expires})]
+    (-> (update row :data assoc
+                :pairing_nonce_hash (keys/hash-b64 n)
+                :pairing_expires_at expires)
+        (land/answer {:pairing_code code :expires_at expires :note shown-once}))))
 
 (defn- take-code
   "What the other engine's code says, written: its key, its row, and its
@@ -360,8 +391,15 @@
 
 (defn- paired [row ctx]
   (let [at (str (now-of ctx))]
-    (update row :data #(-> (dissoc % :pairing_code)
+    (update row :data #(-> (dissoc % :pairing_code :pairing_nonce_hash :pairing_expires_at)
                            (assoc :paired_at at :seen_at at :refused nil)))))
+
+(defn- drop-standing-code
+  "The peer kind's :data-migrate: a row made before the code was shown
+  one time holds `pairing_code` raw, and loses it at start. Its pairing,
+  if it had not completed, is made again from a new peer. Idempotent."
+  [data]
+  (dissoc data :pairing_code))
 
 (defn- born
   "The peer's own birth step, after the expansion's: the owner, its key
@@ -685,11 +723,13 @@
                         :label "Whose it is"
                         :spelled-by-hand "The person who made this, or the one the agent that made it acts for, written at birth; never typed."}}
     [:maybe [:string {:max 128}]]]
-   [:pairing_code {:optional true
-                   :x-display {:raw true
-                               :label "Its pairing code"
-                               :help "Give it to the other engine within 15 minutes: its create, or its pair, takes it. Gone once the pairing completes. Engine-written."}}
-    [:maybe [:string {:max 2000}]]]
+   [:pairing_nonce_hash {:optional true :secret true
+                         :x-display {:raw true
+                                     :label "Its pairing code's nonce, hashed"
+                                     :help "The SHA-256 of the nonce in the code the create answered one time; the pairing checks the other engine's nonce against it. Gone once the pairing completes. Engine-written."}}
+    [:maybe [:string {:max 100}]]]
+   (engine-written :pairing_expires_at "Its pairing code expires" "When the code the create answered one time stops working, 15 minutes after its making. Gone once the pairing completes."
+                   [:maybe :waymark/instant])
    (engine-written :own_public_key "This engine's public key" "The public half of the key this engine signs with for this peer."
                    [:maybe [:string {:max 200}]])
    [:own_key {:optional true :kind :secret
@@ -768,6 +808,8 @@
    :sortable {:fields [:name] :default "name"}
    :no-own-surface "A peer is the house's; only a grant that names the kind shows that one exists."
    :on-create born
+   ;; a code kept raw from before it was shown one time is dropped at start
+   :data-migrate drop-standing-code
    ;; the states, approve, pause, resume, restate, retire, the five
    ;; engine-written fields, the create walls and the birth step
    ;; (docs/spec-peering.md R-1.23c)
@@ -851,8 +893,7 @@
      :handler take-the-surface
      :display {:label "Published"}}}
    :deviations
-   ["R-1.28 says the engine shows the pairing code one time. It shows it on the row, in pairing_code, until the pairing completes; the code expires in 15 minutes all the same."
-    "R-1.31 says engine A tries a rotate again while engine B is away, and records `refused` after 7 days. The rotate refuses at once instead, and the old key still signs."]})
+   ["R-1.31 says engine A tries a rotate again while engine B is away, and records `refused` after 7 days. The rotate refuses at once instead, and the old key still signs."]})
 
 ;; ── reading and stamping ───────────────────────────────────────────────
 

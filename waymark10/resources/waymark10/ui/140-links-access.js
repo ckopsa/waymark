@@ -491,6 +491,19 @@ function inviteLinkDialog(link) {
     copyOk: "sign-in link copied",
     copyFallback: "copy blocked by the browser — the link is selected, press Ctrl-C"});
 }
+/* R-1.28: a peer's create answers this engine's pairing code once,
+   beside the row; the row keeps only its nonce's hash, so this dialog
+   is the one place it is shown */
+function pairingCodeDialog(answer) {
+  return secretDialog({
+    heading: "This engine's pairing code",
+    note: "Shown one time, and good for 15 minutes: give it to the other " +
+          "engine now. A code that is lost is not shown again; retire this " +
+          "peer and make a new one.",
+    value: answer.pairing_code,
+    copyOk: "pairing code copied",
+    copyFallback: "copy blocked by the browser — the code is selected, press Ctrl-C"});
+}
 async function renderAccess(view, seq) {
   let w = null;
   try { w = await wellKnown(); } catch { /* the asks stay empty */ }

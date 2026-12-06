@@ -1139,6 +1139,20 @@
            :headers {"Content-Type" (:media-type hit)}
            :body (:response hit)})
 
+        ;; a birth's minted secret (land/answer from :on-create, the
+        ;; peer's pairing code) answers beside the envelope, once; it
+        ;; is stored nowhere, so a replay lacks it
+        (:answer result)
+        (let [row (:row result)
+              env (render/envelope rdef row
+                                   (assoc (render-opts eng req)
+                                          :document-log (document-log-hook eng req)))]
+          (json-response 201 (assoc env "answer" (:answer result))
+                         media-type
+                         {"ETag" (get-in env ["meta" "etag"])
+                          "Location" (str "/api/" plural "/" (:id row))
+                          "Cache-Control" "no-store"}))
+
         :else
         (let [row (:row result)]
           (envelope-response eng rdef row req 201
