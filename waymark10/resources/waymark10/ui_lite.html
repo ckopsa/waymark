@@ -820,7 +820,7 @@ async function renderResource(href) {
 
   $main.replaceChildren(
     el("p", {class: "crumb"},
-      el("a", {href: "#" + collectionOf(doc.self)}, "‹ " + titles(doc.kind))),
+      el("a", {href: "#" + collectionPathOf(doc.self)}, "‹ " + titles(doc.kind))),
     el("h1", {}, doc.summary || doc.kind),
     el("p", {}, el("span", {class: "statechip"}, doc.state), " ",
       el("span", {class: "meta"},
@@ -838,7 +838,6 @@ async function renderResource(href) {
     ...embeddedSections(doc));
   watchScope({self: doc.self});
 }
-function collectionOf(self) { return self.split("/").slice(0, 3).join("/"); }
 function becomesText(ba) {
   if (ba.at) return "available at " + ba.at;
   if (ba.in_states) return "available in state(s) " + ba.in_states.join(", ");
