@@ -74,6 +74,7 @@
             [waymark10.resource :refer [defresource defhandler]]
             [waymark10.saved-view :as sv]
             [waymark10.schema :as schema]
+            [waymark10.stored-query :as sq]
             [waymark10.types :as t]))
 
 (set! *warn-on-reflection* true)
@@ -258,17 +259,30 @@
   rdef-of is the ctx :rdef-of consult, read' the ctx :read hook. An
   unknown target precedes all others — there is no law to judge the
   rest against. The :where battery is the SAME one saved_view and the
-  declaration-time [views] check run (views/view-where-problems)."
-  [rdef-of read' data]
-  (if-some [trdef (when-not (str/blank? (str (:target data)))
-                    (rdef-of (str (:target data))))]
-    (-> []
-        (into (when-some [w (sv/parse-where (:where data))]
-                (views/view-where-problems trdef w)))
-        (into (view-ref-problems rdef-of read' trdef (:view data)))
-        (into (when-some [m (:measure data)] (measure-problems trdef m))))
-    [(str "target " (pr-str (:target data))
-          " names no kind this engine serves")]))
+  declaration-time [views] check run (views/view-where-problems).
+
+  A target on a peer, `{peer}~{kind}`, is a stored query
+  (docs/spec-peering.md R-14.21): its :where is judged against the
+  filters the peer publishes, read through find-rows (the ctx :find).
+  This engine holds no declaration of that kind to judge a :view or a
+  :measure by, and the measure on a remote kind is not served yet."
+  ([rdef-of read' data] (slot-problems rdef-of read' nil data))
+  ([rdef-of read' find-rows data]
+   (if (sq/remote? (:target data))
+     (cond-> (sq/filter-problems (str (:target data))
+                                 (sq/published-filters find-rows (:target data))
+                                 (sv/parse-where (:where data)))
+       (some? (:measure data))
+       (conj (str "a measure on remote kind " (:target data) " is not served")))
+     (if-some [trdef (when-not (str/blank? (str (:target data)))
+                       (rdef-of (str (:target data))))]
+       (-> []
+           (into (when-some [w (sv/parse-where (:where data))]
+                   (views/view-where-problems trdef w)))
+           (into (view-ref-problems rdef-of read' trdef (:view data)))
+           (into (when-some [m (:measure data)] (measure-problems trdef m))))
+       [(str "target " (pr-str (:target data))
+             " names no kind this engine serves")]))))
 
 (g/defguard slot-composes-declared-primitives
   {:judges [:target :where :view :measure]
@@ -278,7 +292,7 @@
    :explain "This slot does not compose declared primitives: {problems}"}
   [_row inp ctx]
   (if-some [rdef-of (:rdef-of ctx)]
-    (if-some [ps (seq (slot-problems rdef-of (:read ctx) inp))]
+    (if-some [ps (seq (slot-problems rdef-of (:read ctx) (:find ctx) inp))]
       (t/deny {:vars {:problems (str/join "; " ps)}})
       (t/allow))
     ;; no registry in scope (a render probe): advertise optimistically —

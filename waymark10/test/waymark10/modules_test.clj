@@ -381,6 +381,9 @@
                ;; the dashboard slot's measure (dashboard measures
                ;; 1/3): one slot's number over its time window
                "/api/dashboard_slots/:id/-/measure"
+               ;; a dashboard's tiles (peering R-14.23): one per active
+               ;; slot, a remote kind's tile `away` while its peer is
+               "/api/dashboards/:id/-/tiles"
                ;; a sealed walk's export (spec-guided-follow § 4): core's
                ;; one non-envelope answer, static and ahead of the
                ;; plural grammar
@@ -439,6 +442,8 @@
                  ;; and the slot's measure: /api/{plural}/{id}/-/{action}
                  ;; would read it as an action named "measure"
                  "/api/dashboard_slots/:id/-/measure"
+                 ;; and the dashboard's tiles, for the same reason
+                 "/api/dashboards/:id/-/tiles"
                  "/api/-/mirrors/:plural/:action"]]
         (is (< (at p) (at "/api/:plural"))
             (str p " would be read as a collection if it came later"))))

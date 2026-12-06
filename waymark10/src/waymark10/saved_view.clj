@@ -50,6 +50,7 @@
             [waymark10.checks.views :as views]
             [waymark10.guards :as g]
             [waymark10.resource :refer [defresource defhandler]]
+            [waymark10.stored-query :as sq]
             [waymark10.types :as t])
   (:import (java.net URLDecoder)
            (java.nio.charset StandardCharsets)))
@@ -102,13 +103,22 @@
   "Every violation of one saved view's field set against the live
   registry: rdef-of is the ctx :rdef-of consult (kind token or plural
   → rdef). An unknown target is the one problem that precedes all
-  others — there is no law to judge the rest against."
-  [rdef-of data]
-  (if-some [trdef (when-not (str/blank? (str (:target data)))
-                    (rdef-of (str (:target data))))]
-    (views/view-problems trdef (view-of data))
-    [(str "target " (pr-str (:target data))
-          " names no kind this engine serves")]))
+  others — there is no law to judge the rest against.
+
+  A target on a peer, `{peer}~{kind}`, is a stored query
+  (docs/spec-peering.md R-14.21): its :where is judged against the
+  filters the peer publishes, read through find-rows (the ctx :find)."
+  ([rdef-of data] (problems rdef-of nil data))
+  ([rdef-of find-rows data]
+   (if (sq/remote? (:target data))
+     (sq/filter-problems (str (:target data))
+                         (sq/published-filters find-rows (:target data))
+                         (parse-where (:where data)))
+     (if-some [trdef (when-not (str/blank? (str (:target data)))
+                       (rdef-of (str (:target data))))]
+       (views/view-problems trdef (view-of data))
+       [(str "target " (pr-str (:target data))
+             " names no kind this engine serves")]))))
 
 (g/defguard composes-declared-primitives
   {:judges [:target :view_kind :where :card :right :left]
@@ -118,7 +128,7 @@
    :explain "This view does not compose the target's declared primitives: {problems}"}
   [_row inp ctx]
   (if-some [rdef-of (:rdef-of ctx)]
-    (if-some [ps (seq (problems rdef-of inp))]
+    (if-some [ps (seq (problems rdef-of (:find ctx) inp))]
       (t/deny {:vars {:problems (str/join "; " ps)}})
       (t/allow))
     ;; no registry in scope (a render probe): advertise optimistically —
