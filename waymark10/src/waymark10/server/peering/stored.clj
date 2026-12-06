@@ -136,3 +136,4 @@
           running)))
 
 (reset! sq/publisher #'owner/published)
+(reset! sq/runner #'run)
