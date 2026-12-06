@@ -2305,6 +2305,109 @@ async function accessStory() {
   await evaljs(`document.querySelector("#sharebtn").click(); true`);
   B.close();
   await chrome.close();
+
+  await peerStory();
+}
+
+/* ════ a peer: its nav section, its remote list, the away banner ══════
+   access-dev serves no peer, so the page is booted against a fixture
+   well-known: the engine's own document with a `laptop~ticket` entry
+   carrying `peer` beside its kinds, as discovery lists a peer's kind
+   to a person who can use it. A read under /api/-/via/laptop/ is
+   recorded and answered with a local collection, so the remote list
+   renders. The stub is installed before each load, read off
+   localStorage `wm10.drive.peer`: connected, away, or member (the
+   document as served to a member whose grant admits nothing on the
+   peer, which lists no kind of it). */
+const PEER_SEEN = "2026-12-05T21:40:00Z";
+const peerStub = `(() => {
+  const mode = localStorage.getItem("wm10.drive.peer");
+  if (!mode) return;
+  const real = window.fetch;
+  window.__peerAsked = [];
+  const json = body => new Response(JSON.stringify(body),
+    {status: 200, headers: {"Content-Type": "application/json"}});
+  window.fetch = async (u, o) => {
+    const path = String(u).replace(location.origin, "");
+    if (path === "/api/.well-known/waymark") {
+      const r = await real(u, o);
+      if (!r.ok || mode === "member") return r;
+      const w = await r.json();
+      w.resources = Object.assign({}, w.resources, {"laptop~ticket":
+        {href: "/api/-/via/laptop/tickets",
+         peer: {name: "laptop", state: mode, seen_at: ${JSON.stringify(PEER_SEEN)}}}});
+      return json(w);
+    }
+    if (path.startsWith("/api/-/via/laptop/")) {
+      window.__peerAsked.push(path);
+      return real(path.startsWith("/api/-/via/laptop/schemas/")
+        ? "/api/schemas/held_call" : "/api/held_calls", o);
+    }
+    return real(u, o);
+  };
+})()`;
+async function peerStory() {
+  console.log("· a peer's nav section, its remote list and the away banner");
+  const script = (await send("Page.addScriptToEvaluateOnNewDocument",
+    {source: peerStub})).result.identifier;
+  const boot = async mode => {
+    await evaljs(`localStorage.setItem("wm10.drive.peer", ${JSON.stringify(mode)});
+                  history.replaceState(null, "", location.pathname); location.reload(); true`);
+    await sleep(1200);
+    await waitFor(`!!document.querySelector('#kinds [data-surface="nav-everything"]')`,
+                  "the nav of the " + mode + " boot");
+  };
+  const entry = `document.querySelector('#kinds [data-surface="nav-peer.laptop"]')`;
+  const readEntry = `(e => e && {href: e.getAttribute("href"), text: e.textContent,
+    state: e.querySelector(".peer-state")?.getAttribute("data-state")})(${entry})`;
+  const list = "#/api/-/via/laptop/tickets";
+
+  /* the owner: the peer's entry, connected, opens its ticket list */
+  await boot("connected");
+  await waitFor(`!!${entry}`, "the laptop's entry in the owner's nav");
+  const on = await evaljs(readEntry);
+  ok("the owner sees nav-peer.laptop, connected, leading to its ticket list",
+     on.href === list && on.state === "connected");
+  await evaljs(`${entry}.click(); true`);
+  await waitFor(`location.hash === ${JSON.stringify(list)} &&
+                 window.__peerAsked.some(p => p.startsWith("/api/-/via/laptop/tickets"))`,
+                "the laptop's ticket list read through the peer", 6000,
+                `({hash: location.hash, asked: window.__peerAsked})`);
+  await waitFor(`document.querySelector("#view").children.length > 0`,
+                "the laptop's ticket list rendered");
+  ok("the owner opens the ticket list at /api/-/via/laptop/tickets, with no away banner",
+     !(await evaljs(`!!document.querySelector('#view [data-surface="peer-away"]')`)));
+  await shot("peer-connected");
+
+  /* the peer away: the entry says so, the list page is the banner */
+  await boot("away");
+  await waitFor(`!!${entry}`, "the laptop's entry while it is away");
+  const off = await evaljs(readEntry);
+  ok("an away peer's entry reads away, with when it was seen",
+     off.state === "away" && off.text.includes(PEER_SEEN));
+  await evaljs(`location.hash = ${JSON.stringify(list)}; true`);
+  await waitFor(`!!document.querySelector('#view [data-surface="peer-away"]')`,
+                "the away banner on the laptop's ticket list");
+  const away = await evaljs(`(() => {
+    const v = document.querySelector("#view");
+    return {text: v.querySelector('[data-surface="peer-away"]').textContent,
+            children: v.children.length, rows: v.querySelectorAll("table, tr, [data-row]").length,
+            asked: window.__peerAsked}; })()`);
+  ok("the away list page shows peer-away with seen_at",
+     away.text.includes("laptop is away") && away.text.includes(PEER_SEEN));
+  ok("and no rows, read from nowhere",
+     away.children === 1 && away.rows === 0 && away.asked.length === 0);
+  await shot("peer-away");
+
+  /* a member who cannot use the peer: no section, in the bar or the drawer */
+  await boot("member");
+  ok("a member who cannot use the peer sees no section for it",
+     await evaljs(`!document.querySelector('[data-surface="nav-peer.laptop"]') &&
+                   !document.querySelector(".dr-peer, .nav-peer")`));
+
+  await send("Page.removeScriptToEvaluateOnNewDocument", {identifier: script});
+  await evaljs(`localStorage.removeItem("wm10.drive.peer"); location.reload(); true`);
+  await sleep(1200);
 }
 
 /* ════ invitation: one tap from the collection, and a decline ═════════
