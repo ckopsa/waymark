@@ -45,6 +45,13 @@
   nothing reaches another engine."
   nil)
 
+(def ^:dynamic *nested*
+  "True while a write runs inside a transaction it did not open, on a
+  path that reads no ref of its own (R-14.15): `invoke-in!`,
+  `create-in!` and a ctx `:rehearse`. There a ref that was not read
+  refuses with a sentence (`:unread`) rather than throwing."
+  false)
+
 (defn refs-in
   "Each remote ref `v` holds at any depth, as a set of strings."
   [v]
@@ -65,15 +72,19 @@
 
 (defn prefetched
   "What remote ref `v` read before the write's transaction opened
-  (`*read*`). A ref that was not read then is a defect, and it throws:
-  nothing reads another engine inside a transaction."
+  (`*read*`). A ref that was not read then answers `:unread` on a path
+  of `*nested*`, which the wall refuses with a sentence; on any other
+  path it is a defect, and it throws: nothing reads another engine
+  inside a transaction."
   [v]
   (let [v (str v)]
     (if-some [[_ r] (find *read* v)]
       r
-      (throw (ex-info (str "Remote ref " (pr-str v) " was not read before the"
-                           " write's transaction opened (R-14.15).")
-                      {:ref v})))))
+      (if *nested*
+        {:ref :unread :peer (:peer (remote-ref v))}
+        (throw (ex-info (str "Remote ref " (pr-str v) " was not read before the"
+                             " write's transaction opened (R-14.15).")
+                        {:ref v}))))))
 
 ;; ── a ref that went out of the grant (R-14.19, piece 9b) ──────────────
 
@@ -202,6 +213,9 @@
           :known nil
           :gone {:problem (str at " names no " (:full remote) ": " (pr-str id)
                                " is gone from " (:peer remote) ", or is not yours to see.")}
+          :unread {:problem (str at " names " (pr-str id) ", a row of " (:peer remote)
+                                 ", and this door cannot judge a ref to a row of a peer:"
+                                 " it runs inside another write, which did not read it.")}
           {:problem (str at " names " (pr-str id) ", and " (away (:peer remote)))
            :unknown true
            :warn (= :warn on-unknown)}))

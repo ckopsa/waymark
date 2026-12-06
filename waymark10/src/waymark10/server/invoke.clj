@@ -437,31 +437,32 @@
                (let [trdef (or (get (resources engine) target-kind)
                                (throw (p/not-found target-kind id)))
                      acknowledged (or (:acknowledged opts) #{})
-                     res (if (nil? id)
-                           (let [model (or (:create-schema trdef) (:schema trdef))
-                                 inp (schema/apply-defaults
-                                      model (schema/decode model (or body {})))]
-                             (when-some [errors (schema/closed-errors model inp)]
-                               (throw (p/schema-invalid :create errors)))
-                             {:valid? true
-                              :warnings (not-empty
-                                         (:warned
-                                          (create-guard-pass
-                                           (create-walled-guards trdef) inp
-                                           (make-ctx engine tx :dry-run principal
-                                                     {:grant grant})
-                                           acknowledged)))})
-                           (invoke-in-tx!
-                            engine tx trdef target-kind (str id)
-                            (or (some-> (get-in trdef [:actions action-name])
-                                        (assoc :name action-name))
-                                (throw (p/no-such-action target-kind
-                                                         action-name)))
-                            (body-digest body) body
-                            {:principal principal
-                             :grant grant
-                             :dry-run true
-                             :acknowledged acknowledged}))]
+                     res (binding [ref-wall/*nested* true]
+                           (if (nil? id)
+                             (let [model (or (:create-schema trdef) (:schema trdef))
+                                   inp (schema/apply-defaults
+                                        model (schema/decode model (or body {})))]
+                               (when-some [errors (schema/closed-errors model inp)]
+                                 (throw (p/schema-invalid :create errors)))
+                               {:valid? true
+                                :warnings (not-empty
+                                           (:warned
+                                            (create-guard-pass
+                                             (create-walled-guards trdef) inp
+                                             (make-ctx engine tx :dry-run principal
+                                                       {:grant grant})
+                                             acknowledged)))})
+                             (invoke-in-tx!
+                              engine tx trdef target-kind (str id)
+                              (or (some-> (get-in trdef [:actions action-name])
+                                          (assoc :name action-name))
+                                  (throw (p/no-such-action target-kind
+                                                           action-name)))
+                              (body-digest body) body
+                              {:principal principal
+                               :grant grant
+                               :dry-run true
+                               :acknowledged acknowledged})))]
                  (when-some [warned (seq (:warnings res))]
                    (throw (p/warning-refused (if id action-name :create) warned)))
                  res))
@@ -1872,10 +1873,11 @@
                   (throw (p/no-such-action kind action-name)))
         _ (when (:bulk adefn)
             (throw (p/no-such-action kind action-name)))
-        res (invoke-in-tx! engine tx rdef kind (str id) adefn
-                           (body-digest body) body
-                           (-> (dissoc opts :sink :grant :power)
-                               (assoc :require-key? false)))]
+        res (binding [ref-wall/*nested* true]
+              (invoke-in-tx! engine tx rdef kind (str id) adefn
+                             (body-digest body) body
+                             (-> (dissoc opts :sink :grant :power)
+                                 (assoc :require-key? false))))]
     (some-> sink (swap! conj {:kind kind :action action-name :res res}))
     res))
 
@@ -1887,10 +1889,11 @@
   [engine tx kind body {:keys [principal sink] :as opts}]
   (engine-hand! principal "create-in!")
   (let [rdef (rdef-of engine kind)
-        res (create-in-tx! engine tx kind
-                           (schema/encode (or (:create-schema rdef) (:schema rdef))
-                                          (or body {}))
-                           (dissoc opts :sink :grant))]
+        res (binding [ref-wall/*nested* true]
+              (create-in-tx! engine tx kind
+                             (schema/encode (or (:create-schema rdef) (:schema rdef))
+                                            (or body {}))
+                             (dissoc opts :sink :grant)))]
     (some-> sink (swap! conj {:kind kind
                               :action (first (:create-action-names rdef))
                               :res res}))
