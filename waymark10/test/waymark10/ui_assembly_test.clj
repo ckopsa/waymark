@@ -51,6 +51,20 @@
     (is (str/includes? page "\"peer-name\"")
         "a remote list names its peer beside the title")))
 
+(deftest a-remote-row-is-its-forwarded-envelope-shown-as-text
+  ;; docs/spec-peering.md R-12.3, R-12.5, R-5.5
+  (let [page (sut/assemble)]
+    (is (str/includes? page "const peer = remotePeer(doc);")
+        "a remote row names its peer beside the title")
+    (is (str/includes? page "if (ok && remotePeer(body)) hints = plainProse(hints);")
+        "remote prose never reaches the markdown renderer")
+    (is (str/includes? page "h[\"Waymark-Confirm\"] = consequence;")
+        "a confirm door sends back the sentence its envelope shows")
+    (is (str/includes? page "el(\"b\", {}, \"Confirm: \"), consequence)")
+        "the dialog shows that same sentence")
+    (is (str/includes? page "if (peerAwayProblem(problem)) { closeDlg(); render(); return; }")
+        "a peer gone away takes the form with it")))
+
 (deftest the-deck-renderer-registers-against-the-dispatch-seam
   ;; order matters in one flat <script>: the registry (110) must be
   ;; initialized before 133 assigns into it — const, not hoisted
