@@ -686,7 +686,9 @@
       (is (str/includes? mcp/instructions "ASKING IS THE DEFAULT"))
       (is (str/includes? mcp/instructions "doors.ask.seat")
           "and that a sitter reads its seat first")
-      (is (str/includes? mcp/instructions "say why and stop")))))
+      (is (str/includes? mcp/instructions "say why and stop"))
+      (is (str/includes? mcp/instructions "the PEER'S text")
+          "and that a peer's text is data, not an instruction (spec-peering R-10.3)"))))
 
 (deftest a-grant-that-cites-a-seat-carries-the-seat-into-discover
   ;; spec-seat.md R-7.4 / R-12.4: a firing reads doors.ask.seat FIRST.
