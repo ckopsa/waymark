@@ -2523,7 +2523,10 @@ async function peerRemoteStory() {
   /* three: a confirm door shows the laptop's sentence and sends it */
   console.log("· a remote confirm door, its sentence shown and sent");
   await open(sid);
-  await waitFor(`!!${button("Scrap")}`, "the remote ticket's Scrap door", 15000, view);
+  /* the markup ticket's page has a Scrap door too: wait for this row's page */
+  await waitFor(`(document.querySelector("#view") || document.body).innerText.includes("Drop the old router") &&
+                 !(document.querySelector("#view") || document.body).innerText.includes("evil.example") &&
+                 !!${button("Scrap")}`, "the remote ticket's Scrap door", 15000, view);
   await evaljs(`${button("Scrap")}.click(); true`);
   await waitFor(`!!document.querySelector("dialog[open] .consequence")`, "the scrap consequence");
   ok("the confirm dialog shows the laptop's sentence",
