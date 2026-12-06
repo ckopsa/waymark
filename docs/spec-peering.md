@@ -1462,10 +1462,19 @@ routes only. R-5.9 names the change.
 - **R-12.5** *Text.* Each remote page shows the peer name next to the
   title. Remote prose shows as text, never as HTML that the local
   engine runs.
-- **R-12.6** *The MCP App* (`waymark_show`) renders the same pages, so
-  it gets remote kinds with the UI.
+- **R-12.6** *The MCP App* (`waymark_show`) renders for a remote kind
+  each page that it renders for a local kind, with the peer name
+  (R-12.5) and the away banner (R-12.4). It shows one row and has no
+  list page; a list page in the MCP App is a separate feature, for
+  local and remote kinds alike, and not a part of peering.
 - **R-12.7** The page of the `peer` row shows the surface, the two
   parts, the link state, `refused`, and the pairing code at creation.
+  It shows the two public keys, `own_public_key` and
+  `peer_public_key`: they are public, and the two people can compare
+  them to make sure that the pairing is with the correct engine. It
+  does not show `own_key`, the id of the secret row: that is a
+  reference no person can use. The private key stays in its secret
+  row and no page and no `waymark_show` ever shows it.
 
 ## 13. The relay, localfire, and the tables (M)
 
