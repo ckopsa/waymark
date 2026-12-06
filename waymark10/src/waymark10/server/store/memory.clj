@@ -630,6 +630,10 @@
     (swap! state assoc-in [:cursors consumer] (long position))
     nil)
 
+  (cursor-delete! [_ _tx consumer]
+    (swap! state update :cursors dissoc consumer)
+    nil)
+
   (claim-job-lease! [_ _tx job-id holder ttl-seconds]
     (let [now (Instant/now)
           lease (get-in @state [:leases job-id])]

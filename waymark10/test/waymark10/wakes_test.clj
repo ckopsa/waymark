@@ -5140,3 +5140,21 @@
 
     (seat-do! seat :retire)
     (seat-do! other :retire)))
+
+;; Ticket d9ceaaf5: a sitting's inbox cursor row goes when it ends.
+
+(deftest an-ended-sittings-inbox-cursor-is-dropped
+  (let [st (:storage *eng*)
+        sid (str (random-uuid))
+        kept (str (random-uuid))
+        c #(str "sitting-inbox:" %)]
+    (store/with-tx st #(store/cursor-set! st % (c sid) 7))
+    (store/with-tx st #(store/cursor-set! st % (c kept) 9))
+    (with-redefs-fn
+      {#'wakes/rewake-undelivered! (fn [_ _ _] nil)
+       #'wakes/release-for-sitting! (fn [_ _ _] nil)}
+      #(wakes/handle-sitting-end! *eng* {:kind :sitting :action :close
+                                         :resource-id sid}))
+    (is (nil? (cursor-at (c sid))) "the ended sitting's row is gone")
+    (is (= 9 (long (cursor-at (c kept)))) "another sitting's row stays")
+    (store/with-tx st #(store/cursor-delete! st % (c kept)))))

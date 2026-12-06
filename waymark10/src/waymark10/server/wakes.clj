@@ -152,6 +152,7 @@
             [waymark10.server.seats.health :as seat-health]
             [waymark10.server.seats.bill :as seat-bill]
             [waymark10.server.seats.guards :as seat-guards]
+            [waymark10.server.seats.inbox :as seat-inbox]
             [waymark10.server.seats.wakes :as sw]
             [waymark10.server.store :as store]
             [waymark10.types :as t]
@@ -2417,7 +2418,8 @@
   (try
     (if (and (= :sitting (:kind t))
              (contains? #{:close :expire :abandon} (:action t)))
-      (do (let-go-handed-texts! eng t)
+      (do (seat-inbox/drop-sitting-cursor! eng (:resource-id t))
+          (let-go-handed-texts! eng t)
           (rewake-undelivered! eng t (now eng))
           (release-for-sitting! eng t (now eng)))
       (when-some [told (not-empty (told-of eng t))]

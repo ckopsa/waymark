@@ -359,6 +359,9 @@
   (cursor-set! [st tx consumer position]
     "Upsert the consumer's cursor — the at-least-once checkpoint the
     webhook deliverer resumes from across restarts.")
+  (cursor-delete! [st tx consumer]
+    "Drop the consumer's cursor row; absent is a no-op. For a cursor
+    whose owner is gone, as a closed sitting's inbox cursor is.")
   (claim-job-lease! [st tx job-id holder ttl-seconds]
     "Claim-or-steal the job's lease: insert, extend our own, or take
     over one whose expiry has passed — a live other holder refuses.
