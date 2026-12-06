@@ -36,6 +36,52 @@
   [p]
   (str p " is away. Try again when " p " is connected."))
 
+;; ── a ref that went out of the grant (R-14.19, piece 9b) ──────────────
+
+(defonce ^{:doc "Local row [kind id] → {remote ref → peer} for each remote ref the
+  row holds that read `gone` at its last re-read (R-14.19). In this
+  process, as the forward's own state is: a restart forgets it until the
+  next re-read."}
+  gone-refs (atom {}))
+
+(defn gone-text
+  "What the row page shows for a ref of peer `p` that went out of the
+  grant (R-14.19)."
+  [p]
+  (str "gone from " p))
+
+(defn mark-ref!
+  "R-14.19: remote ref `ref` read `r`, ref-state's answer, at its
+  re-read, for each local row [kind id] of `rows` that holds it. `gone`
+  is kept; `known` lets it go; `unknown` — the peer paused or away —
+  leaves it as it was."
+  [rows ref r]
+  (let [ref (str ref)
+        rows (map (fn [[k id]] [(name k) (str id)]) rows)]
+    (case (:ref r)
+      :gone (swap! gone-refs (fn [m] (reduce #(assoc-in %1 [%2 ref] (str (:peer r))) m rows)))
+      :known (swap! gone-refs
+                    (fn [m] (reduce (fn [m row]
+                                      (let [left (dissoc (get m row) ref)]
+                                        (if (seq left) (assoc m row left) (dissoc m row))))
+                                    m rows)))
+      nil)
+    nil))
+
+(defn gone-of
+  "The refs of local row `kind` `id` that read gone and that its data
+  `data` still holds → [{:ref :peer :text}], sorted by ref."
+  [kind id data]
+  (let [held (pr-str data)]
+    (vec (for [[ref p] (sort (get @gone-refs [(name kind) (str id)]))
+               :when (str/includes? held ref)]
+           {:ref ref :peer p :text (gone-text p)}))))
+
+(defn gone-rows
+  "The local rows [kind id] that hold a ref that read gone."
+  []
+  (vec (keys @gone-refs)))
+
 (defn ref-holders
   "`[label map]` for every map of `inp` a ref's `:path` reaches: `inp`
   itself under an empty label for a ref at the top level, and for a

@@ -112,7 +112,7 @@
 
 (defonce ^:private contributors
   ;; name → {:entries (fn [eng]) :wake! (fn [eng heard]) :refused! (fn [eng peer refused]) :kinds #{…}
-  ;;         :catch-up true}
+  ;;         :catch-up true :regrant! (fn [eng peer fulls])}
   (atom {}))
 
 (defn register!
@@ -482,6 +482,25 @@
             (when (< (long replay-frames) (.size kept))
               (.peekFirst kept))))))))
 
+(defn- scope-name [id] (str "peer-scope:" id))
+
+(defn- regrants!
+  "R-14.19, rule 2: one regrant mark, {\"regrant\": {kind}}, for each kind
+  of the listen set `idx` when the serve scope of peer `row` changed
+  since the last batch read for it, narrower or wider; none the first
+  time, when the scope is only noted. The scope is the serve grant and
+  the scope the row names for it, kept as a hash beside the cursor."
+  [eng row idx]
+  (let [st (:storage eng)
+        id (str (:id row))
+        now (long (hash [(str (get-in row [:data :serve_grant])) (get-in row [:data :serve_scope])]))
+        was (seq-of (store/with-tx st #(store/cursor-get st % (scope-name id))))]
+    (when-not (= was now)
+      (store/with-tx st #(store/cursor-set! st % (scope-name id) now)))
+    (if (and was (not= was now))
+      (mapv (fn [k] {:regrant {:kind k}}) (sort (keys idx)))
+      [])))
+
 (defn frames-after
   "The next batch for peer `row` after log seq `after`, or after the
   cursor it keeps (R-14.5 to R-14.8), as `vis`, its serve grant, reads
@@ -491,7 +510,8 @@
   hours, or older than the newest 10 000 that cross, is not sent: one
   gap mark, {\"gap\": {from, to, kinds}}, comes first in its place. With
   no cursor, an empty listen set or no serve grant, nothing crosses and
-  the cursor is the newest seq."
+  the cursor is the newest seq. A change of the serve scope puts one
+  regrant mark for each listened kind first (`regrants!`, R-14.19)."
   [eng row vis after ^Instant now]
   (let [st (:storage eng)
         idx (listening row)
@@ -499,9 +519,10 @@
         me (str "peer:" (:id row))
         cutoff (.minusSeconds now (* 3600 (long replay-hours)))
         start (or (seq-of after) (seq-of (get-in row [:data :cursor])))
-        floor (when (and start vis (seq idx)) (replay-floor eng vis idx me start))]
+        floor (when (and start vis (seq idx)) (replay-floor eng vis idx me start))
+        regrants (if (and vis (seq idx)) (regrants! eng row idx) [])]
     (if (or (nil? start) (nil? vis) (empty? idx))
-      {:frames [] :cursor (head eng)}
+      {:frames regrants :cursor (head eng)}
       (loop [cursor start out [] gap nil]
         (let [batch (store/with-tx st #(store/transitions st % {:since cursor} {:limit 200 :settled true}))
               [cursor out gap full?]
@@ -524,7 +545,7 @@
                       [cursor out gap false] batch)]
           (if (and (not full?) (= 200 (count batch)))
             (recur cursor out gap)
-            {:frames (cond->> out gap (into [{:gap (update gap :kinds vec)}]))
+            {:frames (into regrants (cond->> out gap (into [{:gap (update gap :kinds vec)}])))
              :cursor cursor}))))))
 
 (defonce ^:private slots
@@ -799,6 +820,44 @@
             (recur (+ n ran))
             (+ n ran)))))))
 
+;; ── the regrant (R-14.19) ──────────────────────────────────────────────
+
+(defonce ^:private unserved
+  ;; the peer ids whose link last reported that their engine does not
+  ;; serve this one
+  (atom #{}))
+
+(defn regrant!
+  "R-14.19: the serve scope of peer `row`'s engine changed for remote
+  kinds `kinds`, their names there: each contributor's `regrant!`,
+  (fn [eng peer fulls]), reads its refs of those kinds again."
+  [eng row kinds]
+  (let [peer (str (get-in row [:data :name]))
+        fulls (into (sorted-set) (map #(str peer "~" %)) kinds)]
+    (doseq [[k {f :regrant!}] @contributors :when f]
+      (try (f eng peer fulls)
+           (catch Exception e
+             (warn! "contributor " k " did not read its refs again: " (ex-message e)))))))
+
+(defn served!
+  "A batch came from peer `id`: its engine serves this one."
+  [id]
+  (swap! unserved disj (str id)))
+
+(defn unserved!
+  "R-14.19, rule 3: the link reported that peer `row`'s engine does not
+  serve this one — a revoke, a pause or a retire there, which send no
+  frame. The first report runs the re-read of a regrant, one time for
+  each kind this engine listens for there; the next ones run nothing
+  until a batch comes again (`served!`). → true when it ran."
+  [eng row]
+  (when row
+    (let [id (str (:id row))
+          [was _] (swap-vals! unserved conj id)]
+      (when-not (contains? was id)
+        (regrant! eng row (distinct (map :kind (listen-set eng (str (get-in row [:data :name]))))))
+        true))))
+
 (defn take-frames!
   "The batch `frames` from peer `row`, read on its engine up to log seq
   `cursor` (R-14.7, R-14.10, R-14.11): each frame past this engine's
@@ -806,7 +865,9 @@
   moves on, and the wakes run → {:taken n :cursor c}. The time of the
   cursor moves with it (`cursor-time`), and a gap mark is stored with
   the time before this batch as its `since` (R-14.9). While more than
-  5 000 frames wait for this peer it takes nothing → {:busy seconds}."
+  5 000 frames wait for this peer it takes nothing → {:busy seconds}.
+  A regrant mark is not stored: it runs the re-read of its kind
+  (`regrant!`, R-14.19)."
   [eng row frames cursor]
   (let [st (:storage eng)
         id (str (:id row))
@@ -831,4 +892,9 @@
           (store/with-tx st #(store/cursor-set! st % (cursor-name id) top))
           (store/with-tx st #(store/cursor-set! st % (at-name id) (.toEpochMilli ^Instant at))))
         (wake! eng row)
+        (served! id)
+        (when-some [ks (not-empty (into (sorted-set)
+                                        (keep #(when (map? %) (some-> (get-in % [:regrant :kind]) str not-empty)))
+                                        frames))]
+          (regrant! eng row ks))
         {:taken (count kept) :cursor top}))))
