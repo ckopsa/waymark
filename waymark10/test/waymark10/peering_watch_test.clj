@@ -3,7 +3,9 @@
   (docs/spec-peering.md R-14.24, R-14.29). A cue on `laptop~ticket`
   shows the laptop's matching rows while the peer answers, shows the
   peer away while it is away beside the member's other watches, and a
-  member who does not own the peer cannot name its kind in a cue. Two
+  member who does not own the peer cannot name its kind in a cue. The
+  mayor's cue is judged for the member the watch is for, and a seat's
+  sitter uses the peer its seat's owner may use. Two
   engines in one JVM, in poll mode and in direct mode, paired as
   peering_mcp_test pairs them."
   (:require [clojure.test :refer [deftest is testing]]
@@ -135,3 +137,41 @@
 
 (deftest a-remote-cue-runs-its-stored-query-in-direct-mode
   (check-watch (paired true)))
+
+(defn- seat!
+  "A seat named `name'` on `eng`, opened by Colton, who owns it."
+  [eng name']
+  (:row (inv/create! eng :seat {:name name'
+                                :charter "Keep the house's watches."
+                                :scope [{:kind "model" :actions ["retire"]}]
+                                :standing_ttl_seconds 604800
+                                :cadence_seconds 3600
+                                :budget_usd_per_week 5M
+                                :sitting_budget_tokens 60000}
+                     {:principal colton})))
+
+(defn- sitter [seat]
+  (t/principal {:id (str "seat:" (:id seat)) :type :agent :display (get-in seat [:data :name])}))
+
+(defn- watch-for!
+  "`p`'s watch on `hosted` for member `for'` with the one cue `cue`; the
+  answer of the create, the row or the refusal."
+  [hosted p for' cue]
+  (try (inv/create! hosted :watch {:name (str (:kind cue)) :for for' :cues [cue]} {:principal p})
+       (catch Exception e {:refused (ex-message e)})))
+
+(deftest a-remote-cue-is-judged-for-its-member-and-a-seat-by-its-owner
+  (let [{:keys [hosted]} (paired true)
+        cue {:kind "laptop~ticket" :actions [] :states ["open"]}
+        mayor (sitter (seat! hosted "mayor"))
+        builder (sitter (seat! hosted "builder"))]
+    (testing "the mayor's remote cue for a member who may use the peer is written"
+      (let [out (watch-for! hosted mayor "colton" cue)]
+        (is (some? (:row out)) (pr-str out))))
+    (testing "the mayor's remote cue for a member who cannot use the peer is refused"
+      (let [out (watch-for! hosted mayor "sam" cue)]
+        (is (nil? (:row out)) (pr-str out))
+        (is (some? (:refused out)) (pr-str out))))
+    (testing "a sitter of a seat the peer's owner holds may write one"
+      (let [out (watch! hosted builder cue)]
+        (is (some? (:row out)) (pr-str out))))))
