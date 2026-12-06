@@ -629,13 +629,16 @@
   `transition` {action from to} — `from` read off the row BEFORE the
   invoke (the same read the confirm gate and the ETag come from), so
   it is the state the agent saw, not a reconstruction — and `changed`,
-  the data fields whose values differ. A create carries no from."
+  the data fields whose values differ. A create carries no from. A
+  secret the door answered once beside the envelope (`answer`, a
+  peer's pairing code) rides along: this is its one telling too."
   [aname before after]
-  (assoc (row-summary after)
-         "transition" (cond-> {"action" (p/wire-key aname)
-                               "to" (get after "state")}
-                        (get before "state") (assoc "from" (get before "state")))
-         "changed" (changed-fields before after)))
+  (cond-> (assoc (row-summary after)
+                 "transition" (cond-> {"action" (p/wire-key aname)
+                                       "to" (get after "state")}
+                                (get before "state") (assoc "from" (get before "state")))
+                 "changed" (changed-fields before after))
+    (contains? after "answer") (assoc "answer" (get after "answer"))))
 
 (defn answer
   "A route's answer under the caller's `return`: the envelope's own

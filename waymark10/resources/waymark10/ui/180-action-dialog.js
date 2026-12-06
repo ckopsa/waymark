@@ -1002,6 +1002,9 @@ function maybeUndoToast(name, before, after) {
   /* a held invite's Allow answers its sign-in link this one time */
   if (after && typeof after.invite_link === "string" && after.invite_link)
     inviteLinkDialog(after.invite_link);
+  /* a peer's create answers its pairing code this one time (R-1.28) */
+  if (after && after.answer && typeof after.answer.pairing_code === "string")
+    pairingCodeDialog(after.answer);
 }
 
 function problemBox(p) {

@@ -5,15 +5,19 @@
   (`peers/handlers`). They pair in the two steps of R-1.32, each row
   reads connected, and a rotate completes with no person on the other
   engine."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
             [waymark10.server.engine :as engine]
+            [waymark10.server.history :as history]
             [waymark10.server.invoke :as inv]
             [waymark10.server.members :as members]
             [waymark10.server.peers :as peers]
             [waymark10.server.roles :as roles]
+            [waymark10.server.store :as store]
             [waymark10.server.store.memory :as memory]
             [waymark10.test.db]
-            [waymark10.types :as t])
+            [waymark10.types :as t]
+            [waymark10.wire :as wire])
   (:import (java.time Instant)))
 
 (def ^:private colton (t/principal {:id "colton" :display "Colton"}))
@@ -48,15 +52,23 @@
   (try (thunk) nil
        (catch clojure.lang.ExceptionInfo e (ex-data e))))
 
+(defn- shown
+  "A create's row, with the answer it gave one time beside its data."
+  [res]
+  (assoc (:row res) :answer (:answer res)))
+
+(defn- body-text [resp]
+  (let [b (:body resp)] (if (string? b) b (slurp b))))
+
 (defn- paired-pair
   "The two steps of R-1.32. → {:hosted :laptop :hid :lid :code}."
   []
   (let [{hosted :eng hosted-url :url} (engine-at "hosted")
         {laptop :eng} (engine-at "laptop")
         ;; 1. the hosted engine mounts the laptop, and answers a code
-        h (:row (inv/create! hosted :peer {:name "laptop" :mount true :serve false}
-                             {:principal colton}))
-        code (get-in h [:data :pairing_code])
+        h (shown (inv/create! hosted :peer {:name "laptop" :mount true :serve false}
+                              {:principal colton}))
+        code (get-in h [:answer :pairing_code])
         ;; 2. the laptop serves the hosted engine, from the code, and
         ;;    its person approves it
         _ (holding! laptop colton scope)
@@ -101,25 +113,26 @@
 (deftest a-nonce-works-one-time
   (let [{:keys [code hosted-url]} (paired-pair)
         {third :eng} (engine-at "third")
-        r (:row (inv/create! third :peer {:name "hosted" :url hosted-url :pairing_code code}
-                             {:principal colton}))]
+        r (shown (inv/create! third :peer {:name "hosted" :url hosted-url :pairing_code code}
+                              {:principal colton}))]
     (is (nil? (get-in r [:data :paired_at])))
     (is (some? (get-in r [:data :refused])))
-    (is (string? (get-in r [:data :pairing_code])) "it shows its own code instead (R-1.30)")))
+    (is (string? (get-in r [:answer :pairing_code])) "it answers its own code instead (R-1.30)")
+    (is (nil? (get-in (row-of third (:id r)) [:data :pairing_code])) "and does not keep it")))
 
 (deftest an-unreachable-maker-pairs-through-the-door
   (let [{laptop :eng} (engine-at "laptop")
         {hosted :eng hosted-url :url} (engine-at "hosted")
         ;; the laptop makes the code, behind its router: no url reaches it
-        l (:row (inv/create! laptop :peer {:name "hosted" :url hosted-url :serve false}
-                             {:principal colton}))
+        l (shown (inv/create! laptop :peer {:name "hosted" :url hosted-url :serve false}
+                              {:principal colton}))
         lid (str (:id l))
-        h (:row (inv/create! hosted :peer {:name "laptop" :pairing_code (get-in l [:data :pairing_code])}
-                             {:principal colton}))
+        h (shown (inv/create! hosted :peer {:name "laptop" :pairing_code (get-in l [:answer :pairing_code])}
+                              {:principal colton}))
         hid (str (:id h))]
     (is (string? (get-in h [:data :refused])) "the hosted engine could not reach the laptop")
-    (is (string? (get-in h [:data :pairing_code])) "so it shows its own code")
-    (inv/invoke! laptop :peer lid :pair {:pairing_code (get-in h [:data :pairing_code])}
+    (is (string? (get-in h [:answer :pairing_code])) "so it answers its own code")
+    (inv/invoke! laptop :peer lid :pair {:pairing_code (get-in h [:answer :pairing_code])}
                  {:principal colton})
     (let [l' (row-of laptop lid) h' (row-of hosted hid)]
       (is (= (get-in h' [:data :own_public_key]) (get-in l' [:data :peer_public_key])))
@@ -127,6 +140,59 @@
       (is (= hid (get-in l' [:data :remote_id])))
       (is (nil? (get-in h' [:data :pairing_code])) "the hosted engine's code is spent"))
     (is (= 200 (:status (peers/hello! laptop lid))))))
+
+(deftest the-code-is-shown-one-time
+  (let [{eng :eng} (engine-at "hosted")
+        h (shown (inv/create! eng :peer {:name "laptop" :mount true :serve false}
+                              {:principal colton}))
+        hid (str (:id h))
+        code (get-in h [:answer :pairing_code])]
+    (testing "the answer of the create holds the code, and says it is shown one time (R-1.28)"
+      (is (= hid (:peer (peers/read-code code))))
+      (is (string? (get-in h [:answer :note]))))
+    (testing "the row keeps only the nonce's hash and the expiry"
+      (let [d (:data (row-of eng hid))]
+        (is (not (contains? d :pairing_code)))
+        (is (string? (:pairing_nonce_hash d)))
+        (is (some? (:pairing_expires_at d)))
+        (is (not (str/includes? (pr-str d) code)))))
+    (testing "the history and the transition log do not hold it"
+      (let [hist (history/row-history eng (get (inv/resources eng) :peer) hid {} nil)
+            log (store/with-tx (:storage eng)
+                  (fn [tx] (store/transitions (:storage eng) tx {:kind :peer :resource-id (:id h)} {})))]
+        (is (not (str/includes? (pr-str hist) code)))
+        (is (seq log))
+        (is (not (str/includes? (pr-str log) code)))))
+    (testing "a get of the row, by its owner and by a second member, does not show it"
+      (doseq [who ["colton" "sam"]]
+        (let [resp ((engine/handler eng) {:request-method :get :uri (str "/api/peers/" hid)
+                                          :headers {"x-waymark-principal" who}})]
+          (is (not (str/includes? (body-text resp) code)) who))))))
+
+(deftest a-wrong-nonce-or-an-expired-code-is-refused
+  (let [clock (atom (Instant/now))
+        url (str "http://localhost:" (+ 7100 (swap! counter inc)))
+        eng (engine/engine {:storage (memory/storage) :resources [] :now-fn #(deref clock)})
+        _ (swap! peers/handlers assoc url (engine/handler eng))
+        h (shown (inv/create! eng :peer {:name "laptop" :mount true :serve false}
+                              {:principal colton}))
+        hid (str (:id h))
+        nonce (:nonce (peers/read-code (get-in h [:answer :pairing_code])))
+        kp (peers/new-key-pair)
+        post! (fn [n]
+                (peers/send! url :post (str "/api/-/peers/" hid "/pair") (.getPrivate kp)
+                             (wire/write-json {:nonce n :public_key (peers/raw-public kp)
+                                               :peer "p1"})))]
+    (testing "a wrong nonce, with the sentence of today"
+      (let [resp (post! "not-the-nonce")]
+        (is (= 401 (:status resp)))
+        (is (str/includes? (str (:body resp)) "The nonce is not the one this peer's pairing code holds."))))
+    (testing "the right nonce, after its 15 minutes"
+      (swap! clock #(.plusSeconds ^Instant % (* 16 60)))
+      (let [resp (post! nonce)]
+        (is (= 401 (:status resp)))
+        (is (str/includes? (str (:body resp)) "This peer shows no pairing code that is still current"))))
+    (is (nil? (get-in (row-of eng hid) [:data :peer_public_key])) "neither paired it")))
 
 (deftest a-rotate-needs-no-person-on-the-other-engine
   (let [{:keys [hosted laptop hid lid]} (paired-pair)
