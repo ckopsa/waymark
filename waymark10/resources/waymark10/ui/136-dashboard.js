@@ -116,7 +116,54 @@ async function fillMeasurePanel(panel, slot, openHref, problem) {
   panel.append(dashSparkline(m.buckets));
 }
 
-async function fillSlotPanel(panel, slot) {
+/* the dashboard's tiles (GET {dashboard}/-/tiles, docs/spec-peering.md
+   R-14.23), keyed by slot id. Null when the route does not answer: every
+   panel then reads its own collection, as it did before the route */
+async function dashTiles(dashSelf) {
+  try {
+    const {ok, body} = await api(`${dashSelf}/-/tiles`);
+    if (!ok) return null;
+    const out = {};
+    for (const t of (body && body.tiles) || []) out[t.slot] = t;
+    return out;
+  } catch { return null; }
+}
+
+/* a slot on a peer's kind, drawn from its tile: the other engine's live
+   count, `away` with when the peer was last seen, the refusal's problems
+   (a filter the peer no longer publishes, R-14.25), or gone */
+function fillRemotePanel(panel, tile, openHref, problem) {
+  const peer = tile.peer || String(tile.target || "").split("~")[0];
+  if (tile.state === "ok") {
+    const total = tile.total ?? 0;
+    panel.append(el("div", {class: "slot-count"},
+      openHref
+        ? el("a", {href: "#" + openHref,
+                   title: `${total} matching on ${peer} — open the full collection`},
+            String(total))
+        : String(total)));
+    panel.append(el("div", {class: "slot-none muted"}, `live from ${peer}`));
+    return;
+  }
+  if (tile.state === "away") {
+    const seen = tile.seen_at ? new Date(tile.seen_at) : null;
+    panel.append(el("div", {class: "slot-count slot-away"},
+      el("span", {class: "statechip", title: `${peer} gave no answer`}, "away")));
+    panel.append(el("div", {class: "slot-seen muted", title: tile.seen_at || ""},
+      seen && !isNaN(seen)
+        ? `${peer} last seen ${seen.toLocaleString()}`
+        : `${peer} not seen yet`));
+    return;
+  }
+  if (tile.state === "refused")
+    return problem((tile.problems || []).length
+      ? tile.problems.map(m => el("div", {class: "slot-problem-line"}, String(m)))
+      : `${peer} refused this slot's query.`, true);
+  return problem(`target “${pretty(String(tile.target || ""))}” is gone: ` +
+                 "no peer publishes it to you now.", true);
+}
+
+async function fillSlotPanel(panel, slot, dashSelf, tilesP) {
   const f = slot.fields || {};
   panel.textContent = "";
   const name = f.label || pretty(String(f.target || "slot"));
@@ -124,7 +171,8 @@ async function fillSlotPanel(panel, slot) {
     panel.append(el("div", {class: "slot-problem"},
       el("div", {}, msg),
       el("div", {class: "slot-foot"},
-        retry ? el("button", {onclick: () => fillSlotPanel(panel, slot)},
+        retry ? el("button", {onclick: () => fillSlotPanel(
+                   panel, slot, dashSelf, dashSelf ? dashTiles(dashSelf) : null)},
                    "Retry") : null,
         el("a", {href: "#" + slot.self,
                  title: "open this slot to revise or remove it"},
@@ -142,6 +190,10 @@ async function fillSlotPanel(panel, slot) {
     el("a", {class: "slot-edit", href: "#" + slot.self,
              title: "open this slot (revise / remove)"}, "✎"));
   panel.append(head);
+  const tiles = tilesP ? await tilesP : null;
+  const tile = tiles && tiles[String(slot.self || "").split("/").pop()];
+  if (tile && tile.state && tile.state !== "local")
+    return fillRemotePanel(panel, tile, openHref, problem);
   if (!w) return problem("Cannot reach /api/.well-known/waymark.", true);
   if (!colHref)
     return problem(`target “${pretty(String(f.target || ""))}” names no ` +
@@ -249,11 +301,14 @@ async function renderDashboard(view, doc) {
       grid.style.setProperty("--slot-cols", String(cols));
     }
     view.append(grid);
+    /* one tiles read for the grid: a remote slot draws from its tile,
+       a local one reads its collection itself */
+    const tilesP = dashTiles(doc.self);
     for (const s of slots) {
       const p = el("div", {class: "slot-panel"},
         el("div", {class: "muted"}, "…"));
       grid.append(p);
-      fillSlotPanel(p, s);   /* no await: the panels race, each alone */
+      fillSlotPanel(p, s, doc.self, tilesP);   /* no await: the panels race, each alone */
     }
   }
   const dataPanel = el("div", {class: "panel"});
