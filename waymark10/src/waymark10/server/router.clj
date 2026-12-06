@@ -1017,6 +1017,7 @@
             row (held/hold-door! eng {:kind kind :action action :id id
                                       :body body
                                       :caller (:id p)
+                                      :peer-caller (:peer-caller p)
                                       :owner owner
                                       :role (:role ev)
                                       :addressee (when addressed

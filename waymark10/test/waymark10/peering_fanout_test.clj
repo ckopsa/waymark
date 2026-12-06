@@ -93,3 +93,41 @@
       (let [doc (fanout/in-flight {} ana nil {} local-doc)]
         (is (= ["laptop"] (get-in doc [:peers :timed_out])))
         (is (= (:groups local-doc) (:groups doc)))))))
+
+;; ── the held read (R-14.29) ─────────────────────────────────────────────
+
+(def local-held
+  {:waymark "held" :for "ana" :total 1
+   :rows [{:kind "held_call" :id "h-local" :state "held"}]
+   :dismissed {:count 0 :rows []}})
+
+(deftest an-away-peer-is-named-and-the-local-held-calls-still-answer
+  (with-peer
+    (let [doc (fanout/held {} ana nil local-held)]
+      (is (= ["laptop"] (get-in doc [:peers :away])))
+      (is (= (:rows local-held) (:rows doc)))
+      (is (= 1 (:total doc))))))
+
+(deftest a-peer's-held-calls-for-the-caller-are-shown
+  (with-peer
+    (let [sent (atom nil)]
+      (with-redefs [peer-calls/forward! (fn [_ _ req]
+                                          (reset! sent req)
+                                          {:status 200
+                                           :body (wire/write-json
+                                                  {:waymark "held" :for "ana" :total 1
+                                                   :rows [{:kind "held_call" :id "h-remote"
+                                                           :state "held"}]})})]
+        (let [doc (fanout/held {} ana nil local-held)]
+          (testing "the forward names the caller and sends no filter"
+            (is (= "/api/-/watches/held" (:path @sent)))
+            (is (nil? (:query @sent)))
+            (is (= {:principal "ana"} (:caller @sent))))
+          (is (= ["laptop"] (get-in doc [:peers :answered])))
+          (is (= ["h-local" "h-remote"] (mapv :id (:rows doc))))
+          (is (= "laptop" (:peer (last (:rows doc)))))
+          (is (= 2 (:total doc))))))))
+
+(deftest a-caller-the-owner-rule-does-not-admit-asks-no-peer-for-held
+  (with-peer
+    (is (= local-held (fanout/held {} {:type :human :id "bo"} nil local-held)))))
