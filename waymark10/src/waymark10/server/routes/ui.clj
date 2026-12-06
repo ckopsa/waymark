@@ -126,6 +126,12 @@
     :is "The In flight tab in the navigation bar: every open row by who it waits on."}
    {:name "nav-everything"
     :is "The Everything tab in the navigation bar: the kinds grid, the attention strip, Seasons and the chip rows the root once led with."}
+   {:name "nav-peer.<name>"
+    :is "A peer's entry in the navigation bar or its section in the drawer: its name, connected or away, and when it was last seen."}
+   {:name "peer-away"
+    :is "The banner on a remote kind's page while its peer is away: when it was last seen, and no rows."}
+   {:name "peer-name"
+    :is "The peer's name beside a remote kind's title on its collection page."}
    {:name "in-flight.filter"
     :is "One filter of the In flight screen; data-row names it: domain, repo, kind or holder."}
    {:name "in-flight.row"

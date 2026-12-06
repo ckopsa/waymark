@@ -30,6 +30,8 @@ function fillDrawer(w, current, active) {
   const entries = Object.entries(w.resources || {});
   d.append(el("a", {class: "dr-home", href: "#"}, "Waymark"));
   for (const dom of (w.domains || [])) {
+    /* a peer's domain sits under its peer's own section, below */
+    if (dom.includes("~")) continue;
     const home = domainHome(w, dom);
     d.append(el(home ? "a" : "span",
       Object.assign({class: "dr-domain",
@@ -45,12 +47,34 @@ function fillDrawer(w, current, active) {
           titles(kind)));
   }
   const engine = entries.filter(([, r]) =>
-    navTier(r) === "secondary" && !r.domain);
+    navTier(r) === "secondary" && !r.domain && !r.peer);
   if (engine.length) {
     d.append(el("span", {class: "dr-domain"}, "Engine"));
     for (const [kind, r] of engine)
       d.append(el("a", {class: "dr-second", href: "#" + r.href},
         titles(kind)));
+  }
+  /* one section for each peer the person can use (R-12.2): its name,
+     connected or away with seen_at, then its domains and their kinds */
+  for (const p of peersOf(w)) {
+    const home = peerHome(w, p);
+    d.append(el(home ? "a" : "span",
+      Object.assign({class: "dr-domain dr-peer", "data-surface": "nav-peer." + p.name},
+                    home ? {href: "#" + home} : {}),
+      p.name, " ", peerStateTag(p)));
+    const kindLink = kind => el("a",
+      {class: navTier(w.resources[kind]) === "primary" ? "dr-kind" : "dr-second",
+       href: "#" + w.resources[kind].href, "data-surface": "nav." + kind,
+       style: current === w.resources[kind].href ? "font-weight:700" : ""},
+      titles(kind));
+    for (const kind of p.kinds)
+      if (!w.resources[kind].domain) d.append(kindLink(kind));
+    for (const dom of p.domains) {
+      d.append(el("span", {class: "dr-second", style: "font-weight:700"},
+        title(dom.slice(dom.indexOf("~") + 1))));
+      for (const kind of p.kinds)
+        if (w.resources[kind].domain === dom) d.append(kindLink(kind));
+    }
   }
 }
 
@@ -61,10 +85,18 @@ async function renderNav(current) {
   const entries = Object.entries(w.resources || {});
   const domains = w.domains || [];
   const active = current ? domainOf(w, current) : null;
+  /* a peer's kinds sit in the bar only while that peer's page is open;
+     each peer otherwise has its one entry, after Everything */
+  const peers = peersOf(w);
+  const activePeer = current
+    ? ((kindSource(w, kindAtHref(w, current)) || {}).peer || {}).name || null
+    : null;
+  const inBar = r => (r.peer ? r.peer.name === activePeer : true)
+    && (!r.domain || r.domain === active);
   /* global navigation between applications: the drawer, behind ☰ —
-     present exactly when the wire declares domains */
-  $("#drawerbtn").classList.toggle("on", domains.length > 0);
-  if (domains.length) fillDrawer(w, current, active);
+     present exactly when the wire declares domains or lists a peer */
+  $("#drawerbtn").classList.toggle("on", domains.length > 0 || peers.length > 0);
+  if (domains.length || peers.length) fillDrawer(w, current, active);
   /* the tab bar has no header wordmark in reach — Home earns a tab */
   if (MOBILE) nav.append(el("a", {href: "#", "data-surface": "nav-home",
     style: !current ? "font-weight:700" : ""}, "Home"));
@@ -77,12 +109,20 @@ async function renderNav(current) {
   }
   /* the active domain's primary kinds (a domainless primary always) */
   for (const [kind, r] of entries)
-    if (navTier(r) === "primary" && (!r.domain || r.domain === active))
+    if (navTier(r) === "primary" && inBar(r))
       nav.append(el("a", {href: "#" + r.href, "data-surface": "nav." + kind,
         style: current === r.href ? "font-weight:700" : ""}, titles(kind)));
   /* the dashboard the root once led with: the kinds grid and its kin */
   nav.append(el("a", {href: "#everything", "data-surface": "nav-everything",
     style: current === "everything" ? "font-weight:700" : ""}, "Everything"));
+  /* each peer the person can use: its name, connected or away */
+  for (const p of peers) {
+    const home = peerHome(w, p);
+    if (home) nav.append(el("a", {href: "#" + home, class: "nav-peer",
+      "data-surface": "nav-peer." + p.name,
+      style: activePeer === p.name ? "font-weight:700" : ""},
+      p.name, " ", peerStateTag(p)));
+  }
   /* the hand-in-hand door: invite an agent, judge its ask, follow it */
   if (w.resources && w.resources.member && askKind(w))
     nav.append(el("a", {href: "#access", "data-surface": "nav-access",
@@ -98,7 +138,7 @@ async function renderNav(current) {
   for (const kind of decisionKinds(w)) {
     const r = w.resources[kind];
     if (kind === askKind(w) || navTier(r) === "primary") continue;
-    if (r.domain && r.domain !== active) continue;
+    if (!inBar(r)) continue;
     nav.append(el("a", {href: "#" + r.href, "data-surface": "nav." + kind,
       style: current === r.href ? "font-weight:700" : ""}, titles(kind)));
   }
@@ -106,8 +146,7 @@ async function renderNav(current) {
      engine's own) always, a domain's own only while that domain is
      active */
   const tucked = entries.filter(([, r]) =>
-    (navTier(r) === "secondary" || navTier(r) === "system")
-    && (!r.domain || r.domain === active));
+    (navTier(r) === "secondary" || navTier(r) === "system") && inBar(r));
   /* the ⋯ is unconditional since the jump box moved into it
      (waymark-sv9v): a deployable with nothing tucked away still has a
      way to the box and to the other shell — the menu is never empty */

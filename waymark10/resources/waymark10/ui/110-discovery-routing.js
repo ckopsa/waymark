@@ -50,17 +50,71 @@ function domainHome(w, d) {
    and nav entry reads a kind through this ONE interface, never through
    the entry itself. kindSource(idx, kind) answers {kind, entry, peer,
    href, schemaHref}, or null for a kind the index does not list. The
-   local source is the only implementation yet: the entry well-known
-   publishes, the schema at /api/schemas/{kind}. The remote source (an
-   entry that carries `peer`, R-4.5) lands behind the same interface
-   with no change to the pages. */
+   local source: the entry well-known publishes, the schema at
+   /api/schemas/{kind}. The remote source, for an entry that carries
+   `peer` (R-4.5): the href the engine rewrote onto its mount, and the
+   forwarded schema at /api/-/via/{peer}/schemas/{remote kind} (R-5.3,
+   section 3). A remote kind is `<peer>~<kind>`, split at the first ~. */
 function localKindSource(kind, entry) {
   return {kind, entry, peer: null, href: (entry || {}).href || null,
           schemaHref: `/api/schemas/${kind}`};
 }
+function remoteKindSource(kind, entry) {
+  const bare = kind.slice(kind.indexOf("~") + 1);
+  return {kind, entry, peer: entry.peer, href: entry.href || null,
+          schemaHref: `/api/-/via/${entry.peer.name}/schemas/${bare}`};
+}
 function kindSource(idx, kind) {
   const entry = (((idx || {}).resources) || {})[kind];
-  return entry ? localKindSource(kind, entry) : null;
+  if (!entry) return null;
+  return entry.peer && entry.peer.name ? remoteKindSource(String(kind), entry)
+                                       : localKindSource(kind, entry);
+}
+/* the peers the person can use (R-12.2): each one the index lists a
+   kind of. A peer the grant admits nothing on lists no kind, so it is
+   absent here — absence, not refusal. */
+function peersOf(w) {
+  const out = new Map();
+  for (const [kind, r] of Object.entries(((w || {}).resources) || {})) {
+    if (!r || !r.peer || !r.peer.name) continue;
+    const p = out.get(r.peer.name) ||
+      {name: r.peer.name, state: r.peer.state, seen_at: r.peer.seen_at,
+       domains: [], kinds: []};
+    p.kinds.push(kind);
+    if (r.domain && !p.domains.includes(r.domain)) p.domains.push(r.domain);
+    out.set(r.peer.name, p);
+  }
+  return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+function peerHome(w, p) {
+  const rs = (w || {}).resources || {};
+  const k = p.kinds.find(k => navTier(rs[k]) === "primary") || p.kinds[0];
+  return k ? rs[k].href : null;
+}
+/* `connected` or `away`, and when the peer was last seen */
+function peerStateTag(p) {
+  return el("span", {class: "peer-state", "data-state": p.state || "away",
+                     style: "opacity:.7;font-weight:400"},
+    p.state === "connected" ? "connected" : "away",
+    p.seen_at ? ` · seen ${p.seen_at}` : "");
+}
+/* the page of an away peer (R-12.4): a banner with seen_at and no rows.
+   The local engine keeps no copy, so nothing old is shown. */
+function awayBanner(peer) {
+  return el("div", {class: "panel peer-away", "data-surface": "peer-away"},
+    el("h2", {}, `${peer.name} is away`),
+    el("div", {class: "metaline"},
+      peer.seen_at ? `Last seen ${peer.seen_at}. ` : "Not seen yet. ",
+      "Its rows show again when it connects; this engine keeps no copy of them."));
+}
+function peerAwayProblem(body) {
+  return /peer-away$/.test(String((body || {}).type || ""));
+}
+/* the collection path an href is under: /api/{plural}, or a remote
+   kind's /api/-/via/{peer}/{plural} */
+function collectionPathOf(href) {
+  const p = String(href).split("?")[0].split("/");
+  return p.slice(0, p[2] === "-" && p[3] === "via" ? 6 : 3).join("/");
 }
 function collectionHref(idx, kind) {
   return (kindSource(idx, kind) || {}).href || null;
@@ -93,7 +147,11 @@ function pluralWord(w) {
 }
 function kindPlural(kind) {
   const k = String(kind);
-  const m = /^\/api\/([^/?]+)$/.exec(collectionHref(wellKnownNow, k) || "");
+  const m = /^\/api\/(?:-\/via\/[^/?]+\/)?([^/?]+)$/
+    .exec(collectionHref(wellKnownNow, k) || "");
+  /* a remote kind reads as its own name; its peer shows beside it */
+  const bare = k.slice(k.indexOf("~") + 1);
+  if (bare !== k) return m && m[1] !== bare + "s" ? m[1] : pluralWord(bare);
   return m && m[1] !== k + "s" ? m[1] : pluralWord(k);
 }
 const titles = kind => title(kindPlural(kind));
@@ -187,7 +245,7 @@ async function render() {
     /* the replay counts this screen's stillness from the end of its draw */
     return replayDrawn(replay, renderReplay(view, href));
   }
-  renderNav(href ? href.split("?")[0].split("/").slice(0, 3).join("/") : null);
+  renderNav(href ? collectionPathOf(href) : null);
   /* home is the viewer's held watches as cards (docs/spec-watch.md §6);
      the dashboard that once stood here is Everything */
   if (!href || href === "dashboard") { lawStamp(null); return renderHome(view, seq); }
@@ -213,6 +271,14 @@ async function render() {
     if (!ok) return view.append(problemBox(body));
     return renderSurface(view, body);
   }
+  /* a remote kind of an away peer: the banner, and no read at all */
+  const idx = await wellKnown().catch(() => null);
+  const src = kindSource(idx, kindAtHref(idx, collectionPathOf(href)));
+  if (src && src.peer && src.peer.state === "away") {
+    if (seq !== renderSeq) return;
+    clearLiveTimers(); view.textContent = ""; lawStamp(null);
+    return view.append(awayBanner(src.peer));
+  }
   const {ok, body} = await api(href);
   let hints = {};
   if (ok && body && body.kind)
@@ -222,6 +288,10 @@ async function render() {
   clearLiveTimers();
   view.textContent = "";
   lawStamp(ok ? body : null);
+  /* the peer went away since discovery was read: the engine's 503
+     names the peer and seen_at (R-2.10) */
+  if (!ok && peerAwayProblem(body))
+    return view.append(awayBanner({name: body.peer, seen_at: body.seen_at}));
   if (!ok) return view.append(problemBox(body));
   if (body.kind === "definition_collection") renderDeployHistory(view, body);
   else if (body.kind && body.kind.endsWith("_collection")) {
