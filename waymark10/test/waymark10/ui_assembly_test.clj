@@ -36,7 +36,20 @@
     (is (str/includes? page "await api(src.schemaHref)")
         "kindSchema fetches the schema href the source names")
     (is (not (str/includes? page "await api(`/api/schemas/${kind}`)"))
-        "no page builds a kind's schema path itself")))
+        "no page builds a kind's schema path itself")
+    (is (str/includes? page "schemaHref: `/api/-/via/${entry.peer.name}/schemas/${bare}`")
+        "the remote source reads the forwarded schema (R-5.3)")))
+
+(deftest peers-show-in-the-nav-and-away-pages-show-no-rows
+  ;; docs/spec-peering.md R-12.2, R-12.4, R-12.5
+  (let [page (sut/assemble)]
+    (is (str/includes? page "for (const p of peersOf(w))")
+        "the drawer has one section for each peer")
+    (is (str/includes? page "\"nav-peer.\" + p.name"))
+    (is (str/includes? page "return view.append(awayBanner(src.peer));")
+        "an away peer's page is the banner, read before any rows")
+    (is (str/includes? page "\"peer-name\"")
+        "a remote list names its peer beside the title")))
 
 (deftest the-deck-renderer-registers-against-the-dispatch-seam
   ;; order matters in one flat <script>: the registry (110) must be
