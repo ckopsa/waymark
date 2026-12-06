@@ -28,6 +28,7 @@
   restate it or drop it, and a dropped one is not seeded again."
   (:require [clojure.string :as str]
             [waymark10.guards :as g]
+            [waymark10.ref-wall :as ref-wall]
             [waymark10.resource :refer [defresource defhandler]]
             [waymark10.server.consumers :as consumers]
             [waymark10.server.in-flight :as in-flight]
@@ -539,6 +540,36 @@
             :when (and rdef row (fits? vis k cue row))]
         (item eng rdef row e watch cue vis)))))
 
+(defn- told-of
+  "docs/spec-peering.md R-14.19, rule 1: the member a cue on `row` goes
+  to — its owner when it has one, else the member who made it (a
+  ticket's `filed_by`) — or nil. One who is not a member here reads no
+  held, so the cue goes to nobody."
+  [row]
+  (some #(some-> (get-in row [:data %]) str not-empty) [:owner :filed_by]))
+
+(defn- gone-items
+  "R-14.19: one item for each row of `me`'s (`told-of`) that holds a
+  remote ref which read gone at its last re-read (ref-wall/gone-of). It
+  is the held read's own cue, beside the watches' cues: a gone ref is no
+  state and no waiting_on a cue could match. It goes when the ref reads
+  known again."
+  [eng rs vis me]
+  (for [[k id] (ref-wall/gone-rows)
+        :let [kk (keyword k)
+              rdef (get rs kk)
+              row (when rdef (row-of eng rs kk id))]
+        :when (and row (= me (told-of row)) (admits? vis kk id))
+        :let [gone (ref-wall/gone-of k id (:data row))]
+        :when (seq gone)]
+    {:id (str (:id row))
+     :kind k
+     :state (text (:state row))
+     :summary (render/target-summary rdef row vis)
+     :note (str/join " " (map #(str (:ref %) " is " (:text %) ".") gone))
+     :door nil
+     :watch {:id "refs-gone" :name "Refs gone from a peer"}}))
+
 (defn held-read
   "The held read (GET /api/-/watches/held, waymark_held) for one
   principal: every row a cue of their held watches matches now, in
@@ -572,7 +603,9 @@
         dismissed? (fn [it] (contains? marks [(:kind it) (:id it) (:state it)]))
         order (fn [it] [(:rank it) (or (:since it) "~") (:kind it) (:id it)])
         shown (->> (:items found) (remove dismissed?) (sort-by order) (mapv #(dissoc % :rank)))
-        hidden (->> (:items found) (filter dismissed?) (sort-by order) (mapv #(dissoc % :rank)))]
+        hidden (->> (:items found) (filter dismissed?) (sort-by order) (mapv #(dissoc % :rank)))
+        ;; the rows of this member's that hold a ref gone from a peer
+        shown (into shown (gone-items eng rs vis me))]
     {:waymark "held"
      :for me
      :watches (mapv (fn [w] {:id (str (:id w))

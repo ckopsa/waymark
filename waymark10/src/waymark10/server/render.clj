@@ -136,6 +136,7 @@
             [waymark10.demand :as demand]
             [waymark10.guards :as g]
             [waymark10.machine :as machine]
+            [waymark10.ref-wall :as ref-wall]
             [waymark10.retention :as retention]
             [waymark10.schema :as schema]
             [waymark10.server.invoke :as inv]
@@ -1321,7 +1322,10 @@
         ;; the ref labels read over enc-data — what LEFT the building —
         ;; so a redacted ref field names no target here either
         refs (ref-labels rdef enc-data hashed (:ref-summary ctx-opts))
-        documents (documents-block rdef enc-data hashed (:document-log ctx-opts))]
+        documents (documents-block rdef enc-data hashed (:document-log ctx-opts))
+        ;; a remote ref that went out of the grant: "gone from laptop"
+        ;; (docs/spec-peering.md R-14.19)
+        gone (ref-wall/gone-of (:kind rdef) (:id row) enc-data)]
     (p/wire-value
      (cond-> {:waymark "10"
               :kind (name (:kind rdef))
@@ -1352,6 +1356,7 @@
        (seq parts) (assoc :parts parts)
        (seq refs) (assoc :refs refs)
        (seq documents) (assoc :documents documents)
+       (seq gone) (assoc :gone gone)
        (:display rdef) (assoc :display (project-display rdef hrow redacted))))))
 
 (defn envelope-stub
