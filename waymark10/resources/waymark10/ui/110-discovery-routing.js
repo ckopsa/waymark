@@ -46,8 +46,24 @@ function domainHome(w, d) {
     if (r.domain === d) return r.href;
   return null;
 }
+/* the kind source (docs/spec-peering.md R-12.1): each page, form, queue
+   and nav entry reads a kind through this ONE interface, never through
+   the entry itself. kindSource(idx, kind) answers {kind, entry, peer,
+   href, schemaHref}, or null for a kind the index does not list. The
+   local source is the only implementation yet: the entry well-known
+   publishes, the schema at /api/schemas/{kind}. The remote source (an
+   entry that carries `peer`, R-4.5) lands behind the same interface
+   with no change to the pages. */
+function localKindSource(kind, entry) {
+  return {kind, entry, peer: null, href: (entry || {}).href || null,
+          schemaHref: `/api/schemas/${kind}`};
+}
+function kindSource(idx, kind) {
+  const entry = (((idx || {}).resources) || {})[kind];
+  return entry ? localKindSource(kind, entry) : null;
+}
 function collectionHref(idx, kind) {
-  return (((idx || {}).resources || {})[kind] || {}).href || null;
+  return (kindSource(idx, kind) || {}).href || null;
 }
 /* collectionHref read backwards: which kind does "/api/<plural>" name?
    The legal plurals are the ENGINE's own registry, straight off
@@ -91,7 +107,8 @@ async function kindSchema(kind) {
   if (apiHeld) return dataHintsCache[kind] || {};
   if (!(kind in dataHintsCache)) {
     try {
-      const {ok, body} = await api(`/api/schemas/${kind}`);
+      const src = kindSource(wellKnownNow, kind) || localKindSource(kind, null);
+      const {ok, body} = await api(src.schemaHref);
       dataHintsCache[kind] = ok ? body : {};
     } catch { dataHintsCache[kind] = {}; }
   }
