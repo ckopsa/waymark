@@ -6,17 +6,22 @@
   peer is not served runs the same re-read one time. A ref that reads
   gone stays as text, and the row page shows \"gone from laptop\"."
   (:require [clojure.test :refer [deftest is testing]]
+            [next.jdbc :as jdbc]
             [waymark10.ref-wall :as ref-wall]
             [waymark10.resource :as r]
             [waymark10.server.engine :as engine]
             [waymark10.server.invoke :as inv]
+            [waymark10.server.members :as members]
             [waymark10.server.peer-calls :as peer-calls]
             [waymark10.server.peering.events :as events]
             [waymark10.server.peering.gone :as gone]
             [waymark10.server.peering.remote :as remote]
             [waymark10.server.peers :as peers]
+            [waymark10.server.store :as store]
             [waymark10.server.store.memory :as memory]
-            [waymark10.test.db]
+            [waymark10.server.store.postgres :as pg]
+            [waymark10.server.watches :as watches]
+            [waymark10.test.db :as db]
             [waymark10.types :as t])
   (:import (java.time Instant)))
 
@@ -163,3 +168,99 @@
                                                  :data {:name "laptop"}}})
       (is (= [] (gone/entries st)))
       (is (not (some #{row} (ref-wall/gone-rows)))))))
+
+;; ── on the Postgres store, through the held read and a real retire ───
+
+(def ^:private owned-ticket
+  (r/resource
+   {:kind :regrant_ticket
+    :plural "regrant_tickets"
+    :states [:open :closed]
+    :initial :open
+    :terminal #{:closed}
+    :summary "{data.title} · {state}"
+    :schema [:map
+             [:title [:string {:min 1 :max 60}]]
+             [:owner {:optional true :not-a-ref "A fixture's bare principal id."}
+              [:maybe :string]]
+             [:blocked_by {:optional true :not-a-ref "A fixture's remote refs, held as text."}
+              [:vector :string]]]
+    :filterable {:state #{:eq :in}}
+    :actions
+    {:close {:from #{:open} :to :closed
+             :safety {:idempotent true :reversible false :confirm false
+                      :one-way "Closing is acknowledged."}
+             :display {:label "Close" :order 1 :description "Close this ticket"}}}}))
+
+(def ^:private pg-tables
+  ["regrant_tickets" "peers" "members" "waymark10_peer_gone_ref"
+   "waymark10_transitions" "waymark10_idempotency" "waymark10_drafts"])
+
+(defn- with-pg
+  "(f st eng) on a Postgres store whose tables this namespace touches
+  were dropped first, with Colton's member row."
+  [f]
+  (let [st (pg/storage db/dsn)]
+    (try
+      (store/with-tx st
+        (fn [tx]
+          (doseq [table pg-tables]
+            (jdbc/execute! tx [(str "DROP TABLE IF EXISTS " table " CASCADE")]))))
+      (reset! ref-wall/gone-refs {})
+      (let [eng (engine/engine {:storage st :resources [owned-ticket]})]
+        (inv/create! eng :member {:display "colton" :actor_type "human"}
+                     {:principal members/registrar :id "colton"})
+        (f st eng))
+      (finally
+        (reset! ref-wall/gone-refs {})
+        (pg/close! st)))))
+
+(defn- gone-held [eng]
+  (filterv #(= "refs-gone" (get-in % [:watch :id]))
+           (:rows (watches/held-read eng nil colton))))
+
+(deftest on-postgres-the-held-read-keeps-the-gone-cue-through-a-restart
+  (with-pg
+    (fn [st eng]
+      (let [ref "laptop~ticket:regrant-pg-t1"
+            id (str (:id (:row (inv/create! eng :regrant_ticket
+                                            {:title "Waits on the laptop" :owner "colton"
+                                             :blocked_by [ref]}
+                                            {:principal colton}))))]
+        (ref-wall/mark-ref! eng [["regrant_ticket" id]] ref {:ref :gone :peer "laptop"})
+        (is (= [["regrant_ticket" id ref "laptop"]] (gone/entries st)))
+        (is (= [id] (map :id (gone-held eng))))
+        (testing "a second engine on the same store still holds the cue for the owner"
+          (reset! ref-wall/gone-refs {})
+          (is (= [] (gone-held eng)) "the process forgot")
+          (let [again (engine/engine {:storage st :resources [owned-ticket]})
+                held (gone-held again)]
+            (is (= [id] (map :id held)))
+            (is (= "regrant_ticket" (:kind (first held))))
+            (is (= (str ref " is gone from laptop.") (:note (first held))))))
+        (testing "another member is not told"
+          (is (= [] (filterv #(= "refs-gone" (get-in % [:watch :id]))
+                             (:rows (watches/held-read eng nil sam))))))))))
+
+(deftest on-postgres-a-retire-invoke-lets-the-peers-refs-go
+  (with-pg
+    (fn [st eng]
+      (let [peer (str (:id (:row (inv/create! eng :peer {:name "laptop" :mount true :serve false}
+                                              {:principal colton}))))
+            other "desktop~ticket:regrant-pg-t3"
+            ref "laptop~ticket:regrant-pg-t2"
+            id (str (:id (:row (inv/create! eng :regrant_ticket
+                                            {:title "Waits on two peers" :owner "colton"
+                                             :blocked_by [ref other]}
+                                            {:principal colton}))))]
+        (ref-wall/mark-ref! eng [["regrant_ticket" id]] ref {:ref :gone :peer "laptop"})
+        (ref-wall/mark-ref! eng [["regrant_ticket" id]] other {:ref :gone :peer "desktop"})
+        (is (= 2 (count (gone/entries st))))
+        (inv/invoke! eng :peer peer :retire {} {:principal colton})
+        (is (= "retired" (some-> (store/with-tx st #(store/load-row st % :peer peer {}))
+                                  :state name)))
+        (testing "the table holds no row for the retired peer"
+          (is (= [] (filterv #(= "laptop" (nth % 3)) (gone/entries st))))
+          (is (= [["regrant_ticket" id other "desktop"]] (gone/entries st))))
+        (testing "the held read names only the other peer's ref"
+          (is (= [(str other " is gone from desktop.")] (map :note (gone-held eng)))))))))

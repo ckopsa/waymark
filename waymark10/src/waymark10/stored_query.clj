@@ -23,6 +23,11 @@
   [find-rows kind]) → the entry or nil, or nil when no server loaded."}
   publisher (atom nil))
 
+(defonce ^{:doc "What runs a stored query on a remote kind, (fn [eng principal vis
+  q]) → its answer (waymark10.server.peering.stored/run), or nil when no
+  server loaded. A watch's held read runs its remote cues through it."}
+  runner (atom nil))
+
 (defn remote?
   "Does `target` name a kind of a peer, `{peer}~{kind}`? A dotted name
   after the `~` is a power, not a kind."

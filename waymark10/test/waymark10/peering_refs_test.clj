@@ -11,10 +11,14 @@
             [waymark10.resource :as r]
             [waymark10.server.engine :as engine]
             [waymark10.server.invoke :as inv]
+            [waymark10.server.invoke.adopt :as adopt]
+            [waymark10.server.invoke.reads :as reads]
+            [waymark10.server.invoke.rows :as rows]
             [waymark10.server.peer-calls :as peer-calls]
             [waymark10.server.peering.refs :as refs]
             [waymark10.server.peering.remote :as remote]
             [waymark10.server.peers :as peers]
+            [waymark10.server.store :as store]
             [waymark10.server.store.memory :as memory]
             [waymark10.test.db]
             [waymark10.types :as t]))
@@ -22,6 +26,9 @@
 (def ^:private colton (t/principal {:id "colton" :display "Colton"}))
 
 (def ^:private sam (t/principal {:id "sam" :display "Sam"}))
+
+(def ^:private engine-actor
+  (t/principal {:id "waymark10-test-engine" :type :system :display "Engine"}))
 
 (def ^:private scope [{:kind "ticket" :actions ["close"]}])
 
@@ -58,7 +65,13 @@
     {:finish {:from #{:open} :to :done
               :safety {:idempotent true :reversible false :confirm false
                        :one-way "Finishing is acknowledged."}
-              :display {:label "Finish" :order 1 :description "Finish this job"}}}}))
+              :display {:label "Finish" :order 1 :description "Finish this job"}}
+     :finish_after {:from #{:open} :to :done
+                    :input [:map [:after {:kind :ticket} :waymark/ref]]
+                    :safety {:idempotent true :reversible false :confirm false
+                             :one-way "Finishing is acknowledged."}
+                    :display {:label "Finish after" :order 2
+                              :description "Finish this job after a ticket"}}}}))
 
 (def ^:private counter (atom 0))
 
@@ -155,3 +168,89 @@
       (testing "a ref field that declares nothing refuses, acknowledged or not"
         (is (re-find #"Try again when laptop is connected\."
                      (str (refusal #(job! hosted colton {:after ref} ack)))))))))
+
+;; ── a write inside another write (R-14.15) ─────────────────────────────
+
+(defn- counting-reads
+  "[what `f` answered or was refused with, each remote ref read it made
+  as true when the read ran inside a transaction]."
+  [f]
+  (let [orig @ref-wall/reader
+        seen (atom [])]
+    (reset! ref-wall/reader (fn [& args]
+                              (swap! seen conj (boolean store/*in-tx*))
+                              (apply orig args)))
+    (try [(try (f) (catch clojure.lang.ExceptionInfo e e)) @seen]
+         (finally (reset! ref-wall/reader orig)))))
+
+(defn- stored [eng kind id]
+  (store/with-tx (:storage eng) (fn [tx] (store/load-row (:storage eng) tx kind id {}))))
+
+(defn- errands [eng]
+  (count (store/with-tx (:storage eng)
+           (fn [tx] (store/query-rows (:storage eng) tx :errand {} {:limit 100})))))
+
+(defn- refused-unread?
+  "Was `x` a refusal, not a 500, with the sentence of a ref not read?"
+  [x]
+  (and (instance? clojure.lang.ExceptionInfo x)
+       (< (long (:status (ex-data x) 500)) 500)
+       (some? (re-find #"after names .*laptop~ticket:.*this door cannot judge a ref to a row of a peer"
+                       (pr-str (ex-message x) (ex-data x))))))
+
+(deftest a-write-inside-a-callers-transaction-refuses-a-ref-it-did-not-read
+  (let [{:keys [hosted tid]} (paired)
+        ref (str "laptop~ticket:" tid)
+        opts {:principal engine-actor :sink (atom [])}
+        eid (str (get-in (job! hosted colton {}) [:row :id]))
+        in-tx (fn [f] #(store/with-tx (:storage hosted) f))]
+    (testing "create-in! refuses with the sentence, and nothing is written"
+      (let [n (errands hosted)
+            [x reads] (counting-reads
+                       (in-tx #(inv/create-in! hosted % :errand {:title "In" :after ref} opts)))]
+        (is (refused-unread? x) (pr-str x))
+        (is (= [] reads))
+        (is (= n (errands hosted)))))
+    (testing "invoke-in! refuses with the sentence, and nothing is written"
+      (let [before (stored hosted :errand eid)
+            [x reads] (counting-reads
+                       (in-tx #(inv/invoke-in! hosted % :errand eid :finish_after {:after ref} opts)))]
+        (is (refused-unread? x) (pr-str x))
+        (is (= [] reads))
+        (is (= before (stored hosted :errand eid)))))))
+
+(deftest a-rehearsal-inside-a-write-judges-the-refs-the-outer-write-read
+  (let [{:keys [hosted tid]} (paired)
+        body {:title "Later" :after (str "laptop~ticket:" tid)}
+        rehearse (fn [tx]
+                   ((:rehearse (#'inv/make-ctx hosted tx :invoke colton)) :errand nil nil body))]
+    (testing "a ref the outer input holds is read before its transaction, and stands"
+      (let [[x reads] (counting-reads
+                       #(reads/reading-refs hosted :errand {:principal colton} nil {:target body}
+                                            (fn [] (store/with-tx (:storage hosted) rehearse))))]
+        (is (true? (:valid? x)) (pr-str x))
+        (is (= [false] reads) "one read, before the transaction opened")))
+    (testing "a ref the outer write did not read refuses with the sentence"
+      (let [[x reads] (counting-reads #(store/with-tx (:storage hosted) rehearse))]
+        (is (refused-unread? x) (pr-str x))
+        (is (= [] reads))))))
+
+(deftest a-mint-and-an-adopt-judge-no-ref-and-read-none
+  (let [{:keys [hosted tid]} (paired)
+        ref (str "laptop~ticket:" tid)
+        eid (str (get-in (job! hosted colton {:after ref}) [:row :id]))]
+    (with-redefs [peer-calls/forward! away]
+      (testing "create-mints! runs no create guard: the row is minted, and nothing is read"
+        (let [n (errands hosted)
+              [x reads] (counting-reads
+                         #(inv/create-mints! hosted :errand [{:title "Minted" :after ref}]
+                                             {:principal engine-actor}))]
+          (is (= 1 x) (pr-str x))
+          (is (= [] reads))
+          (is (= (inc n) (errands hosted)))))
+      (testing "adopt! runs no guard: the row that holds the ref is restamped, and nothing is read"
+        (let [[x reads] (counting-reads
+                         #(adopt/adopt! hosted (rows/rdef-of hosted :errand) :errand eid
+                                        {:principal colton}))]
+          (is (map? x) (pr-str x))
+          (is (= [] reads)))))))
