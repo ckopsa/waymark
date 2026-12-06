@@ -1355,8 +1355,8 @@
   the webhook deliverer keeps its place in) under which the event a
   chat of `delegate` under `grant` last pulled through is kept, so a
   restart does not lose it (ticket 869cb8bb). One row per grant and
-  delegate; the engine never drops it, and a revoked grant's row is
-  read by no one."
+  delegate; the grant's rows are dropped when it is revoked or expires
+  (seats.inbox `drop-grant-chat-cursors!`, ticket 0f2f9136)."
   [grant delegate]
   (str "chat-inbox:" grant " " delegate))
 

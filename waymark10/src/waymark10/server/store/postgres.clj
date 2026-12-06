@@ -1398,6 +1398,11 @@
      tx ["DELETE FROM waymark10_cursors WHERE consumer = ?" consumer])
     nil)
 
+  (cursor-delete-prefix! [_ tx prefix]
+    (jdbc/execute-one!
+     tx ["DELETE FROM waymark10_cursors WHERE starts_with(consumer, ?)" prefix])
+    nil)
+
   (claim-job-lease! [_ tx job-id holder ttl-seconds]
     (let [res (jdbc/execute-one!
                tx [(str "INSERT INTO waymark10_job_leases"

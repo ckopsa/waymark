@@ -5158,3 +5158,21 @@
     (is (nil? (cursor-at (c sid))) "the ended sitting's row is gone")
     (is (= 9 (long (cursor-at (c kept)))) "another sitting's row stays")
     (store/with-tx st #(store/cursor-delete! st % (c kept)))))
+
+;; Ticket 0f2f9136: a revoked or expired grant's chat cursor rows go.
+
+(deftest a-dead-grants-chat-cursors-are-dropped
+  (let [st (:storage *eng*)
+        c (fn [g d] (str "chat-inbox:" g " " d))]
+    (doseq [action [:revoke :expire]]
+      (let [gid (str (random-uuid))
+            kept (str (random-uuid))]
+        (store/with-tx st #(store/cursor-set! st % (c gid "alice") 3))
+        (store/with-tx st #(store/cursor-set! st % (c gid "bob") 4))
+        (store/with-tx st #(store/cursor-set! st % (c kept "alice") 9))
+        (wakes/handle-sitting-end! *eng* {:kind :grant :action action
+                                          :resource-id gid})
+        (is (nil? (cursor-at (c gid "alice"))) (str action ": one delegate's row is gone"))
+        (is (nil? (cursor-at (c gid "bob"))) (str action ": every delegate's row is gone"))
+        (is (= 9 (long (cursor-at (c kept "alice")))) (str action ": another grant's row stays"))
+        (store/with-tx st #(store/cursor-delete! st % (c kept "alice")))))))

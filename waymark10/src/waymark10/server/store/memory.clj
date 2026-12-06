@@ -634,6 +634,11 @@
     (swap! state update :cursors dissoc consumer)
     nil)
 
+  (cursor-delete-prefix! [_ _tx prefix]
+    (swap! state update :cursors
+           (fn [cs] (into {} (remove #(str/starts-with? (str (key %)) prefix)) cs)))
+    nil)
+
   (claim-job-lease! [_ _tx job-id holder ttl-seconds]
     (let [now (Instant/now)
           lease (get-in @state [:leases job-id])]
