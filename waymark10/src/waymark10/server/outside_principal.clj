@@ -568,6 +568,9 @@
                (empty? wanted) (do (revoke-worn! grant actor row ctx)
                                    (-> (update row' :data dissoc grant :widened_by)
                                        (assoc :state st)))
+               ;; the same scope keeps the grant it wears
+               (nil? (scope-beyond worn [wanted])) (-> (update row' :data dissoc :widened_by)
+                                                       (assoc :state st))
                :else (-> (update row' :data #(-> %
                                                  (dissoc :widened_by)
                                                  (assoc grant (regrant! prefix grant actor row wanted ctx))))
