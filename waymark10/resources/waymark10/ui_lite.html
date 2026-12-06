@@ -395,6 +395,53 @@ async function wellKnown() {
 /* the kinds every engine enrolls beside the app's — grouped, not hidden */
 const ENGINE_KINDS = new Set(["definition","member","role","grant",
                               "attachment","subscription","job"]);
+/* ── peers (docs/spec-peering.md R-12): a well-known entry carrying
+   `peer` is a remote kind, `<peer>~<kind>`, read at the href the engine
+   rewrote onto /api/-/via/{peer}/{plural}. Each peer gets one entry with
+   its state; an away peer's page is a banner with seen_at and no rows —
+   the same reading as peersOf/awayBanner in 110-discovery-routing.js. */
+function isPeerKind(entry) { return !!(entry && entry.peer && entry.peer.name); }
+function bareKind(kind) {
+  const k = String(kind);
+  return k.slice(k.indexOf("~") + 1);
+}
+function peersOf(idx) {
+  const out = new Map();
+  for (const [kind, r] of Object.entries(((idx || {}).resources) || {})) {
+    if (!isPeerKind(r)) continue;
+    const p = out.get(r.peer.name) ||
+      {name: r.peer.name, state: r.peer.state, seen_at: r.peer.seen_at, kinds: []};
+    p.kinds.push(kind);
+    out.set(r.peer.name, p);
+  }
+  return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+function peerStateTag(p) {
+  return el("span", {class: "meta peer-state", "data-state": p.state || "away"},
+    p.state === "connected" ? "connected" : "away",
+    p.seen_at ? ` · seen ${p.seen_at}` : "");
+}
+function awayBanner(peer) {
+  return el("div", {class: "card peer-away", "data-surface": "peer-away"},
+    el("h2", {}, `${peer.name} is away`),
+    el("p", {class: "meta"},
+      peer.seen_at ? `Last seen ${peer.seen_at}. ` : "Not seen yet. ",
+      "Its rows show again when it connects; this engine keeps no copy of them."));
+}
+function peerAwayProblem(body) {
+  return /peer-away$/.test(String((body || {}).type || ""));
+}
+/* the collection path an href is under: /api/{plural}, or a remote
+   kind's /api/-/via/{peer}/{plural} */
+function collectionPathOf(href) {
+  const p = String(href).split("?")[0].split("/");
+  return p.slice(0, p[2] === "-" && p[3] === "via" ? 6 : 3).join("/");
+}
+function peerOfPath(idx, path) {
+  for (const r of Object.values(((idx || {}).resources) || {}))
+    if (isPeerKind(r) && r.href === path) return r.peer;
+  return null;
+}
 const SCHEMAS = {};   /* kind → published data schema (x-display hints) */
 async function kindSchema(kind) {
   if (!(kind in SCHEMAS)) {
@@ -408,7 +455,8 @@ async function renderNav(current) {
   const nav = document.getElementById("nav");
   nav.replaceChildren();
   if (!idx) return;
-  const entries = Object.entries(idx.resources || {});
+  const entries = Object.entries(idx.resources || {})
+    .filter(([, r]) => !isPeerKind(r));
   const app = entries.filter(([k]) => !ENGINE_KINDS.has(k));
   const eng = entries.filter(([k]) => ENGINE_KINDS.has(k));
   const link = ([kind, {href}]) =>
@@ -417,16 +465,27 @@ async function renderNav(current) {
   nav.append(el("a", {href: "#", class: current ? "" : "on"}, "Home"));
   nav.append(...app.map(link));
   if (eng.length) nav.append(el("span", {class: "sep"}, "·"), ...eng.map(link));
+  /* one entry per peer, with its state; it opens the peer's first kind */
+  const rs = idx.resources || {};
+  const curPeer = (peerOfPath(idx, current) || {}).name;
+  const peers = peersOf(idx);
+  if (peers.length) nav.append(el("span", {class: "sep"}, "·"),
+    ...peers.map(p => el("a", {href: "#" + rs[p.kinds[0]].href,
+                               class: curPeer === p.name ? "on" : "",
+                               "data-surface": "nav-peer." + p.name},
+                         p.name, " ", peerStateTag(p))));
 }
 
 /* ════ routing: the URL hash IS the href ════════════════════════════ */
 async function render() {
   const href = decodeURIComponent(location.hash.replace(/^#/, ""));
-  await renderNav(href.split("?")[0].split("/").slice(0, 3).join("/"));
+  await renderNav(collectionPathOf(href));
   $main.replaceChildren(el("p", {class: "meta"}, "…"));
   try {
     if (!href) return renderHome();
     if (/^\/api\/surfaces\//.test(href)) return renderSurface(href);
+    if (/^\/api\/-\/via\/[^/]+\/[^/?]+\/[^/?]+/.test(href)) return renderResource(href);
+    if (/^\/api\/-\/via\/[^/]+\/[^/?]+/.test(href)) return renderCollection(href);
     if (/^\/api\/[^/]+\/[^/?]+/.test(href)) return renderResource(href);
     if (/^\/api\/[^/]+/.test(href)) return renderCollection(href);
     $main.replaceChildren(el("p", {}, "Nothing at ", el("code", {}, href)));
@@ -445,14 +504,20 @@ async function renderHome() {
     return;
   }
   const cards = [];
-  for (const [kind, {href}] of Object.entries(idx.resources || {})) {
-    if (ENGINE_KINDS.has(kind)) continue;
+  for (const [kind, {href, peer}] of Object.entries(idx.resources || {})) {
+    if (ENGINE_KINDS.has(kind) || isPeerKind({peer})) continue;
     cards.push(el("div", {class: "card rowlink", onclick: () => go(href)},
       el("b", {}, titles(kind)), " ",
       el("span", {class: "meta mono"}, href)));
   }
+  const rs = idx.resources || {};
+  const peers = peersOf(idx).map(p =>
+    el("div", {class: "card", "data-surface": "home-peer." + p.name},
+      el("b", {}, p.name), " ", peerStateTag(p),
+      el("div", {class: "chips"}, ...p.kinds.map(k =>
+        el("a", {href: "#" + rs[k].href, class: "chip"}, titles(bareKind(k)))))));
   const engine = Object.entries(idx.resources || {})
-    .filter(([k]) => ENGINE_KINDS.has(k))
+    .filter(([k, r]) => ENGINE_KINDS.has(k) && !isPeerKind(r))
     .map(([kind, {href}]) => el("a", {href: "#" + href, class: "chip"},
                                 titles(kind)));
   const surfaces = Object.entries(idx.surfaces || {}).map(([name, {href}]) =>
@@ -467,6 +532,8 @@ async function renderHome() {
     el("p", {class: "meta"}, "waymark " + idx.waymark +
        " · everything below was read from the wire"),
     ...cards,
+    peers.length ? el("h2", {}, "Peers") : null,
+    ...peers,
     engine.length ? el("h2", {}, "Engine kinds") : null,
     engine.length ? el("div", {class: "chips"}, engine) : null,
     surfaces.length ? el("h2", {}, "Declared surfaces") : null,
@@ -480,7 +547,16 @@ function parseQuery(href) {
   return {path, params};
 }
 async function renderCollection(href) {
+  /* a remote kind of an away peer: the banner, and no read at all */
+  const away = peerOfPath(await wellKnown(), collectionPathOf(href));
+  if (away && away.state === "away")
+    return $main.replaceChildren(awayBanner(away));
   const res = await api(href);
+  /* the peer went away since discovery was read: the engine's 503
+     names the peer and seen_at (R-2.10) */
+  if (!res.ok && peerAwayProblem(res.body))
+    return $main.replaceChildren(awayBanner({name: res.body.peer,
+                                             seen_at: res.body.seen_at}));
   if (!res.ok) return renderProblem(res);
   const doc = res.body;
   const {path, params} = parseQuery(href);
