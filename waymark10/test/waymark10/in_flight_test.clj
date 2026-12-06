@@ -13,6 +13,9 @@
             [waymark10.server.invoke :as inv]
             [waymark10.server.mcp :as mcp]
             [waymark10.server.members :as members]
+            [waymark10.server.peer-calls :as peer-calls]
+            [waymark10.server.peering.owner :as owner]
+            [waymark10.server.peers :as peers]
             [waymark10.server.runner-links :as runner-links]
             [waymark10.server.seats :as seat-kinds]
             [waymark10.server.secrets :as secrets]
@@ -679,3 +682,52 @@
       (is (= #{} (ids as-elena {:holder "me"}))))
     (testing "a blank filter is left out"
       (is (= #{j1 e1} (ids as-spy {:kind "  " :repo ""}))))))
+
+;; ── over MCP: the peers' rows (ticket 564c937d, R-14.26) ─────────────────
+
+(def ^:private flight-peer
+  {:id "peer-1" :kind :peer :state :live
+   :data {:name "laptop" :mount true :owner "elena" :audience "owner"
+          :seen_at "2026-01-01T00:00:00Z"
+          :surface (wire/write-json
+                    {:discovery {:resources {:flight_job {:href "/api/flight_jobs"}}}})}})
+
+(deftest waymark-in-flight-over-mcp-asks-the-usable-peers
+  (let [eng (engine/engine {:storage (memory/storage)
+                            :resources [flight-job flight-errand]})
+        h (engine/handler eng)
+        j1 (str (get-in (inv/create! eng :flight_job {:title "j1"} {:principal elena})
+                        [:row :id]))
+        as-elena {"x-waymark-principal" "elena"}
+        sent (atom [])]
+    (with-redefs [owner/finder (constantly (fn [kind _ _]
+                                             (when (= :peer kind) [flight-peer])))
+                  peers/peer-row (fn [_ _] flight-peer)
+                  peer-calls/forward! (fn [_ _ req]
+                                        (swap! sent conj req)
+                                        {:status 200
+                                         :body (wire/write-json
+                                                {:waymark "in_flight"
+                                                 :groups [{:holder "seat:code-seat"
+                                                           :rows [{:kind "ticket" :id "r0"
+                                                                   :holder "seat:code-seat"}]}]})})]
+      (testing "without a kind the tool answers the peer's groups and a peers block"
+        (let [{:keys [error? parsed]} (in-flight-tool h as-elena {})
+              remote (some #(when (= "laptop~seat:code-seat" (:holder %)) %)
+                           (:groups parsed))]
+          (is (false? error?) (pr-str parsed))
+          (is (= 1 (count @sent)))
+          (is (= "/api/-/in-flight" (:path (first @sent))))
+          (is (= ["laptop"] (get-in parsed [:peers :answered])))
+          (is (some? remote) (pr-str (:groups parsed)))
+          (is (= ["r0"] (mapv :id (:rows remote))))
+          (is (every? #(= "laptop" (:peer %)) (:rows remote)))
+          (is (contains? (job-ids parsed) j1))))
+      (testing "a named kind asks no peer and answers no peers block"
+        (reset! sent [])
+        (let [{:keys [error? parsed]} (in-flight-tool h as-elena {:kind "flight_job"})]
+          (is (false? error?) (pr-str parsed))
+          (is (= [] @sent))
+          (is (not (contains? parsed :peers)))
+          (is (not-any? #(= "laptop~seat:code-seat" (:holder %)) (:groups parsed)))
+          (is (= #{j1} (job-ids parsed))))))))
