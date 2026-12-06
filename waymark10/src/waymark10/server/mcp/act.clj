@@ -1093,15 +1093,21 @@
   is `in-flight/read-all`, the function the route answers with: the
   session's grant is its visibility, blank filters left out, and
   `holder=me` read as the session principal's own token, as the route
-  reads it (`in-flight/with-me`, spec-first-run R-3.1)."
+  reads it (`in-flight/with-me`, spec-first-run R-3.1). Without a `kind`
+  the peers the session can use add their rows, as the route's do
+  (`fanout/in-flight`, R-14.26)."
   [eng _call session args]
-  (let [filters (into {}
+  (let [{vis :visibility principal :principal} session
+        filters (into {}
                       (keep (fn [k]
                               (when-some [v (some-> (get args k) str str/trim not-empty)]
                                 [k v])))
-                      in-flight/filter-keys)]
-    (value-result (in-flight/read-all eng (:visibility session)
-                                      (in-flight/with-me eng (:principal session) filters)))))
+                      in-flight/filter-keys)
+        doc (in-flight/read-all eng vis (in-flight/with-me eng principal filters))]
+    (value-result (if (or (:kind filters)
+                          (str/starts-with? (str (:id principal)) "peer:"))
+                    doc
+                    (fanout/in-flight eng principal vis filters doc)))))
 
 ;; ── waymark_held: the body ──────────────────────────────────────────
 
