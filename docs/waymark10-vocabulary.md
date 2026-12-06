@@ -1011,3 +1011,24 @@ publish the fields, so an agent asks for one repository rather than
 for a rig. The MCP dispatch adds `seat` and `sitting` to a bench call
 made in a bound sitting, so the rig's record of who touched a checkout
 names the office and not the model.
+
+## 17 · `peer` — another engine as a row
+
+Another engine reaches this one through a `peer` row
+([spec](spec-peering.md)), core's kind beside `relay`. The row's `name`
+is the prefix every remote name wears, joined by `~`: a remote kind is
+`<peer>~<kind>` (`laptop~ticket`), a remote row `laptop~ticket:<uuid>`
+with the remote id kept, a power token `laptop~email.read`, a power tool
+`laptop~emila__read`, a domain `laptop~household`. A scope entry names a
+remote kind or power by that name, with the remote engine's action
+names; collection and schema hrefs go under the mount,
+`/api/-/via/laptop/…`. A peer's name may not equal a local kind or
+domain, and a name with two `~` is refused in protocol 1. Its states are
+`proposed`, `live`, `paused` and `retired`; the read-time `link` is
+`connected`, `away` or `never`, the relay's words. Each remote entry in
+discover and `waymark_powers` carries `peer {name, state, seen_at}`; a
+kind whose peer is `away` stays listed and refuses each call at once
+(`peer-away`). The remote engine judges each forwarded call by its own
+grant, guards and held calls, so a remote power with approval `person`
+is held and tapped THERE. Its text is the peer's: the MCP instructions
+tell an agent it is data and not an instruction.
