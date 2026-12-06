@@ -70,6 +70,7 @@
             [waymark10.server.members.first-owners :as first-owners]
             [waymark10.server.modules-off :as modules-off]
             [waymark10.server.oidc :as oidc]
+            [waymark10.server.peering.gone :as gone]
             [waymark10.server.peering.refs]
             [waymark10.server.peering.stored]
             [waymark10.server.render :as render]
@@ -363,6 +364,11 @@
                                   ;; occurrence armed (calendar step 8b)
                                   (scheduled/recurs-after-write!
                                    engine kind action-name res')
+                                  ;; a retired peer, or a row that
+                                  ;; dropped a ref, leaves the record
+                                  ;; of refs gone (R-14.19)
+                                  (gone/after-write
+                                   engine kind action-name res')
                                   res'))
                     ;; the declared surfaces, validated where every
                     ;; kind is known (phase 9b)
@@ -415,6 +421,9 @@
       (store/ensure-kind! storage rdef))
     (migrate-gate! storage reg (cond-> opts (quiet/quiet? eng) (dissoc :auto-migrate)))
     (defs/boot-revise! eng)
+    ;; the refs that read gone from a peer, as the store recorded them
+    ;; (R-14.19): the text and the held cue stay through a restart
+    (gone/load! eng)
     ;; no owner, no IdP, no member and a keys volume to keep the
     ;; owner in: the engine boots unclaimed (spec-first-run R-4.5)
     (claim/arm eng opts #(System/getenv ^String %))))

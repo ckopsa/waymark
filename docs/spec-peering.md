@@ -1760,6 +1760,16 @@ engine. The design filters at the source.
   `gone` block), and the member of rule 1 has a cue in `held`. When the
   ref reads `known` again, the cue goes. Protocol 1 has no delete frame
   (R-14.18).
+
+  The record of the refs that read `gone` is stored: a table of the
+  store beside `peer_event` keeps the peer, the local kind and row id,
+  the field, the ref and the time it read `gone`. It is not a kind and
+  adds no law revision. So the text and the cue stay through a restart
+  of the engine, with no frame and no link report in between; the
+  engine does not read the remote refs again at start, since the peer
+  can be away then. A row leaves the record when the ref reads `known`
+  again, when the local row drops the ref, and when the peer is
+  retired.
 - **R-14.20** `parent` on a remote kind follows the same rules. A
   local child of a remote parent is permitted, by the write rule of
   R-14.14. A remote child of a local parent is a row of the remote

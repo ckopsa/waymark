@@ -239,11 +239,11 @@
 
 (defn- holders
   "The blocked asks of `kind` whose blockers name remote ask `ref`, as
-  [kind id]."
+  [kind id field]."
   [eng kind ref]
   (vec (for [row (rows-of eng kind {:state "blocked"})
              :when (some #{ref} (map str (get-in row [:data :blocked_by])))]
-         [(name kind) (str (:id row))])))
+         [(name kind) (str (:id row)) "blocked_by"])))
 
 (defn release-remote!
   "R-14.17: remote ask `ref` was heard to move. When it reads ended, the
@@ -256,7 +256,7 @@
         r ((:ref-state ctx) ref)]
     ;; R-14.19: a gone ref stays in the field, shown and cued, and
     ;; releases nothing; known again lets the cue go
-    (ref-wall/mark-ref! (holders eng kind ref) ref r)
+    (ref-wall/mark-ref! eng (holders eng kind ref) ref r)
     (cond
       (= :unknown (:ref r)) :unknown
       (and (= :known (:ref r)) (ended-state? (:state r)))
