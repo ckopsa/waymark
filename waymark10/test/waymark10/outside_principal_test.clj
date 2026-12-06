@@ -403,6 +403,12 @@
         (is (= :live (:state r)))
         (is (= "g2" (get-in r [:data :serve_grant])))
         (is (= [:create [:accept "g2"] [:revoke "g1"]] @moves))))
+    (testing "the same scope keeps the grant the row wears"
+      (reset! moves [])
+      (let [r (restate live {:serve_scope tickets} ctx)]
+        (is (= :live (:state r)))
+        (is (= "g1" (get-in r [:data :serve_grant])))
+        (is (empty? @moves))))
     (testing "serve turned on from off is wider; turned off revokes the grant"
       (reset! moves [])
       (let [off (assoc live :data {:name "laptop" :serve false})
