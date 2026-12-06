@@ -115,6 +115,13 @@
       var dl = el("dl"), row = el("div", null, "doors"), cards = [];
       var link = view.link;
       if (view.state) head.appendChild(el("span", view.state, chipOf(view.state)));
+      // a peer's row (R-12.5): the peer's name beside the title, as text
+      if (view.peer) head.appendChild(el("span", view.peer, "chip peer-name"));
+      // an away peer (R-12.4): its seen_at, and no row
+      if (view.away)
+        cards.push(el("p", view.peer + " is away. " +
+          (view.away.seen_at ? "Last seen " + view.away.seen_at + ". " : "Not seen yet. ") +
+          "Its row shows again when it connects.", "said peer-away"));
       (view.fields || []).forEach(function (f) {
         dl.appendChild(el("dt", f.label));
         dl.appendChild(f.label === "scope" && Array.isArray(f.value)

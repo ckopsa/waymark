@@ -11,6 +11,7 @@
             [waymark10.server.grants :as grants]
             [waymark10.server.invoke :as inv]
             [waymark10.server.mcp :as mcp]
+            [waymark10.server.mcp.surface :as surface]
             [waymark10.server.peering.remote :as remote]
             [waymark10.server.peers :as peers]
             [waymark10.server.store :as store]
@@ -59,17 +60,21 @@
 
 (defn- paired
   "The hosted engine with peer `laptop`, which Colton owns and to which
-  the laptop serves and publishes `ticket`; direct when `direct?`."
-  [direct?]
-  (let [{hosted :eng hosted-url :url} (engine-at)
+  the laptop serves and publishes `ticket`; direct when `direct?`. The
+  laptop serves `served`, read-only `ticket` unless given. With
+  `person-only?` Colton holds no grant on the hosted engine, so he reads
+  there as a person, by the owner rule alone."
+  [direct? & [{:keys [served person-only?]}]]
+  (let [served (or served scope)
+        {hosted :eng hosted-url :url} (engine-at)
         {laptop :eng laptop-url :url} (engine-at)
         h (:row (inv/create! hosted :peer (cond-> {:name "laptop" :mount true :serve false}
                                             direct? (assoc :url laptop-url))
                              {:principal colton}))
-        _ (grant! laptop colton scope)
+        _ (grant! laptop colton served)
         l (:row (inv/create! laptop :peer {:name "hosted" :url hosted-url
                                            :pairing_code (get-in h [:data :pairing_code])
-                                           :mount false :serve true :serve_scope scope}
+                                           :mount false :serve true :serve_scope served}
                              {:principal colton}))
         lid (str (:id l))
         tk (:row (inv/create! laptop :ticket {:title "Fix the gate"} {:principal colton}))]
@@ -77,8 +82,8 @@
     (remote/publish! laptop lid)
     {:hosted hosted :laptop laptop :handler (engine/handler hosted) :direct? direct?
      :hid (str (:id h)) :lid lid :tid (str (:id tk))
-     :named (grant! hosted colton [{:kind "laptop~ticket" :actions []}])
-     :local (grant! hosted colton [{:kind "ticket" :actions []}])
+     :named (when-not person-only? (grant! hosted colton [{:kind "laptop~ticket" :actions []}]))
+     :local (when-not person-only? (grant! hosted colton [{:kind "ticket" :actions []}]))
      :sams (grant! hosted sam [{:kind "laptop~ticket" :actions []}])}))
 
 (defn- forwarded
@@ -196,3 +201,39 @@
     (is (= (str "/api/tickets/" id) (:self d)))
     (is (= "/api/tickets" (:href (doc (tool m colton local "waymark_schema"
                                             {:kind "ticket"})))))))
+
+(defn- app
+  "The MCP App's own tool `tname` (waymark_show's page) on the hosted
+  engine, as Colton's delegate in one app session."
+  [{:keys [hosted] :as m} tname args]
+  (let [eng (assoc hosted :oidc {:app-ticket-secret "a-ticket-secret-for-the-test"})
+        session {:bearer {:id "connector:colton" :acts-for "colton"}
+                 :mcp-session-id "apps-session"}]
+    (forwarded m #((get surface/app-bodies tname) eng (mcp/door hosted) session args))))
+
+(deftest the-page-shows-a-remote-row-with-its-peer-and-its-doors
+  (let [{:keys [laptop tid] :as m} (paired true {:served [{:kind "ticket" :actions ["close"]}]
+                                                    :person-only? true})
+        out (app m "waymark_app_read" {:kind "laptop~ticket" :id tid})
+        view (:structuredContent out)]
+    (testing "the row as the UI reads it, with the peer's name and its doors"
+      (is (= ["laptop" "open" "Fix the gate · Open"]
+             [(:peer view) (:state view) (:summary view)])
+          (pr-str out))
+      (is (= ["close"] (mapv :action (:doors view)))))
+    (testing "the person's tap closes it on the laptop"
+      (let [r (app m "waymark_app_act" {:kind "laptop~ticket" :id tid :action "close"
+                                        :ticket (:ticket view)})]
+        (is (not (:isError r)) (pr-str r))
+        (is (= "closed" (some-> (store/with-tx (:storage laptop)
+                                  #(store/load-row (:storage laptop) % :ticket tid {}))
+                                :state name)))))))
+
+(deftest the-page-of-an-away-peer-is-its-banner
+  (let [{:keys [hosted hid tid] :as m} (paired false {:person-only? true})]
+    (age! hosted hid)
+    (let [out (app m "waymark_app_read" {:kind "laptop~ticket" :id tid})
+          view (:structuredContent out)]
+      (is (not (:isError out)) (pr-str out))
+      (is (= ["laptop" []] [(:peer view) (:doors view)]))
+      (is (some? (get-in view [:away :seen_at]))))))

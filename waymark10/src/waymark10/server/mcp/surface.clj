@@ -901,6 +901,28 @@
      :door (when action
              (str/join " · " (remove nil? [action kind (or row id)])))}))
 
+(defn- peer-away?
+  "Whether a read through a peer's mount answered that the peer is away
+  (R-2.10)."
+  [resp]
+  (and (= 503 (:status resp))
+       (str/ends-with? (str (:type (try (body-json resp) (catch Exception _ nil))))
+                       "peer-away")))
+
+(defn- away-read
+  "The page of a row whose peer is away (R-12.4): the peer's name and
+  `seen_at`, and no row and no door, since this engine keeps no copy."
+  [kind id remote body]
+  (let [peer (or (some-> (:peer body) str not-empty) remote)
+        seen (:seen_at body)
+        line (str peer " is away. "
+                  (if seen (str "Last seen " seen ". ") "Not seen yet. ")
+                  "Its row shows again when it connects.")]
+    (assoc (result line)
+           :structuredContent {:kind (str kind) :id (str id) :peer peer
+                               :summary (str kind " " id)
+                               :away {:seen_at seen} :doors []})))
+
 (defn- app-read
   "waymark_app_read: one row as the PERSON sees it, the law's doors on
   its kind, and the ticket, which rides `structuredContent` alone. A
@@ -912,14 +934,23 @@
   and one sentence saying so."
   [eng call session {:keys [kind id action]}]
   (let [rdef (rdef-of eng kind)
+        ;; a peer's kind (R-12.6): read through its mount, under no law,
+        ;; with every door the forwarded envelope affords the person
+        remote (some-> (:remote rdef) str)
         law (get app-law (:kind rdef))
         action (some-> action str not-empty)
         one? (boolean (and action (not (some #{action} (:doors law)))))
         person (person-session eng session)
-        resp (call (request person :get
-                            (str "/api/" (:plural rdef) "/" id) nil))]
-    (if-not (= 200 (:status resp))
+        self (str (mcp-wire/collection-href rdef) "/" id)
+        resp (call (request person :get self nil))]
+    (cond
+      (and remote (peer-away? resp))
+      (away-read kind id remote (body-json resp))
+
+      (not= 200 (:status resp))
       (pass-through resp)
+
+      :else
       (let [env (body-json resp)
             ^Instant now ((:now-fn eng))
             held (when (= :held_call (:kind rdef))
@@ -927,7 +958,8 @@
             base (some-> (:app-url (:oidc eng)) str str/trim not-empty
                          (str/replace #"/+$" ""))
             afforded? (and one? (some? (get-in env [:actions (keyword action)])))
-            doors (cond (not one?) (vec (:doors law))
+            doors (cond (and remote (not one?)) (mapv name (keys (:actions env)))
+                        (not one?) (vec (:doors law))
                         afforded? [action]
                         :else [])
             note (when (and one? (not afforded?))
@@ -954,7 +986,7 @@
                        (assoc :consequence (consequence-of entry))
                        ;; an input no text box holds: the page names the
                        ;; door and links the row, never drops it
-                       (and one?
+                       (and (or one? remote)
                             (not-every? (fn [[k v]]
                                           (or (= "patch" (name k)) (boolean-input? v)
                                               (text-input? v)))
@@ -966,6 +998,8 @@
                 :id (str id)
                 :state (:state env)
                 :summary (:summary env)
+                ;; the peer's name, shown beside the title (R-12.5)
+                :peer remote
                 :title (:title held)
                 ;; a held call with several doors (ticket 42e85f0c): the
                 ;; page draws one Allow for each, and marks the proposed one
@@ -977,7 +1011,7 @@
                                   (get-in env [:data :choices])))))
                 :proposed (when held (get-in env [:data :proposed]))
                 ;; the row's own page, the hash route `held/ui-link` builds
-                :link (when base (str base "/#/api/" (:plural rdef) "/" id))
+                :link (when base (str base "/#" self))
                 :fields (vec (for [f (:fields law)
                                    :let [v (if (and held (= :door f))
                                              (:door held)
@@ -1027,7 +1061,7 @@
                                   "waymark_app_read answered in this session, for "
                                   "this person, row and door. Read the row again.")})))
         psession (person-session eng session)
-        self (str "/api/" (:plural rdef) "/" id)
+        self (str (mcp-wire/collection-href rdef) "/" id)
         okey (str app-origin-prefix "/"
                   (URLEncoder/encode (str (:id (:bearer session))) "UTF-8")
                   "/" (:nonce claims))
@@ -1049,8 +1083,10 @@
       :else
       (let [resp (call (request psession :post (str self "/-/" action)
                                 {:body (or input {})
-                                 :headers (cond-> {"idempotency-key" okey
-                                                   "if-match" (str (:version claims))}
+                                 :headers (cond-> {"idempotency-key" okey}
+                                            ;; a forwarded envelope may carry no ETag
+                                            (:version claims)
+                                            (assoc "if-match" (str (:version claims)))
                                             (seq acknowledge_warnings)
                                             (assoc "waymark-acknowledge"
                                                    (str/join "," (map name acknowledge_warnings))))}))]
