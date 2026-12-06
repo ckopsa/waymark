@@ -2440,10 +2440,16 @@ const peerSent = `(() => {
   window.fetch = (u, o) => {
     const path = String(u instanceof Request ? u.url : u).replace(location.origin, "");
     const method = String((o && o.method) || "GET").toUpperCase();
-    if (path.startsWith("/api/-/via/laptop/") && method !== "GET")
-      window.__peerSent.push({path, method,
-        confirm: new Headers((o && o.headers) || {}).get("Waymark-Confirm")});
-    return real(u, o);
+    if (!path.startsWith("/api/-/via/laptop/") || method === "GET") return real(u, o);
+    const sent = {path, method,
+      confirm: new Headers((o && o.headers) || {}).get("Waymark-Confirm")};
+    window.__peerSent.push(sent);
+    /* the answer rides beside the write, so a timeout can say why */
+    return real(u, o).then(r => {
+      sent.status = r.status;
+      if (!r.ok) r.clone().text().then(t => { sent.answer = t.slice(0, 400); });
+      return r;
+    });
   };
 })()`;
 async function peerRemoteStory() {
@@ -2471,7 +2477,9 @@ async function peerRemoteStory() {
   const button = label => `[...document.querySelectorAll("button")]
     .find(b => b.textContent.trim().startsWith(${JSON.stringify(label)}))`;
   const view = `({hash: location.hash,
-    text: (document.querySelector("#view") || document.body).innerText.slice(0, 600)})`;
+    text: (document.querySelector("#view") || document.body).innerText.slice(0, 600),
+    dialog: (document.querySelector("dialog[open]") || {}).innerText?.slice(0, 600) ?? null,
+    sent: window.__peerSent})`;
 
   /* one: complete a remote ticket from its form; the laptop logs it */
   console.log("· a remote ticket, completed through its row page");
