@@ -17,7 +17,13 @@
   the counts and facets add up; and `peers` names each peer asked:
   `answered`, `away` (away, paused, busy, or any other refusal),
   `timed_out`, and `truncated` (more than its 100 rows). The local rows
-  are answered whatever the peers do."
+  are answered whatever the peers do.
+
+  THE HELD READ (R-14.29): `held` sends GET /api/-/watches/held to the
+  same peers under the same limits. It sends no filter: the forward
+  names the caller, and the peer answers only the held calls it made
+  for that caller (watches/peer-held-read). Each remote row has
+  `peer`, and `peers` is named as above."
   (:require [clojure.string :as str]
             [waymark10.server.in-flight :as in-flight]
             [waymark10.server.peer-calls :as peer-calls]
@@ -91,16 +97,32 @@
          :seat (get-in vis [:seat :id])
          :acts_for (:acts-for principal)}))
 
+(defn- in-flight-rows
+  "The rows of peer `pn`'s in-flight document, each with `peer` and its
+  holder prefixed."
+  [pn doc]
+  (for [g (:groups doc)
+        r (:rows g)
+        :let [h (or (:holder r) (:holder g))]]
+    (cond-> (assoc r :peer pn)
+      (some? h) (assoc :holder (str pn "~" h)))))
+
+(defn- held-rows
+  "The rows of peer `pn`'s held document, each with `peer`."
+  [pn doc]
+  (map #(assoc % :peer pn) (:rows doc)))
+
 (defn- ask
-  "Peer `row`'s in-flight read for `query` → {:peer :state} with, when it
-  answered, its rows (prefixed, at most `row-limit`) and `:truncated`."
-  [eng row query caller]
+  "Peer `row`'s read of `path` for `query` → {:peer :state} with, when it
+  answered, its rows (`rows-of` its name and its document, at most
+  `row-limit`) and `:truncated`."
+  [eng row path query caller rows-of]
   (let [pn (peer-name row)
         resp (binding [peer-calls/*answer-ms* limit-ms]
                (peer-calls/forward!
                 eng (str (:id row))
                 (cond-> {:method :get
-                         :path "/api/-/in-flight"
+                         :path path
                          :query (not-empty query)
                          :headers {"accept" "application/json"}}
                   (seq caller) (assoc :caller caller))))
@@ -108,12 +130,7 @@
         doc (json-of (:body resp))]
     (cond
       (= 200 status)
-      (let [rows (for [g (:groups doc)
-                       r (:rows g)
-                       :let [h (or (:holder r) (:holder g))]]
-                   (cond-> (assoc r :peer pn)
-                     (some? h) (assoc :holder (str pn "~" h))))
-            cut (vec (take (inc row-limit) rows))]
+      (let [cut (vec (take (inc row-limit) (rows-of pn doc)))]
         {:peer pn :state :answered
          :rows (vec (take row-limit cut))
          :truncated (or (> (count cut) row-limit) (true? (:truncated doc)))})
@@ -125,11 +142,11 @@
 (defn- ask-all
   "Each of `asks`, [row query] pairs, at most `at-once` at the same time;
   one with no answer in its 3 seconds is timed out."
-  [eng caller asks]
+  [eng caller path rows-of asks]
   (into []
         (mapcat (fn [batch]
                   (let [running (mapv (fn [[row query]]
-                                        [row (future (ask eng row query caller))])
+                                        [row (future (ask eng row path query caller rows-of))])
                                       batch)]
                     (mapv (fn [[row f]]
                             (let [a (deref f (+ (long limit-ms) 1000) ::late)]
@@ -140,21 +157,26 @@
                           running))))
         (partition-all at-once asks)))
 
+(defn- peers-of
+  "Each peer asked, by how it answered (R-14.28)."
+  [answers]
+  (let [named (fn [pred] (vec (keep #(when (pred %) (:peer %)) answers)))]
+    {:answered (named #(= :answered (:state %)))
+     :away (named #(= :away (:state %)))
+     :timed_out (named #(= :timed_out (:state %)))
+     :truncated (named :truncated)}))
+
 (defn merged
   "The local in-flight document `doc` with the peers' `answers` added
   (R-14.28)."
   [doc answers]
   (let [remote (in-flight/answer (into [] (mapcat :rows) answers) {})
-        named (fn [pred] (vec (keep #(when (pred %) (:peer %)) answers)))
         union (fn [a b] (vec (sort (into (set a) b))))]
     (assoc doc
            :groups (into (vec (:groups doc)) (:groups remote))
            :counts (merge-with + (:counts doc) (:counts remote))
            :facets (merge-with union (:facets doc) (:facets remote))
-           :peers {:answered (named #(= :answered (:state %)))
-                   :away (named #(= :away (:state %)))
-                   :timed_out (named #(= :timed_out (:state %)))
-                   :truncated (named :truncated)})))
+           :peers (peers-of answers))))
 
 (defn in-flight
   "R-14.26: the local in-flight document `doc`, read with `filters` for
@@ -168,4 +190,21 @@
                    peers)]
     (if (empty? peers)
       doc
-      (merged doc (ask-all eng (caller-sent principal vis) asks)))))
+      (merged doc (ask-all eng (caller-sent principal vis) "/api/-/in-flight"
+                           in-flight-rows asks)))))
+
+(defn held
+  "R-14.29: the local held document `doc` for `principal` whose
+  visibility is `vis`, with the held calls each peer the caller can use
+  made for that caller. With no such peer `doc` is answered as it is."
+  [eng principal vis doc]
+  (let [peers (usable (owner/finder eng) (owner/caller-of eng principal vis) vis)]
+    (if (empty? peers)
+      doc
+      (let [answers (ask-all eng (caller-sent principal vis) "/api/-/watches/held"
+                             held-rows (mapv (fn [row] [row ""]) peers))
+            remote (into [] (mapcat :rows) answers)]
+        (assoc doc
+               :rows (into (vec (:rows doc)) remote)
+               :total (+ (long (or (:total doc) 0)) (count remote))
+               :peers (peers-of answers))))))

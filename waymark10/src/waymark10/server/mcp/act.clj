@@ -17,6 +17,7 @@
             [waymark10.server.invoke :as inv]
             [waymark10.server.mcp.wire :as mcp-wire]
             [waymark10.server.members :as members]
+            [waymark10.server.peering.fanout :as fanout]
             [waymark10.server.presence :as presence]
             [waymark10.server.problems :as p]
             [waymark10.server.render :as render]
@@ -1106,9 +1107,12 @@
 
 (defn held-read
   "The held read as GET /api/-/watches/held answers it, for the session
-  principal under the session's grant (`watches/held-read`)."
+  principal under the session's grant (`watches/held-read`), with the
+  held calls the peers it can use made for it (`fanout/held`, R-14.29)."
   [eng _call session _args]
-  (value-result (watches/held-read eng (:visibility session) (:principal session))))
+  (let [{vis :visibility principal :principal} session]
+    (value-result (fanout/held eng principal vis
+                               (watches/held-read eng vis principal)))))
 
 ;; ── waymark_resolve: the body ───────────────────────────────────────
 

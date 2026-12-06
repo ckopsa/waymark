@@ -1492,6 +1492,7 @@
                                              (with-allow args (:allow verdict)))
                       :why (why-of args)
                       :caller (:caller opts)
+                      :peer-caller (get-in opts [:principal :peer-caller])
                       :sitting (:sitting opts)})))
 
          (and (= :person approval) (not approved))
