@@ -12,6 +12,7 @@
             [waymark10.server.invoke :as inv]
             [waymark10.server.peer-calls :as peer-calls]
             [waymark10.server.peering.events :as events]
+            [waymark10.server.peering.gone :as gone]
             [waymark10.server.peering.remote :as remote]
             [waymark10.server.peers :as peers]
             [waymark10.server.store.memory :as memory]
@@ -115,19 +116,50 @@
     (is (nil? (peer-calls/not-served {:status 404 :body "{}"})))))
 
 (deftest a-gone-ref-stays-as-text-until-it-reads-known
-  (let [ref "laptop~ticket:regrant-t1"
+  (let [st (memory/storage)
+        eng (engine/engine {:storage st :resources [ticket]})
+        ref "laptop~ticket:regrant-t1"
         row ["ticket" "regrant-local-1"]
-        data {:blocked_by [ref]}]
-    (ref-wall/mark-ref! [row] ref {:ref :gone :peer "laptop"})
-    (is (= [{:ref ref :peer "laptop" :text "gone from laptop"}]
-           (ref-wall/gone-of :ticket "regrant-local-1" data)))
+        data {:blocked_by [ref]}
+        shown [{:ref ref :peer "laptop" :text "gone from laptop"}]]
+    (ref-wall/mark-ref! eng [row] ref {:ref :gone :peer "laptop"})
+    (is (= shown (ref-wall/gone-of :ticket "regrant-local-1" data)))
     (is (some #{row} (ref-wall/gone-rows)))
+    (is (= [["ticket" "regrant-local-1" ref "laptop"]] (gone/entries st)))
     (testing "a row that no longer holds the ref shows none"
       (is (= [] (ref-wall/gone-of :ticket "regrant-local-1" {}))))
+    (testing "the record is stored: an engine started again on the same store still shows it"
+      (reset! ref-wall/gone-refs {})
+      (is (= [] (ref-wall/gone-of :ticket "regrant-local-1" data)) "the process forgot")
+      (engine/engine {:storage st :resources [ticket]})
+      (is (= shown (ref-wall/gone-of :ticket "regrant-local-1" data)))
+      (is (some #{row} (ref-wall/gone-rows))))
     (testing "unknown, the peer paused or away, leaves it"
-      (ref-wall/mark-ref! [row] ref {:ref :unknown :peer "laptop"})
-      (is (= 1 (count (ref-wall/gone-of :ticket "regrant-local-1" data)))))
-    (testing "known again lets it go"
-      (ref-wall/mark-ref! [row] ref {:ref :known :peer "laptop" :state "open"})
+      (ref-wall/mark-ref! eng [row] ref {:ref :unknown :peer "laptop"})
+      (is (= 1 (count (ref-wall/gone-of :ticket "regrant-local-1" data))))
+      (is (= 1 (count (gone/entries st)))))
+    (testing "known again lets it go, from the store too"
+      (ref-wall/mark-ref! eng [row] ref {:ref :known :peer "laptop" :state "open"})
       (is (= [] (ref-wall/gone-of :ticket "regrant-local-1" data)))
+      (is (not (some #{row} (ref-wall/gone-rows))))
+      (is (= [] (gone/entries st))))))
+
+(deftest the-record-lets-go-when-the-row-drops-the-ref-or-the-peer-is-retired
+  (let [st (memory/storage)
+        eng (engine/engine {:storage st :resources [ticket]})
+        a "laptop~ticket:regrant-t2"
+        b "laptop~ticket:regrant-t3"
+        row ["ticket" "regrant-local-2"]]
+    (ref-wall/mark-ref! eng [row] a {:ref :gone :peer "laptop"})
+    (ref-wall/mark-ref! eng [(conj row "blocked_by")] b {:ref :gone :peer "laptop"})
+    (is (= 2 (count (gone/entries st))))
+    (testing "a write that leaves the row without a ref lets that ref go"
+      (gone/after-write eng :ticket :edit {:row {:id "regrant-local-2" :state :open
+                                                 :data {:blocked_by [b]}}})
+      (is (= [["ticket" "regrant-local-2" b "laptop"]] (gone/entries st)))
+      (is (= [b] (map :ref (ref-wall/gone-of :ticket "regrant-local-2" {:blocked_by [a b]})))))
+    (testing "a retire of the peer lets each of its refs go"
+      (gone/after-write eng :peer :retire {:row {:id "regrant-peer" :state :retired
+                                                 :data {:name "laptop"}}})
+      (is (= [] (gone/entries st)))
       (is (not (some #{row} (ref-wall/gone-rows)))))))
