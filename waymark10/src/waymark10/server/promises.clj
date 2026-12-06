@@ -27,6 +27,7 @@
             [waymark10.server.invoke :as inv]
             [waymark10.server.measure :as measure]
             [waymark10.server.members :as members]
+            [waymark10.server.peering.owner :as owner]
             [waymark10.server.schedules :as schedules]
             [waymark10.server.seats :as seats]
             [waymark10.server.store :as store]
@@ -112,6 +113,25 @@
             (not= (boolean (some-> (fget r :door) text not-empty)) (boolean (seq (fget r :doors)))))
       (t/allow)
       (t/deny))))
+
+(g/defguard a-remote-check-is-the-owners
+  {:judges [:holds]
+   :reads [:principal :storage]
+   :vars [:kind]
+   :explain "A check on a peer's kind reads as the promise's owner (R-14.24): no standing peer gives {kind} to that owner."
+   :open "Name a kind of a peer the owner holds, or let that peer's owner make the promise."}
+  [row inp ctx]
+  (let [k (some-> (fget (fget (:holds inp) :query) :kind) text)
+        p (:principal ctx)
+        who (or (some-> (fget inp :owner) text not-empty)
+                (some-> (fget (:data row) :owner) text not-empty)
+                (when (not= :system (:type p))
+                  (some-> (or (:acts-for p) (:id p)) str not-empty)))]
+    (if (or (not (owner/remote? k))
+            (nil? (:find ctx))
+            (and who (owner/sees? (:find ctx) {:principal (t/principal {:id who})} nil k)))
+      (t/allow)
+      (t/deny {:vars {:kind k}}))))
 
 ;; R-A.8.3: every restate is replayed first (docs/spec-amendment.md §14
 ;; step 12, calling step 5's promise replay)
@@ -222,7 +242,7 @@
    [:every [:int {:min 900}]]])
 
 (def ^:private holds-field
-  [:holds {:x-display {:label "Holds" :help "The check, {query {kind, filter, expect}}: expect none (no row may match), some, or count_lte with count_lte n. A filter value {id} is the about row's id. With `health` naming a seat health rule, the query reads the about seat's recent sittings and counts one when they break that rule. With `lapsed` true, a matching sitting counts only when its lease has lapsed. With `waits` naming a field the kind waits by, a matching row counts only when every row that field names has ended. Or {probe {power, arguments, expect, every}}: one power call every `every` seconds (at least 900), its answer read at expect's path with eq, neq, lte, gte or exists. Or {judgment {id, expect}}: the newest said verdict of that judgment about the row passes when its word is in expect; no verdict yet passes until `by` and fails after."}}
+  [:holds {:x-display {:label "Holds" :help "The check, {query {kind, filter, expect}}: expect none (no row may match), some, or count_lte with count_lte n. A filter value {id} is the about row's id. With `health` naming a seat health rule, the query reads the about seat's recent sittings and counts one when they break that rule. With `lapsed` true, a matching sitting counts only when its lease has lapsed. With `waits` naming a field the kind waits by, a matching row counts only when every row that field names has ended. A kind {peer}~{kind} is counted on that peer as the owner; while the peer is away the check is unknown and breaks nothing. Or {probe {power, arguments, expect, every}}: one power call every `every` seconds (at least 900), its answer read at expect's path with eq, neq, lte, gte or exists. Or {judgment {id, expect}}: the newest said verdict of that judgment about the row passes when its word is in expect; no verdict yet passes until `by` and fails after."}}
    [:map
     [:query {:optional true}
      [:map
@@ -438,14 +458,15 @@
                                :field "breach_seconds"
                                :among "state=proposed,kept,at_risk,broken,retired"
                                :at "transition:keep" :over '(weeks 1) :at-least 1}}
-   :create-guards [a-promise-writer one-remedy-door]
+   :create-guards [a-promise-writer one-remedy-door a-remote-check-is-the-owners]
    :on-create born-promise
    :actions
    {:restate {:from open-states :to open-states
               :input [:map (optional name-field) (optional holds-field) (optional by-field)
                       (optional remedy-field) debtor-field]
               :record true
-              :guards [a-promise-writer one-remedy-door a-restate-says-what-it-drops]
+              :guards [a-promise-writer one-remedy-door a-restate-says-what-it-drops
+                       a-remote-check-is-the-owners]
               :safety {:idempotent true :reversible true :confirm false}
               :handler restate-promise
               :display {:label "Restate" :style :primary :order 1}}
@@ -555,16 +576,95 @@
                    (or (nil? b) (contains? ended (text (:state b))))))
                (fget (:data raw) (keyword field)))))))
 
+(def ^:private ^:dynamic *answers*
+  "One evaluation's stored-query answers, by query, so a remote check
+  over many about rows asks the peer once for each query; nil outside
+  evaluate!."
+  nil)
+
+(declare owner-visibility)
+
+(defn- remote-where
+  "A check's `filter`, `{id}` bound to `id`, as a stored query's `where`."
+  [filter id]
+  (let [enc #(java.net.URLEncoder/encode (str %) "UTF-8")]
+    (some->> (seq filter)
+             (map (fn [[k v]] (str (enc (text k)) "=" (enc (if (= "{id}" (text v)) (str id) (text v))))))
+             (str/join "&"))))
+
+(defn- remote-answer
+  "R-14.24: stored query `q` on a peer's kind, run as `owner` by the
+  owner rule and the owner's grant, as a read at the mount is. Once a
+  peer answers away in this evaluation, its other queries answer the
+  same without asking again."
+  [eng owner q]
+  (let [[pn _] (owner/split (:kind q))
+        ask #(let [run (requiring-resolve 'waymark10.server.peering.stored/run)]
+               (run eng (when owner (t/principal {:id owner})) (owner-visibility eng owner) q))]
+    (if-some [cache *answers*]
+      (or (get @cache [:away pn])
+          (get @cache q)
+          (let [a (ask)]
+            (swap! cache assoc q a)
+            (when (= "away" (:state a)) (swap! cache assoc [:away pn] a))
+            a))
+      (ask))))
+
+(defn- count-holds?
+  "Does `n` rows read meet query `q`'s `expect`?"
+  [q n]
+  (case (text (fget q :expect))
+    "none" (zero? n)
+    "some" (pos? n)
+    (<= n (long (or (fget q :count_lte) 0)))))
+
+(defn- count-cause [q n]
+  (str (text (fget q :kind)) " expected "
+       (case (text (fget q :expect))
+         "none" "no row"
+         "some" "a row"
+         (str "at most " (long (or (fget q :count_lte) 0))))
+       " and read " n))
+
+(defn- remote-check
+  "R-14.24: the query check on `{peer}~{kind}`, a count run through the
+  stored query (peering/stored) as the promise's `owner`. While the peer
+  is away, or gives no answer in its time, the check is unknown; a
+  refused or gone query is said with its sentence. Each is an :error,
+  which is recorded and breaks nothing, and the next check that reaches
+  the peer records the true answer. [:pass|:fail|:error cause]."
+  [eng q row owner]
+  (if (some #(fget q %) [:health :lapsed :waits])
+    [:error (str "the query names `" (text (fget q :kind))
+                 "`, a peer's kind: health, lapsed and waits read rows of this engine only")]
+    (let [a (remote-answer eng owner {:kind (text (fget q :kind))
+                                      :where (remote-where (fget q :filter) (:id row))
+                                      :count? true})]
+      (case (:state a)
+        "ok" (if-some [n (some-> (:total a) long)]
+               (if (count-holds? q n) [:pass nil] [:fail (count-cause q n)])
+               [:error (str "unknown: peer " (:peer a) " answered no total")])
+        "away" [:error (str "unknown: peer " (:peer a) " is away"
+                            (some->> (:seen_at a) (str ", last seen ")))]
+        "refused" [:error (str "refused: " (str/join "; " (:problems a)))]
+        [:error (str "gone: no standing peer gives `" (text (fget q :kind))
+                     "` to this promise's owner")]))))
+
 (defn- check
   "The query check over one about row (R-P.3.2): [:pass|:fail|:error cause].
   `by` and `now` give a seat health query its window, and a `lapsed`
-  query its moment."
-  [eng holds row & [by now]]
+  query its moment. A query on a peer's kind runs as `owner`
+  (remote-check)."
+  [eng holds row & [by now owner]]
   (try
     (let [q (fget holds :query)
-          rdef (rdef-of eng (fget q :kind))]
-      (if (nil? rdef)
+          remote? (owner/remote? (fget q :kind))
+          rdef (when-not remote? (rdef-of eng (fget q :kind)))]
+      (cond
+        remote? (remote-check eng q row owner)
+        (nil? rdef)
         [:error (str "the query names `" (text (fget q :kind)) "`, a kind this engine does not serve")]
+        :else
         (let [rule (some-> (fget q :health) text not-empty)
               ;; a seat health query (R-P.11.3): `health-breach` judges
               ;; the seat's sittings inside `by.window`, and a broken
@@ -579,18 +679,13 @@
                   (count (cond->> (search eng rdef (fget q :filter) (:id row))
                            lapsed? (filter #(seats/lease-lapsed? % now))
                            waits (filter #(waits-on-nothing? eng rdef % waits)))))
-              expect (text (fget q :expect))
-              lte (long (or (fget q :count_lte) 0))
-              ok (case expect "none" (zero? n) "some" (pos? n) (<= n lte))]
+              ok (count-holds? q n)]
           (cond
             ok [:pass nil]
             broke [:fail (str "the seat's sittings break " broke)]
             lapsed? [:fail "its lease lapsed and it is still open"]
             waits [:fail (str "every row its " waits " names has ended, and it still waits")]
-            :else
-            [:fail (str (text (fget q :kind)) " expected "
-                        (case expect "none" "no row" "some" "a row" (str "at most " lte))
-                        " and read " n)]))))
+            :else [:fail (count-cause q n)]))))
     (catch Exception e [:error (or (ex-message e) (str e))])))
 
 (def ^:private seat-sittings
@@ -1082,12 +1177,14 @@
           :else
           (let [verdict (when probe? (probe eng pid d))
                 judged? (some? (fget (fget d :holds) :judgment))
-                results (mapv (fn [row]
+                results (binding [*answers* (atom {})]
+                         (mapv (fn [row]
                                 (let [[v cause] (or verdict
                                                     (if judged?
                                                       (judged eng (fget d :holds) row)
                                                       (check eng (fget d :holds) row
-                                                             (fget d :by) now)))
+                                                             (fget d :by) now
+                                                             (some-> (fget d :owner) text not-empty))))
                                       late (when (#{:fail :unjudged} v) (due eng (fget d :by) row now))]
                                   (case v
                                     ;; the standing verdict is the answer, whatever `by` says
@@ -1098,7 +1195,7 @@
                                                 {:row row :verdict :pass :cause nil})
                                     (merge {:row row :verdict v :cause cause}
                                            (when (= :fail v) late)))))
-                              rows)
+                              rows))
                 by-id (into {} (map (juxt #(str (:id (:row %))) identity)) results)
                 failing (into (sorted-set) (keep #(when (and (= :fail (:verdict %)) (:due? %))
                                                     (str (:id (:row %)))))
