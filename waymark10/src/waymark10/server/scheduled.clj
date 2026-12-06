@@ -435,15 +435,18 @@
   create's own transaction: `{:row :entry :token :why :approval}`, or
   `{:problem}`. There is no rehearsal, because an external server has no
   dry run. A power is worn and never inherited, so a scheduler that
-  wears no grant holds none."
+  wears no grant holds none. A `~` tool is a peer's (R-3.3): no run
+  resolves it."
   [tool ctx]
-  (let [rows (when-some [find' (:find ctx)]
-               (find' :mcp_server {} {:limit 1000}))
-        {:keys [entry token] :as hit} (servers/resolve-among rows tool)
-        power? (get-in ctx [:grant :power?])]
-    (if (and entry token power? (power? token))
-      hit
-      {:problem (str "there is no power tool `" tool "` among your powers that you may schedule.")})))
+  (if (str/includes? (str tool) "~")
+    {:problem (str "`" tool "` is a peer's tool, and a call to a peer cannot be scheduled. Make the call now, without `at`.")}
+    (let [rows (when-some [find' (:find ctx)]
+                 (find' :mcp_server {} {:limit 1000}))
+          {:keys [entry token] :as hit} (servers/resolve-among rows tool)
+          power? (get-in ctx [:grant :power?])]
+      (if (and entry token power? (power? token))
+        hit
+        {:problem (str "there is no power tool `" tool "` among your powers that you may schedule.")}))))
 
 (defn- power-problem
   "What the scheduling check refuses in a power call (R-4.4), as one
