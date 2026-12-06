@@ -98,6 +98,16 @@
    2. the same chromium
    3. node waymark10/scripts/ui-drive.mjs later
 
+   PEER (a remote ticket read and moved through the mount
+   /api/-/via/laptop/, against two peered memory engines in one JVM:
+   waymark10.peer-dev serves the hosted engine on 8126 and the laptop
+   on 8127; CI runs it in the ui-access job of
+   .github/workflows/tests.yml):
+   1. clojure -Sdeps '{:aliases {:fx {:extra-paths ["test"]}}}' -M:fx -e \
+        "(do ((requiring-resolve 'waymark10.peer-dev/start!) 8126) nil) @(promise)"
+   2. the same chromium
+   3. node waymark10/scripts/ui-drive.mjs peer
+
    (The FEED and RECIPE drives — the day's scroll-first face and the
    recipe editor — retired with the feed, 2026-09, and so did
    feed-smoke.sh.)
@@ -106,13 +116,14 @@
    brings the plan back to planned before them), and the ported-page
    additions below seed uniquely-named rows per run — but the meal
    sections assume the fresh world of step 1. */
-const MODE = ["batch-a", "access", "invitation", "guided", "later", "quest-phone"].includes(process.argv[2])
+const MODE = ["batch-a", "access", "invitation", "guided", "later", "quest-phone", "peer"].includes(process.argv[2])
   ? process.argv[2] : "story";
 const DEBUG_PORT = process.env.CDP_PORT || "9223";
 const BASE = process.env.BASE ||
   (["batch-a", "guided"].includes(MODE) ? "http://localhost:8123"
    : ["access", "invitation", "quest-phone"].includes(MODE) ? "http://localhost:8124"
    : MODE === "later" ? "http://localhost:8125"
+   : MODE === "peer" ? "http://localhost:8126"
    : "http://localhost:8010");
 
 const list = await (await fetch(`http://127.0.0.1:${DEBUG_PORT}/json`)).json();
@@ -2408,6 +2419,116 @@ async function peerStory() {
   await send("Page.removeScriptToEvaluateOnNewDocument", {identifier: script});
   await evaljs(`localStorage.removeItem("wm10.drive.peer"); location.reload(); true`);
   await sleep(1200);
+}
+
+/* ════ peer: a remote ticket moved through the UI, read off the peer ══
+   Against waymark10.peer-dev: the hosted engine at BASE mounts the
+   laptop, which answers at LAPTOP as well (BASE's port + 1). Colton
+   owns the peer. Three cases (ticket af4af217): a remote ticket
+   completed from its row page at /api/-/via/laptop/tickets/{id}, and
+   the laptop's own log records the move; a remote title holding a
+   script tag and a Markdown link shows as its words; and a confirm
+   door shows the laptop's sentence and sends it as Waymark-Confirm.
+   Every write the page sends under the mount is recorded with the
+   confirm header it carried. */
+const LAPTOP = process.env.LAPTOP ||
+  BASE.replace(/:(\d+)$/, (_, p) => ":" + (Number(p) + 1));
+const PEER_SCRAP = "The laptop's ticket is scrapped for good.";
+const peerSent = `(() => {
+  const real = window.fetch;
+  window.__peerSent = [];
+  window.fetch = (u, o) => {
+    const path = String(u instanceof Request ? u.url : u).replace(location.origin, "");
+    const method = String((o && o.method) || "GET").toUpperCase();
+    if (path.startsWith("/api/-/via/laptop/") && method !== "GET")
+      window.__peerSent.push({path, method,
+        confirm: new Headers((o && o.headers) || {}).get("Waymark-Confirm")});
+    return real(u, o);
+  };
+})()`;
+async function peerRemoteStory() {
+  const person = {"x-waymark-principal": "colton", "accept": "application/json"};
+  const laptop = async path => (await fetch(LAPTOP + path, {headers: person})).json();
+  const items = (await laptop("/api/tickets")).data.items;
+  const idOf = words => {
+    const item = items.find(i => JSON.stringify(i).includes(words));
+    if (!item) throw new Error("the laptop holds no ticket with " + words);
+    return String(item.id);
+  };
+  const tid = idOf("Fix the gate");
+  const mid = idOf("evil.example");
+  const sid = idOf("Drop the old router");
+
+  await send("Page.addScriptToEvaluateOnNewDocument", {source: peerSent});
+  await send("Page.navigate", {url: BASE + "/api/-/ui"});
+  await sleep(1200);
+  await evaljs(`localStorage.setItem("wm10.principal", "colton"); location.reload(); true`);
+  await sleep(1200);
+  const open = async id => {
+    await evaljs(`location.hash = ${JSON.stringify("/api/-/via/laptop/tickets/" + id)}; true`);
+  };
+  const button = label => `[...document.querySelectorAll("button")]
+    .find(b => b.textContent.trim().startsWith(${JSON.stringify(label)}))`;
+  const view = `({hash: location.hash,
+    text: (document.querySelector("#view") || document.body).innerText.slice(0, 600)})`;
+
+  /* one: complete a remote ticket from its form; the laptop logs it */
+  console.log("· a remote ticket, completed through its row page");
+  await open(tid);
+  await waitFor(`!!${button("Complete")}`, "the remote ticket's Complete door", 15000, view);
+  await evaljs(`${button("Complete")}.click(); true`);
+  await waitFor(`!!document.querySelector("dialog[open]")`, "the complete dialog");
+  await evaljs(`[...document.querySelectorAll("dialog[open] .dlgfoot button")].at(-1).click(); true`);
+  await waitFor(`document.querySelector(".statechip")?.textContent === "Done"`,
+                "the remote ticket done", 15000, view);
+  ok("the page sent the complete under the mount",
+     await evaljs(`window.__peerSent.some(s => s.path.includes(${JSON.stringify(tid)}) &&
+                                             s.path.includes("complete"))`));
+  const hist = await laptop(`/api/tickets/${tid}/-/history`);
+  const last = (hist.data?.transitions || [])[0] || {};
+  ok("the laptop logged the move itself: complete, open to done",
+     last.action === "complete" && last.from === "open" && last.to === "done");
+  ok("the laptop's log names the hosted engine's caller, Colton",
+     JSON.stringify(hist).includes("peer_caller") && JSON.stringify(hist).includes('"colton"'));
+  ok("the laptop holds the ticket done",
+     (await laptop(`/api/tickets/${tid}`)).state === "done");
+  await shot("peer-remote-done");
+
+  /* two: a remote title is its words, never markup */
+  console.log("· a remote title with a script tag and a Markdown link");
+  await open(mid);
+  await waitFor(`(document.querySelector("#view") || document.body).innerText.includes("evil.example")`,
+                "the markup ticket's title", 15000, view);
+  ok("the script tag shows as text",
+     await evaljs(`(document.querySelector("#view") || document.body).innerText
+                     .includes("<script>window.__peerPwned = 1</script>")`));
+  ok("the Markdown link shows as text",
+     await evaljs(`(document.querySelector("#view") || document.body).innerText
+                     .includes("[the gate](https://evil.example/)")`));
+  ok("no script element, no link and no run of the remote script",
+     await evaljs(`!document.querySelector("#view script") &&
+                   !document.querySelector('a[href*="evil.example"]') &&
+                   window.__peerPwned === undefined`));
+  await shot("peer-remote-markup");
+
+  /* three: a confirm door shows the laptop's sentence and sends it */
+  console.log("· a remote confirm door, its sentence shown and sent");
+  await open(sid);
+  await waitFor(`!!${button("Scrap")}`, "the remote ticket's Scrap door", 15000, view);
+  await evaljs(`${button("Scrap")}.click(); true`);
+  await waitFor(`!!document.querySelector("dialog[open] .consequence")`, "the scrap consequence");
+  ok("the confirm dialog shows the laptop's sentence",
+     await evaljs(`document.querySelector("dialog[open] .consequence").innerText
+                     .includes(${JSON.stringify(PEER_SCRAP)})`));
+  await evaljs(`[...document.querySelectorAll("dialog[open] .dlgfoot button")].at(-1).click(); true`);
+  await waitFor(`document.querySelector(".statechip")?.textContent === "Scrapped"`,
+                "the remote ticket scrapped", 15000, view);
+  const sent = await evaljs(`window.__peerSent.filter(s => s.path.includes("scrap"))`);
+  ok("the scrap went under the mount with the sentence as Waymark-Confirm",
+     sent.length > 0 && sent.every(s => s.confirm === PEER_SCRAP));
+  ok("the laptop holds the ticket scrapped",
+     (await laptop(`/api/tickets/${sid}`)).state === "scrapped");
+  await shot("peer-remote-scrapped");
 }
 
 /* ════ invitation: one tap from the collection, and a decline ═════════
@@ -5178,6 +5299,7 @@ else if (MODE === "invitation") await invitationStory();
 else if (MODE === "guided") await guidedStory();
 else if (MODE === "later") await laterStory();
 else if (MODE === "quest-phone") await questPhoneStory();
+else if (MODE === "peer") await peerRemoteStory();
 else await mealplanStory();
 
 console.log(`\nUI drive (${MODE}): ${passed} checks passed` +
