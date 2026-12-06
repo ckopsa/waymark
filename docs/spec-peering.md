@@ -1733,11 +1733,33 @@ engine. The design filters at the source.
   transition. Protocol 1 sends no delete frame, and the action name
   `-delete` is reserved (R-13.6). A ref reads `gone` only from
   `ref-state`: a 404 of the remote engine, or a row out of the grant.
-- **R-14.19** *A row that goes out of the grant.* When the serve grant
-  becomes narrower, the serving engine sends a `regrant` frame for each
-  listened kind. The local engine reads its refs of that kind again. A
-  ref that reads `gone` stays in the field as text. The row page shows
-  *"gone from laptop"*. The owner of the row gets a cue in `held`.
+- **R-14.19** *A row that goes out of the grant.* Three rules:
+  1. *Who is told.* The cue goes to the owner of the local row when the
+     row has one; if it has none, to the member who made the row (for a
+     ticket, `filed_by`); if that is not a member of this engine, to
+     nobody, and the row page still shows the text.
+  2. *When the frame is sent.* The serving engine sends one `regrant`
+     frame, `{"regrant": {"kind"}}`, for each listened kind on each
+     change of the serve scope of a live peer, narrower or wider.
+  3. *When no frame can be sent.* After a revoke of the serve grant, a
+     pause or a retire, the serving engine sends no frame (`frames-after`
+     has no serve visibility), and no frame is necessary: the local
+     engine learns it from the link. The next call or the next events
+     exchange is refused with a 403 `peer-not-served`. On that report
+     the local engine runs the same re-read of its refs, one time for
+     each kind, as for a `regrant` frame, and again only after a batch
+     came from the peer. A peer that is paused or away makes a ref read
+     `unknown` (R-14.15). A peer row that is retired on the local engine
+     makes its refs read `gone`.
+
+  For a `regrant` frame, and for the report of rule 3, the local engine
+  reads its refs of that kind again with `ref-state`. A ref that reads
+  `gone` stays in the field as text: the engine does not remove it, and
+  does not release the row because of it. The row page shows *"gone
+  from laptop"* for that ref, with the name of the peer (the envelope's
+  `gone` block), and the member of rule 1 has a cue in `held`. When the
+  ref reads `known` again, the cue goes. Protocol 1 has no delete frame
+  (R-14.18).
 - **R-14.20** `parent` on a remote kind follows the same rules. A
   local child of a remote parent is permitted, by the write rule of
   R-14.14. A remote child of a local parent is a row of the remote

@@ -254,6 +254,12 @@
   (fn [{{:keys [id]} :path-params :as req}]
     (authenticate! eng req id)
     (peers/seen! eng id (now-of eng))
+    (when-not (peer-calls/serve-visibility eng (peers/peer-row eng id))
+      ;; R-14.19, rule 3: no frame crosses, and this refusal is how the
+      ;; other engine learns it
+      (throw (p/problem :peer-not-served 403 "This engine does not serve the peer"
+                        {:detail "This peer has no live row with an approved serve grant here, so no frame crosses to it."
+                         :standing (some-> (peers/peer-row eng id) :state name)})))
     (let [after (some-> (query-param req "after") str str/trim parse-long)]
       (router/json-response 200 (remote/serve-events! eng id after (wait-of req) #(now-of eng))))))
 
