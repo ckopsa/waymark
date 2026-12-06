@@ -110,6 +110,23 @@ function awayBanner(peer) {
 function peerAwayProblem(body) {
   return /peer-away$/.test(String((body || {}).type || ""));
 }
+/* the peer a forwarded document is of (R-12.3, R-12.5): its kind's
+   source, else the mount its self is read through; null for a local row */
+function remotePeer(doc) {
+  const src = kindSource(wellKnownNow, String((doc || {}).kind || ""));
+  if (src && src.peer) return src.peer;
+  const m = /^\/api\/-\/via\/([^/?]+)\//.exec(String((doc || {}).self || ""));
+  return m ? {name: decodeURIComponent(m[1])} : null;
+}
+/* remote prose is text (R-12.5): a field the peer declares prose loses
+   the widget that sends it to the markdown renderer, so a link or a
+   script it carries shows as the words it is */
+function plainProse(schema) {
+  return JSON.parse(JSON.stringify(schema || {}), (_, v) =>
+    v && typeof v === "object" && v.widget === "prose"
+      ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "widget"))
+      : v);
+}
 /* the collection path an href is under: /api/{plural}, or a remote
    kind's /api/-/via/{peer}/{plural} */
 function collectionPathOf(href) {
@@ -284,6 +301,7 @@ async function render() {
   if (ok && body && body.kind)
     hints = await kindSchema(body.kind === "as_of" ? String(body.data?.kind)
                              : String(body.kind).replace(/_collection$/, ""));
+  if (ok && remotePeer(body)) hints = plainProse(hints);
   if (seq !== renderSeq) return;
   clearLiveTimers();
   view.textContent = "";

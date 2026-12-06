@@ -174,14 +174,19 @@ async function renderResource(view, doc, hints) {
   noteRefs(doc);
   const panel = el("div", {class:"panel"});
   const kind = doc.kind;
-  const colHref = doc.self.split("/").slice(0, 3).join("/");
+  const colHref = collectionPathOf(doc.self);
   panel.append(el("div", {class:"crumbs"},
     el("a", {href:"#"}, "Workspace"), " / ",
     el("a", {href:"#"+colHref}, titles(kind)),
     el("span", {class:"idsep"}, " / "),
     el("span", {class:"id", title: doc.self},
       doc.self.split("/").pop().slice(0, 8))));
-  panel.append(el("h2", {class:"prose"}, doc.summary || title(kind)));
+  /* a remote row names its peer beside the title (R-12.5) */
+  const peer = remotePeer(doc);
+  panel.append(el("h2", {class:"prose"}, doc.summary || title(kind), peer
+    ? el("span", {class: "peer-name", "data-surface": "peer-name",
+                  style: "opacity:.6;font-weight:400;margin-left:.5em"}, peer.name)
+    : null));
   if (kind === "seat" && doc.data?.reads_as)
     panel.append(seatReadsAs(doc.data.reads_as));
   if (kind === "sitting" && doc.data?.at_work)

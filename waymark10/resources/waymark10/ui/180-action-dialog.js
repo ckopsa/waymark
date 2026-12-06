@@ -5,6 +5,9 @@
    drive. dry_run=1 is the full rehearsal (the Check button);
    dry_run=partial judges only the fields provided (the blur judge). */
 function dryRunnable(href) {
+  /* a remote door's dry_run is forwarded (R-5.5): judge its path as the
+     remote engine's own */
+  href = String(href || "").replace(/^\/api\/-\/via\/[^/?]+(?=\/)/, "/api");
   return /^\/api\/[^/?]+$/.test(href || "") ||                        /* create */
          /^\/api\/[^/]+\/-\/[^/?]+$/.test(href || "") ||              /* bulk */
          /^\/api\/[^/]+\/(?!-\/)[^/]+\/-\/[^/?]+$/.test(href || "");  /* row action */
@@ -17,6 +20,11 @@ async function actionDialog({name, entry, doc, bulkIds, prefill, onDone,
                              guided}) {
   const safety = entry.safety || {};
   const input = entry.input || null;
+  /* the sentence as waymark10.confirm/consequence-of reads it, off this
+     envelope's own entry: a remote door shows the remote engine's
+     sentence and sends that one back (R-5.5, R-12.3) */
+  const consequence = entry.display?.description || entry.display?.label ||
+    "This action requires confirmation.";
   /* rule 3 (Part IV): a non-idempotent action gets its key at dialog
      open — one logical attempt, one key, however many retries.
      A CALLER may hand one in instead, and one does: a feed card's
@@ -125,8 +133,7 @@ async function actionDialog({name, entry, doc, bulkIds, prefill, onDone,
           : null,
       safety.confirm
         ? el("div", {class: "consequence"},
-            el("b", {}, "Confirm: "),
-            entry.display?.description || "This action requires confirmation.")
+            el("b", {}, "Confirm: "), consequence)
         : null,
       form, laterBox, errBox, draftBar),
     el("div", {class: "dlgfoot"},
@@ -376,6 +383,11 @@ async function actionDialog({name, entry, doc, bulkIds, prefill, onDone,
     if (safety.fence && (doc.meta || {}).etag) h["If-Match"] = doc.meta.etag;
     if (idemKey) h["Idempotency-Key"] = idemKey;
     if (acknowledged.length) h["Waymark-Acknowledge"] = acknowledged.join(",");
+    /* the tap on Confirm is the acknowledgment: the sentence rides back.
+       A header carries Latin-1 alone, so a sentence past it rides on
+       the tap only */
+    if (safety.confirm && /^[\x20-\x7e\xa0-\xff]*$/.test(consequence))
+      h["Waymark-Confirm"] = consequence;
     return h;
   }
   function clearServerErrors() {
@@ -567,6 +579,9 @@ async function actionDialog({name, entry, doc, bulkIds, prefill, onDone,
     }
     disarmed = false;
     const problem = res.body || {};
+    /* the peer went away while the form was open: its page becomes the
+       banner, and no form is offered (R-12.4) */
+    if (peerAwayProblem(problem)) { closeDlg(); render(); return; }
     /* the acknowledge protocol (guard names ride kebab on wire 10):
        warnings are a dialog, not a dead end — the problem body names
        its own header and names, so nothing is hardcoded */
@@ -605,9 +620,6 @@ async function actionDialog({name, entry, doc, bulkIds, prefill, onDone,
      the acknowledgment. ─────────────────────────────────────────────── */
   const laterZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const laterConds = {};
-  /* the sentence as waymark10.confirm/consequence-of reads it */
-  const consequence = entry.display?.description || entry.display?.label ||
-    "This action requires confirmation.";
   function paintLaterConds(box) {
     box.replaceChildren(...Object.entries(laterConds).map(([k, v]) =>
       el("span", {class: "chip on", "data-later-cond": k}, `${k}=${v} `,
