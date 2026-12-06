@@ -311,6 +311,14 @@
            (refusal #(schedule! eng c {:target {:tool "telegram__send_message"}
                                        :input {:text "Good morning."}}))
            "among your powers")))
+    (testing "a peer's `~` tool is refused by the scheduling check: no run resolves it (R-3.3)"
+      (let [e (try (schedule! eng c {:target {:tool "laptop~x"}}) nil
+                   (catch Exception e e))]
+        (is (= 409 (:status (ex-data e))))
+        (is (= (str "A scheduled action is checked against its door when it is scheduled: "
+                    "`laptop~x` is a peer's tool, and a call to a peer cannot be scheduled. "
+                    "Make the call now, without `at`.")
+               (inv/problem-reason e)))))
     (testing "conditions and their rule are named together (child 5)"
       (is (some? (refusal #(schedule! eng c {:validity "conditions"}))))
       (is (some? (refusal #(schedule! eng c {:conditions {:state "open"}}))))
