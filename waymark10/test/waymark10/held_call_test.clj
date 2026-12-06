@@ -35,6 +35,7 @@
             [waymark10.summary :as summary]
             [waymark10.server.store.memory :as memory]
             [waymark10.server.wakes :as wakes]
+            [waymark10.server.watches :as watches]
             [waymark10.types :as t]
             [waymark10.wire :as wire])
   (:import (java.time Instant)))
@@ -875,6 +876,33 @@
           "one shown field reads as one pair")
       (is (true? (:held (wire/read-json
                          (get-in (:answer sat) [:content 0 :text]))))))))
+
+;; ── a peer's held call is for one caller (spec-peering R-14.29) ─────
+
+(defn- hold-for! [eng peer-caller]
+  (:row (held/hold! eng {:tool "emila__send"
+                         :entry {:power "email.send" :tools ["send"] :approval "person"}
+                         :why "The household asked."
+                         :caller "peer:p1"
+                         :peer-caller peer-caller
+                         :input {:to "otto@example.test"}
+                         :forward {:to "otto@example.test"}})))
+
+(deftest a-peer's-held-call-is-answered-only-to-its-caller
+  (let [eng (:eng (world))
+        ana (hold-for! eng {:peer "laptop" :principal "ana" :seat "seat:clerk"})
+        bo (hold-for! eng {:peer "laptop" :principal "bo"})
+        read-as (fn [p] (mapv :id (:rows (watches/peer-held-read eng p))))]
+    (testing "the mint keeps the caller the peer named, and its principal"
+      (is (= {:peer "laptop" :principal "ana" :seat "seat:clerk"}
+             (get-in ana [:data :peer_caller])))
+      (is (= "ana" (get-in ana [:data :peer_caller_principal]))))
+    (testing "two callers of one shared peer each read only their own"
+      (is (= [(str (:id ana))] (read-as {:id "peer:p1" :peer-caller {:principal "ana"}})))
+      (is (= [(str (:id bo))] (read-as {:id "peer:p1" :peer-caller {:principal "bo"}}))))
+    (testing "a forward that names no caller reads nothing, and another peer reads nothing"
+      (is (= [] (read-as {:id "peer:p1"})))
+      (is (= [] (read-as {:id "peer:p2" :peer-caller {:principal "ana"}}))))))
 
 ;; ── a held call nobody can allow says so (ticket 0e1fe0d3) ─────────
 

@@ -1695,15 +1695,23 @@
 (defn- held-doc
   "GET /api/-/watches/held — every row the caller's held watches match
   now, the dismissed ones apart (docs/spec-watch.md § 3). Anonymous gets
-  the concealment 404, as in-flight does."
+  the concealment 404, as in-flight does. A peer asking is answered the
+  calls held here for the caller it names (watches/peer-held-read); any
+  other caller is answered the peers' held calls for them too
+  (docs/spec-peering.md R-14.29, peering.fanout)."
   [eng]
   (fn [req]
     (let [principal (router/principal-of req)]
       (when (or (nil? principal) (= (:id principal) (:id t/anonymous)))
         (throw (p/problem :not-found 404 "Not found"
                           {:detail "No such route."})))
-      (router/json-response 200 (watches/held-read eng (router/visibility-of req)
-                                                   principal)))))
+      (let [vis (router/visibility-of req)]
+        (router/json-response 200
+                              (if (or (:waymark10/peer-call req)
+                                      (str/starts-with? (str (:id principal)) "peer:"))
+                                (watches/peer-held-read eng principal)
+                                (fanout/held eng principal vis
+                                             (watches/held-read eng vis principal))))))))
 
 ;; ── the seat's place (docs/spec-first-run.md R-5.6) ─────────────────
 

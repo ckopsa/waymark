@@ -68,6 +68,8 @@
             [waymark10.server.delegation :as delegation]
             [waymark10.server.grants :as grants]
             [waymark10.server.held-calls.nobody :as nobody]
+            [waymark10.server.held-calls.peer-caller :as pc]
+            [waymark10.server.held-calls.prefill :as prefill]
             [waymark10.server.held-preview :as preview]
             ;; the notice_rule walls, split out for size
             [waymark10.server.held-calls.notice-rule-guards
@@ -1000,6 +1002,8 @@
                           :label "Who called"
                           :help "The principal whose call this is, stamped by the power door. It is the field the first wall reads."}}
      [:string {:min 1 :max 128}]]
+    pc/field
+    pc/principal-field
     [:sitting {:optional true
                :kind :sitting
                :x-display {:raw true
@@ -1191,6 +1195,8 @@
               :x-display {:raw true :label "Who called"
                           :help "The principal whose call this is."}}
      [:string {:min 1 :max 128}]]
+    pc/field
+    pc/principal-field
     [:sitting {:optional true :kind :sitting
                :x-display {:raw true :label "The sitting"
                            :help "The open sitting the call was made in, when the session sits in a seat."}}
@@ -1268,6 +1274,7 @@
    ;; query: {answered_via mcp-app} is every verdict tapped in Claude.
    :filterable {:state #{:eq :in}
                 :caller #{:eq}
+                :peer_caller_principal #{:eq}
                 :tool #{:eq}
                 :answered_via #{:eq}
                 :domain #{:eq}
@@ -1452,7 +1459,7 @@
   It is the ENGINE's write (`the-power-door-mints-it`), so the
   transition names the engine and the `caller` field names the
   caller. A hand at the wire cannot reach this door at all."
-  [eng {:keys [server tool input forward why caller sitting entry schema]}]
+  [eng {:keys [server tool input forward why caller peer-caller sitting entry schema]}]
   (let [{why :text cut :cut} (kept-why why)
         ;; no secret reaches the card: not the line, not the preview
         input (or input {})
@@ -1469,43 +1476,12 @@
                                                   140))
                             :preview (preview/preview tool seen)}
                      cut (assoc :why_cut true)
+                     peer-caller (merge (pc/fields peer-caller))
                      nobody (assoc :nobody_allows nobody)
                      (some-> server str not-empty) (assoc :server (str server))
                      (some-> sitting str not-empty) (assoc :sitting (str sitting)))
                    {:principal engine-actor}))]
     {:row row :answer (held-answer (:id row) nobody)}))
-
-(defn- digest-value
-  "A stored value as canonical bytes will take it: keys as names, and
-  any scalar the canonical writer refuses (a float, a decimal, an
-  instant) as its string. Both digests of one field read the same
-  store, so the spelling only has to be stable, not pretty."
-  [v]
-  (cond
-    (or (nil? v) (boolean? v) (string? v) (int? v) (keyword? v)) v
-    (map? v) (into {} (map (fn [[k x]] [(if (keyword? k) (name k) (str k))
-                                        (digest-value x)]))
-                   v)
-    (sequential? v) (mapv digest-value v)
-    (set? v) (mapv digest-value (sort-by str v))
-    :else (str v)))
-
-(defn- prefill-now
-  "The row as it stands, read for its fence: its version and one
-  SHA-256 per named field, over that field's canonical JSON. → nil
-  when there is no such row."
-  [eng kind id fields]
-  (let [st (:storage eng)]
-    (when-some [raw (store/with-tx st
-                      (fn [tx] (store/load-row st tx (keyword kind) (str id) {})))]
-      {:version (:version raw)
-       :data (:data raw)
-       :digests (into {}
-                      (map (fn [f]
-                             (let [f (keyword f)]
-                               [f (wire/digest
-                                   [(digest-value (get (:data raw) f))])])))
-                      fields)})))
 
 (defn hold-door!
   "Mint the held call a delegating seat's write became
@@ -1528,7 +1504,7 @@
   row stands now. The allow's replay reads them again when the version
   moved, so a transition that touched none of them (a seat's `fire`)
   does not spend the person's tap."
-  [eng {:keys [kind action id body caller owner role addressee author why rule if-match
+  [eng {:keys [kind action id body caller peer-caller owner role addressee author why rule if-match
                choices proposed replay] said :shown}]
   (let [kind (name kind)
         ;; SEVERAL DOORS ON ONE ROW (ticket 50351c4c): each choice is a
@@ -1552,7 +1528,7 @@
         named (if patch?
                 (filterv #(contains? body %) (patch/prefill edit))
                 (vec (patch/prefill edit)))
-        now (when (seq named) (prefill-now eng kind id named))
+        now (when (seq named) (prefill/now eng kind id named))
         digests (when (some-> if-match str not-empty)
                   (not-empty (:digests now)))
         changes (when (and patch? now)
@@ -1595,6 +1571,7 @@
                             (some-> if-match str not-empty) (assoc :if_match (str if-match))
                             digests (assoc :prefill_digests digests))}
              (:cut kept) (assoc :why_cut true)
+             peer-caller (merge (pc/fields peer-caller))
              (some-> rule str not-empty) (assoc :rule (:text (capped (str rule) 1000)))
              changes (assoc :changes changes)
              picks (assoc :choices picks)
@@ -1806,7 +1783,7 @@
                     (inv/invoke! eng kind id action body opts)
                     (inv/create! eng kind body opts)))
         refence (fn [e]
-                  (let [now (prefill-now eng kind id (keys prefill_digests))
+                  (let [now (prefill/now eng kind id (keys prefill_digests))
                         moved (sort (keep (fn [[f d]]
                                             (when (not= d (get-in now [:digests (keyword f)]))
                                               (name f)))
