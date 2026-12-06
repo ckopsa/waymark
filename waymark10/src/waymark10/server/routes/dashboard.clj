@@ -42,7 +42,7 @@
           [row slots] (store/with-tx st
                         (fn [tx]
                           [(store/load-row st tx dash/kind id {})
-                           (store/query-rows st tx dash/slot-kind {:dashboard_id id} {})]))
+                           (store/query-rows st tx dash/slot-kind {:dashboard_id id} {:all true})]))
           _ (when-not row (throw (p/not-found dash/kind id)))
           active (->> slots
                       (filter #(= "active" (some-> (:state %) name)))
