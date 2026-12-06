@@ -61,6 +61,8 @@
   :why "the classpath the dev engines start on"}
  {:glob "waymark10/test/waymark10/access_dev.clj"
   :why "the engine ui-access and ui-quest-phone drive"}
+ {:glob "waymark10/test/waymark10/peer_dev.clj"
+  :why "the two peered engines ui-access drives"}
  {:glob "waymark10/test/waymark10/batch_a_dev.clj"
   :why "the engine ui-guided drives"}
  {:glob "waymark10/test/waymark10/batch_a_fixtures.clj"
