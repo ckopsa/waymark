@@ -693,7 +693,8 @@
    (engine-written :own_public_key "This engine's public key" "The public half of the key this engine signs with for this peer."
                    [:maybe [:string {:max 200}]])
    [:own_key {:optional true :kind :secret
-              :x-display {:label "This engine's private key" :help "The secret row that holds it. Engine-written."}}
+              :x-display {:hidden true
+                          :label "This engine's private key" :help "The secret row that holds it, a reference no person can use, so no page shows it (R-12.7). Engine-written."}}
     [:maybe :waymark/ref]]
    [:previous_key {:optional true :kind :secret
                    :x-display {:label "The key before" :help "The secret row a rotate replaced. Engine-written."}}
