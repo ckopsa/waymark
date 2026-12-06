@@ -36,13 +36,59 @@
   [p]
   (str p " is away. Try again when " p " is connected."))
 
+;; ── the refs a write reads before its transaction (R-14.15) ─────────
+
+(def ^:dynamic *read*
+  "The remote refs the write on this thread read before its transaction
+  opened, ref → ref-state's answer (waymark10.server.invoke.reads/
+  reading-refs), or nil. Inside the transaction a guard gets these, and
+  nothing reaches another engine."
+  nil)
+
+(defn refs-in
+  "Each remote ref `v` holds at any depth, as a set of strings."
+  [v]
+  (into #{} (filter #(and (string? %) (remote-ref %))) (tree-seq coll? seq v)))
+
+(defn read-all
+  "Each of `refs` read one time by `read1` → {ref answer}, in parallel
+  when there is more than one, so a slow peer costs one limit and not
+  one for each ref. A read that throws answers unknown."
+  [read1 refs]
+  (let [one (fn [r]
+              (try (read1 r)
+                   (catch Exception _ {:ref :unknown :peer (:peer (remote-ref r))})))
+        refs (vec (set refs))]
+    (if (< (count refs) 2)
+      (into {} (map (juxt identity one)) refs)
+      (into {} (map (fn [[r f]] [r @f])) (mapv (fn [r] [r (future (one r))]) refs)))))
+
+(defn prefetched
+  "What remote ref `v` read before the write's transaction opened
+  (`*read*`). A ref that was not read then is a defect, and it throws:
+  nothing reads another engine inside a transaction."
+  [v]
+  (let [v (str v)]
+    (if-some [[_ r] (find *read* v)]
+      r
+      (throw (ex-info (str "Remote ref " (pr-str v) " was not read before the"
+                           " write's transaction opened (R-14.15).")
+                      {:ref v})))))
+
 ;; ── a ref that went out of the grant (R-14.19, piece 9b) ──────────────
 
 (defonce ^{:doc "Local row [kind id] → {remote ref → peer} for each remote ref the
-  row holds that read `gone` at its last re-read (R-14.19). In this
-  process, as the forward's own state is: a restart forgets it until the
-  next re-read."}
+  row holds that read `gone` at its last re-read (R-14.19). It is the
+  process's cache of the record in the store (`keeper`,
+  waymark10.server.peering.gone), filled from it at boot, so a restart
+  keeps it."}
   gone-refs (atom {}))
+
+(defonce ^{:doc "What keeps the record of `gone-refs` in the store, or nil:
+  {:put! (fn [eng rows ref peer]) :drop! (fn [eng rows ref])}, each row
+  [kind id field]. waymark10.server.peering.gone fills it when it loads,
+  as peering.refs fills `reader`."}
+  keeper (atom nil))
 
 (defn gone-text
   "What the row page shows for a ref of peer `p` that went out of the
@@ -50,21 +96,52 @@
   [p]
   (str "gone from " p))
 
+(defn forget!
+  "Let the cache go of remote ref `ref` for each local row [kind id] of
+  `rows`."
+  [rows ref]
+  (swap! gone-refs
+         (fn [m] (reduce (fn [m row]
+                           (let [left (dissoc (get m row) ref)]
+                             (if (seq left) (assoc m row left) (dissoc m row))))
+                         m rows)))
+  nil)
+
+(defn forget-peer!
+  "Let the cache go of every ref of peer `p`."
+  [p]
+  (swap! gone-refs
+         (fn [m] (into {} (keep (fn [[row refs]]
+                                  (when-some [left (not-empty (into {} (remove #(= p (val %))) refs))]
+                                    [row left])))
+                       m)))
+  nil)
+
+(defn fill!
+  "Fill the cache from the store's record, [kind id ref peer] entries."
+  [entries]
+  (swap! gone-refs
+         (fn [m] (reduce (fn [m [k id ref p]] (assoc-in m [[(str k) (str id)] (str ref)] (str p)))
+                         m entries)))
+  nil)
+
 (defn mark-ref!
   "R-14.19: remote ref `ref` read `r`, ref-state's answer, at its
-  re-read, for each local row [kind id] of `rows` that holds it. `gone`
-  is kept; `known` lets it go; `unknown` — the peer paused or away —
-  leaves it as it was."
-  [rows ref r]
+  re-read on `eng`, for each local row [kind id] or [kind id field] of
+  `rows` that holds it. `gone` is kept; `known` lets it go; `unknown` —
+  the peer paused or away — leaves it as it was. The store's record
+  (`keeper`) is written in the same step as the cache."
+  [eng rows ref r]
   (let [ref (str ref)
-        rows (map (fn [[k id]] [(name k) (str id)]) rows)]
+        keyed (mapv (fn [[k id f]] [(name k) (str id) (some-> f name)]) rows)
+        rows (mapv #(subvec % 0 2) keyed)
+        {:keys [put! drop!]} (when eng @keeper)]
     (case (:ref r)
-      :gone (swap! gone-refs (fn [m] (reduce #(assoc-in %1 [%2 ref] (str (:peer r))) m rows)))
-      :known (swap! gone-refs
-                    (fn [m] (reduce (fn [m row]
-                                      (let [left (dissoc (get m row) ref)]
-                                        (if (seq left) (assoc m row left) (dissoc m row))))
-                                    m rows)))
+      :gone (let [p (str (:peer r))]
+              (when put! (put! eng keyed ref p))
+              (swap! gone-refs (fn [m] (reduce #(assoc-in %1 [%2 ref] p) m rows))))
+      :known (do (when drop! (drop! eng rows ref))
+                 (forget! rows ref))
       nil)
     nil))
 

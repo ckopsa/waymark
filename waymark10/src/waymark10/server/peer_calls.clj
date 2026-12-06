@@ -447,12 +447,27 @@
 (defn serve-visibility
   "What peer `row` may do here: its serve grant's visibility, or nil when
   it may do nothing — the row is not live, its serve part is off, or its
-  serve grant is not active."
-  [eng row]
-  (when (and (= "live" (some-> (:state row) name)) (true? (get-in row [:data :serve])))
-    (when-some [gid (some-> (get-in row [:data :serve_grant]) str not-empty)]
-      (when (= :active (:standing (grants/grant-standing eng gid)))
-        (grants/visibility eng gid (op/principal peers/principal-prefix row))))))
+  serve grant is not active. With `pc`, the local caller a call names,
+  the serve grant is narrowed by the narrowing that names that caller
+  (R-14.32): its entries the serve grant covers, so it never widens
+  (R-14.34), a `*` entry of the serve grant judged as the kinds it
+  reads. With no narrowing, the serve grant applies whole."
+  ([eng row] (serve-visibility eng row nil))
+  ([eng row pc]
+   (when (and (= "live" (some-> (:state row) name)) (true? (get-in row [:data :serve])))
+     (when-some [gid (some-> (get-in row [:data :serve_grant]) str not-empty)]
+       (let [{:keys [standing grant]} (grants/grant-standing eng gid)
+             who (op/principal peers/principal-prefix row)]
+         (when (= :active standing)
+           (if-some [n (when pc (peers/narrowing-for row pc))]
+             (grants/visibility eng
+                                (assoc-in grant [:data :scope]
+                                          (op/scope-within (vec (:scope n))
+                                                           [(grants/expand-every-kind
+                                                             (grants/engine-rdefs eng)
+                                                             (vec (get-in grant [:data :scope])))]))
+                                who)
+             (grants/visibility eng gid who))))))))
 
 (defonce ^:private handlers
   ;; identity hash of an engine → [the engine, its ring handler]
@@ -515,7 +530,7 @@
   `peer-answer-too-large` with its size is."
   [eng id call]
   (let [row (peers/peer-row eng id)
-        vis (when row (serve-visibility eng row))
+        vis (when row (serve-visibility eng row (peer-caller row call)))
         st (some-> (:state row) name)]
     (if-not vis
       (problem :peer-not-served 403 "This engine does not serve the peer"

@@ -26,6 +26,18 @@
     (is (str/includes? page "render();"))
     (is (str/includes? page "html[data-ui=\"mobile\"]"))))
 
+(deftest kinds-are-read-through-one-kind-source
+  ;; docs/spec-peering.md R-12.1: a collection's href and a kind's schema
+  ;; are read off the kind source, so a remote source lands behind it
+  (let [page (sut/assemble)]
+    (is (str/includes? page "function kindSource(idx, kind)"))
+    (is (str/includes? page "return (kindSource(idx, kind) || {}).href || null;")
+        "collectionHref reads the source, not the entry")
+    (is (str/includes? page "await api(src.schemaHref)")
+        "kindSchema fetches the schema href the source names")
+    (is (not (str/includes? page "await api(`/api/schemas/${kind}`)"))
+        "no page builds a kind's schema path itself")))
+
 (deftest the-deck-renderer-registers-against-the-dispatch-seam
   ;; order matters in one flat <script>: the registry (110) must be
   ;; initialized before 133 assigns into it — const, not hoisted

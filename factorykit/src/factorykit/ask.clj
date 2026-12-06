@@ -239,11 +239,27 @@
 
 (defn- holders
   "The blocked asks of `kind` whose blockers name remote ask `ref`, as
-  [kind id]."
+  [kind id field]."
   [eng kind ref]
   (vec (for [row (rows-of eng kind {:state "blocked"})
              :when (some #{ref} (map str (get-in row [:data :blocked_by])))]
-         [(name kind) (str (:id row))])))
+         [(name kind) (str (:id row)) "blocked_by"])))
+
+(defn remote-refs
+  "R-14.15: the remote refs the doors of an ask of `kind` read inside
+  their transaction, which the engine reads before it opens one (the
+  kind's `:remote-refs`): the ask's own remote blockers, which
+  `the-remote-blockers-are-read` reads on `unblock`, and those of each
+  blocked ask that waits on it, which `release-the-waiters!` reads when
+  it ends."
+  [kind]
+  (fn [eng row _inp]
+    (let [remote #(filter ref-wall/remote-ref (map str (get-in % [:data :blocked_by])))
+          id (some-> (:id row) str)]
+      (cond-> (set (remote row))
+        id (into (comp (filter (fn [w] (some #{id} (map str (get-in w [:data :blocked_by])))))
+                       (mapcat remote))
+                 (rows-of eng kind {:state "blocked"}))))))
 
 (defn release-remote!
   "R-14.17: remote ask `ref` was heard to move. When it reads ended, the
@@ -256,7 +272,7 @@
         r ((:ref-state ctx) ref)]
     ;; R-14.19: a gone ref stays in the field, shown and cued, and
     ;; releases nothing; known again lets the cue go
-    (ref-wall/mark-ref! (holders eng kind ref) ref r)
+    (ref-wall/mark-ref! eng (holders eng kind ref) ref r)
     (cond
       (= :unknown (:ref r)) :unknown
       (and (= :known (:ref r)) (ended-state? (:state r)))
@@ -653,7 +669,9 @@
              {:door door :named (vec named)}))
   (-> (merge (select-keys core [:purpose]) extension)
       (merge (select-keys core machine))
-      (assoc :actions (merge-with merge (:actions core) (:actions extension)))))
+      (assoc :actions (merge-with merge (:actions core) (:actions extension)))
+      (cond-> (and (:kind extension) (not (:remote-refs extension)))
+        (assoc :remote-refs (remote-refs (:kind extension))))))
 
 ;; ── the spine's hooks ───────────────────────────────────────────────
 

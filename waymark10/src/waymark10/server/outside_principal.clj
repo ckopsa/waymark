@@ -34,7 +34,12 @@
   retires the row; `paused_by` says who paused it, and a pause by a
   manager who is not the owner is a manager's to resume; only the owner
   restates. `integration` does not set it, and its doors stay as they
-  were (R-1.23)."
+  were (R-1.23).
+
+  Built in piece 12: `:restates` (R-14.31), what `peer` sets. The
+  fields of the kind's own :schema it names ride `restate` beside the
+  scope, and are written as they arrive: they never move the row to
+  `proposed`, which only the scope does."
   (:require [clojure.string :as str]
             [waymark10.declaration :as declaration]
             [waymark10.guards :as g]
@@ -200,21 +205,37 @@
 (defn- texts [w k]
   (select-keys (get w k) [:open :explain]))
 
-(defn- scope-beyond
+(defn- named-entry
+  "One scope entry with its kind, actions and ids as names."
+  [e]
+  (let [nm (fn [x] (if (keyword? x) (name x) (str x)))]
+    (cond-> (update e :kind nm)
+      (some? (:actions e)) (update :actions #(mapv nm %))
+      (some? (:ids e)) (update :ids #(mapv str %)))))
+
+(defn- covered-by
+  "Is one named entry inside some scope of `held`, judged as a mint is
+  against one grant's surface?"
+  [held]
+  (let [surfaces (map #(grants/surface-of {:data {:scope (mapv named-entry %)}}) held)]
+    (fn [e] (boolean (some #(grants/entry-within-surface? e %) surfaces)))))
+
+(defn scope-beyond
   "The entries of `scope` that no scope of `held` covers, each judged as
   a mint is against one grant's surface, or nil when `held` admits it
   all. Kinds, actions and ids are compared as names. The restate reads
   it against the grant the row wears (R-1.18), the serve bound against
-  the grants of the person who approves (R-10.8)."
+  the grants of the person who approves (R-10.8), a peer's narrowing
+  against its serve_scope (R-14.31)."
   [scope held]
-  (let [nm (fn [x] (if (keyword? x) (name x) (str x)))
-        named (fn [e] (cond-> (update e :kind nm)
-                        (some? (:actions e)) (update :actions #(mapv nm %))
-                        (some? (:ids e)) (update :ids #(mapv str %))))
-        surfaces (map #(grants/surface-of {:data {:scope (mapv named %)}}) held)]
-    (not-empty (into [] (comp (map named)
-                              (remove (fn [e] (some #(grants/entry-within-surface? e %) surfaces))))
-                     scope))))
+  (not-empty (into [] (comp (map named-entry) (remove (covered-by held))) scope)))
+
+(defn scope-within
+  "The entries of `scope` that some scope of `held` covers, as
+  `scope-beyond` judges them: what a peer's narrowing keeps under the
+  serve grant it narrows (R-14.32), so it never widens."
+  [scope held]
+  (into [] (comp (map named-entry) (filter (covered-by held))) scope))
 
 (defn- member-id
   "The id of the member row the person `p` is: the row of their id, or
@@ -518,12 +539,12 @@
   narrower scope applies at once and narrows the grant in the move's
   transaction; one with nothing left revokes it. A `:when` turned off
   revokes the grant, and a proposed row is `live` with none."
-  [{:keys [prefix scope grant] when-field :when} actor]
+  [{:keys [prefix scope grant restates] when-field :when} actor]
   (let [field (:field scope)]
     (stated
      (fn [row inp ctx]
        (let [st (keyword (:state row))
-             data (merge (:data row) (select-keys inp (cond-> [field] when-field (conj when-field))))
+             data (merge (:data row) (select-keys inp (cond-> (into [field] restates) when-field (conj when-field))))
              row' (assoc row :data data)
              wanted (vec (get data field))
              worn (worn-scope grant row ctx)]
@@ -547,6 +568,9 @@
                (empty? wanted) (do (revoke-worn! grant actor row ctx)
                                    (-> (update row' :data dissoc grant :widened_by)
                                        (assoc :state st)))
+               ;; the same scope keeps the grant it wears
+               (nil? (scope-beyond worn [wanted])) (-> (update row' :data dissoc :widened_by)
+                                                       (assoc :state st))
                :else (-> (update row' :data #(-> %
                                                  (dissoc :widened_by)
                                                  (assoc grant (regrant! prefix grant actor row wanted ctx))))
@@ -556,7 +580,7 @@
 ;; ── the expansion ───────────────────────────────────────────────────
 
 (def ^:private parameters
-  #{:prefix :scope :grant :when :decider :manager-doors :guards :before-grant :shown :words})
+  #{:prefix :scope :grant :when :restates :decider :manager-doors :guards :before-grant :shown :words})
 
 (def ^:private door-guards
   "Each expanded door and its expanded guards, in their sequence."
@@ -609,6 +633,12 @@
                            (select-keys (second e) [:x-display])))
                  (rest (:schema rmap))))))
 
+(defn- own-schema
+  "The schema the kind's own :schema gives field `k`."
+  [rmap k]
+  (some (fn [e] (when (and (vector? e) (= k (first e))) (peek e)))
+        (rest (:schema rmap))))
+
 (defn- refuse [kind & parts]
   (throw (t/definition-error
           (apply str (some-> kind name) " :outside-principal: " parts)
@@ -637,6 +667,13 @@
     (when (contains? op :when)
       (when-not (and (keyword? (:when op)) (some #{(:when op)} (entry-names (:schema rmap))))
         (no ":when names a field of the kind's own :schema")))
+    (when (contains? op :restates)
+      (when-not (= :person (:author scope))
+        (no ":restates rides restate, which only :author :person makes"))
+      (when-not (and (vector? (:restates op))
+                     (every? #(some #{%} (entry-names (:schema rmap))) (:restates op))
+                     (not-any? #{(:field scope) (:when op)} (:restates op)))
+        (no ":restates names fields of the kind's own :schema, other than the scope and :when")))
     (when-not (contains? #{:four-eyes :owner-bounded} decider)
       (no ":decider " (pr-str decider) " is no decider; they are :four-eyes and :owner-bounded"))
     (when (and (contains? op :manager-doors) (not (boolean? (:manager-doors op))))
@@ -737,7 +774,7 @@
   (check! rmap)
   (register-prefix! (get-in rmap [:outside-principal :prefix]))
   (let [{:keys [kind]} rmap
-        {:keys [prefix scope guards shown words manager-doors] when-field :when :as op} (:outside-principal rmap)
+        {:keys [prefix scope guards shown words manager-doors restates] when-field :when :as op} (:outside-principal rmap)
         person? (= :person (:author scope))
         noun (:noun words)
         gw (guard-words words)
@@ -792,8 +829,11 @@
                                  {:from #{:proposed :live :paused} :to #{:proposed :live :paused}
                                   :input (into [:map [(:field scope) (own-props rmap (:field scope))
                                                       [:maybe grants/scope-schema]]]
-                                               (when when-field
-                                                 [[when-field (own-props rmap when-field) [:maybe :boolean]]]))
+                                               (concat
+                                                (when when-field
+                                                  [[when-field (own-props rmap when-field) [:maybe :boolean]]])
+                                                (for [k restates]
+                                                  [k (own-props rmap k) (own-schema rmap k)])))
                                   :waives #{:edit-shape}
                                   :guards (slot :restate)
                                   :touches [{:kind :grant :action :create}

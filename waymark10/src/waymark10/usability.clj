@@ -188,10 +188,13 @@
   ;; asked of the wrapper first (the seat's `walk` is the case that
   ;; found this — a walk-judging guard's :open bought a picker warning
   ;; nobody could clear, bead waymark-fp62.12)
+  ;; …and an item map is a map like any other: a peer's narrowings are a
+  ;; list of {caller, scope}, whose scope is that list of entries, so an
+  ;; item property is asked the whole question, not only its own recipe
   (let [p (unwrap-maybe prop)]
     (boolean (or (:x-options prop)
                  (:x-options p)
-                 (some :x-options (vals (get-in p [:items :properties])))
+                 (some options-advertised? (vals (get-in p [:items :properties])))
                  (some options-advertised? (vals (:properties p)))))))
 
 (defn effort-honesty

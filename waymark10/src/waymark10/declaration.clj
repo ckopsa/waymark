@@ -341,6 +341,11 @@
    ;; passed and outside their transaction; it writes nothing. Never in
    ;; the fingerprint — :on-create's precedent
    :on-rehearse
+   ;; the remote refs the kind's doors may read beyond their input
+   ;; (docs/spec-peering.md R-14.15): `(fn [engine row inp])` → refs,
+   ;; `row` the stored row, nil on a create. The engine reads them before
+   ;; the write's transaction opens. Never in the fingerprint
+   :remote-refs
    ;; what the log carries forward past the write (spec-decision-record,
    ;; spec-time-travel): {:judgment true} retains the evidence the
    ;; guards read, {:data true} the document as it stood. ONE map, two

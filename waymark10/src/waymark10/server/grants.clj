@@ -561,7 +561,7 @@
 
 (def expand-every-kind scope/expand-every-kind)
 
-(defn- engine-rdefs
+(defn engine-rdefs
   "This engine's kinds, each rdef carrying its :kind."
   [eng]
   (map (fn [[k r]] (assoc r :kind k)) (inv/resources eng)))

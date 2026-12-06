@@ -107,17 +107,11 @@
   #{:names-a-row-that-stands :the-blockers-are-open-and-not-itself})
 
 (defn- block!
-  "Block hosted ticket `id` by the remote ref, as Colton. In poll mode the
-  write's read waits on the laptop's long poll, and on the memory store
-  that poll waits on the lock the write holds, so the read could only
-  time out: there the block is taken as the peer away, its warnings
-  acknowledged."
-  [{:keys [hosted ref direct?] :as m} id inp]
-  (let [block #(move! hosted id :block (merge {:blocked_by [ref]} inp))]
-    (if direct?
-      (answered m block)
-      (with-redefs [peer-calls/forward! away]
-        (move! hosted id :block (merge {:blocked_by [ref]} inp) {:acknowledged away-warnings})))))
+  "Block hosted ticket `id` by the remote ref, as Colton. The write reads
+  the ref before it opens its transaction (R-14.15), so in poll mode the
+  laptop's long poll answers it."
+  [{:keys [hosted ref] :as m} id inp]
+  (answered m #(move! hosted id :block (merge {:blocked_by [ref]} inp))))
 
 (defn- complete! [laptop id]
   (move! laptop id :complete {:close_reason "Merged: github:ckopsa/waymark#41."}))
@@ -213,3 +207,34 @@
 
 (deftest a-remote-ending-heard-while-away-releases-when-the-peer-is-back-in-poll-mode
   (released-when-the-peer-is-back false))
+
+(deftest block-reads-the-remote-ref-before-its-transaction-in-poll-mode
+  (let [{:keys [hosted ref] :as m} (paired false)
+        id (new-ticket! hosted "Ship the gate")
+        read refs/ref-state
+        reads (atom [])]
+    (move! hosted id :groom nil)
+    (with-redefs [refs/ref-state (fn [& args] (let [r (apply read args)] (swap! reads conj r) r))]
+      (answered m #(move! hosted id :block {:blocked_by [ref]})))
+    (testing "the block is taken with no warning to acknowledge"
+      (is (= "blocked" (state-of hosted id))))
+    (testing "the ref read known"
+      (is (= [:known] (mapv :ref @reads))))))
+
+(deftest ref-state-refuses-inside-a-store-transaction
+  (let [{:keys [hosted ref]} (paired true)
+        st (:storage hosted)]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"inside a store transaction"
+                          (store/with-tx st (fn [_] (refs/ref-state hosted {:principal colton} ref)))))))
+
+(deftest a-write-with-two-remote-refs-waits-one-read-not-two
+  (let [{:keys [hosted tid other]} (paired true)
+        id (new-ticket! hosted "Ship the gate")
+        slow (fn [& _] (Thread/sleep 1000) {:status 503 :headers {} :body ""})]
+    (move! hosted id :groom nil)
+    (with-redefs [peer-calls/forward! slow]
+      (let [t0 (System/nanoTime)]
+        (move! hosted id :block {:blocked_by [(str "laptop~ticket:" tid) (str "laptop~ticket:" other)]}
+               {:acknowledged away-warnings})
+        (is (< (/ (- (System/nanoTime) t0) 1e6) 1800.0) "the two reads ran side by side")))
+    (is (= "blocked" (state-of hosted id)))))

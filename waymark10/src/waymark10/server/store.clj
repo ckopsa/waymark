@@ -397,10 +397,16 @@
     within one retry interval. A crashed process releases the same
     way — its sessions die with it."))
 
+(def ^:dynamic *in-tx*
+  "True on a thread while it holds a store transaction (with-tx). No read
+  of another engine runs then (peering.refs/ref-state, R-14.15)."
+  false)
+
 (defn with-tx
-  "Sugar: (with-tx st [tx] …)."
+  "Sugar: (with-tx st [tx] …), the thread marked (*in-tx*) while `f`
+  runs."
   [st f]
-  (with-tx* st f))
+  (binding [*in-tx* true] (with-tx* st f)))
 
 (def maintenance-reasons
   "Why a write may skip the log (docs/spec-leases.md §4): a count, a

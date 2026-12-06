@@ -674,6 +674,45 @@
             [[wi ci] (future (run eng principal vis {:kind (str (:kind cue))
                                                      :where (remote-where cue)}))]))))
 
+(defn peer-held-read
+  "docs/spec-peering.md R-14.29: the held read as a peer asks it. The
+  peer's `principal` (peer:<id>) holds no watches; it is answered the
+  calls held here that it made for the one caller its forward names
+  (`:peer-caller`, the principal peer-calls/run-locally carries), and
+  no other caller's. This engine applies that narrowing itself: a
+  filter the asking engine sends is not read, and a forward that names
+  no caller is answered no rows."
+  [eng principal]
+  (let [pid (str (:id principal))
+        who (some-> (get-in principal [:peer-caller :principal]) str str/trim not-empty)
+        rdef (get (inv/resources eng) :held_call)
+        st (:storage eng)
+        raws (when (and who rdef)
+               (store/with-tx st
+                 (fn [tx] (vec (store/query-rows st tx :held_call
+                                                 {:state :held :caller pid}
+                                                 {:limit 200})))))
+        rows (vec (for [raw raws
+                        :let [row (inv/decode-row rdef raw)]
+                        :when (and (= "held" (text (:state row)))
+                                   (= pid (str (get-in row [:data :caller])))
+                                   (= who (str (get-in row [:data :peer_caller_principal]))))]
+                    {:id (str (:id row))
+                     :kind "held_call"
+                     :state "held"
+                     :summary (render/target-summary rdef row nil)
+                     :note (str (get-in row [:data :why]))
+                     :door nil
+                     :since (some-> (:created-at raw) str)
+                     :watch {:id "peer-held" :name "Held calls a peer made for you"}}))]
+    {:waymark "held"
+     :for who
+     :watches []
+     :total (count rows)
+     :rows rows
+     :dismissed {:count 0 :rows []}
+     :at (str ((:now-fn eng)))}))
+
 (defn held-read
   "The held read (GET /api/-/watches/held, waymark_held) for one
   principal: every row a cue of their held watches matches now, in
