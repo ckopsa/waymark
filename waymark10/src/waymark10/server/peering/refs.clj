@@ -14,14 +14,17 @@
   - {:ref :unknown}: the peer is away or not live, or the read timed
     out.
 
-  Each answer names its `:peer`. A write reaches it through the ctx hook
-  `:ref-state` (invoke/make-ctx), as its caller, {:principal :grant}.
+  Each answer names its `:peer`. A write reads it as its caller,
+  {:principal :grant}, before it opens its transaction
+  (invoke.reads/reading-refs); its guards get that answer through the
+  ctx hook `:ref-state`. It refuses to run inside a store transaction.
   The engine's own release reads with no caller (nil): the ref was
   judged as its writer when it was written, and the serve grant judges
   the read."
   (:require [waymark10.ref-wall :as ref-wall]
             [waymark10.server.peer-calls :as peer-calls]
             [waymark10.server.peering.owner :as owner]
+            [waymark10.server.store :as store]
             [waymark10.wire :as wire]))
 
 (set! *warn-on-reflection* true)
@@ -42,6 +45,12 @@
   "R-14.15: what remote ref `v` reads for `caller` on `eng`, or nil when
   `v` names no peer."
   [eng caller v]
+  ;; a slow peer holds no transaction open: a write reads its refs
+  ;; before it opens one (ref-wall/*read*)
+  (when store/*in-tx*
+    (throw (ex-info (str "ref-state read " (pr-str (str v))
+                         " inside a store transaction (R-14.15).")
+                    {:ref (str v)})))
   (when-some [{:keys [peer kind id full]} (ref-wall/remote-ref v)]
     (let [find-rows (owner/finder eng)
           row (owner/peer-named find-rows peer)

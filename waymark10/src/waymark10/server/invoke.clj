@@ -569,9 +569,7 @@
                              (some-> (get (resources engine)
                                           (keyword target-kind))
                                      action-names))
-             ;; a remote ref, read as this caller (spec-peering R-14.15)
-             :ref-state (when-some [f @ref-wall/reader]
-                          #(f engine {:principal principal :grant grant} %))
+             :ref-state (when @ref-wall/reader ref-wall/prefetched) ; R-14.15
              ;; the registry consult (waymark-rla): token → rdef, or nil
              :rdef-of (fn [token]
                         (let [rs (resources engine)
@@ -1066,7 +1064,7 @@
       (throw (p/no-such-action kind action-name)))
     (after-write!
      engine kind action-name
-     (store/with-tx (:storage engine)
+     (reads/tx engine kind opts [id] body
        (fn [tx]
          (invoke-in-tx! engine tx rdef kind id defn digest body opts))))))
 
@@ -1115,7 +1113,7 @@
   [engine kind action-name body
    {:keys [principal idempotency-key acknowledged correlation-id
            dry-run grant on-item on-refused where-ids]
-    :or {acknowledged #{}}}]
+    :or {acknowledged #{}} :as opts}]
   (let [rdef (rdef-of engine kind)
         defn (some-> (get-in rdef [:actions action-name])
                      (assoc :name action-name))
@@ -1179,7 +1177,7 @@
                   (mapv
                    (fn [{:keys [id input] :as it}]
                      (try
-                       (let [res (store/with-tx (:storage engine)
+                       (let [res (reads/tx engine kind opts [id] input
                                    (fn [tx]
                                      (invoke-in-tx! engine tx rdef kind id
                                                     defn (body-digest input) input
@@ -1249,7 +1247,7 @@
                       (let [at (volatile! nil)
                             results
                             (try
-                              (store/with-tx (:storage engine)
+                              (reads/tx engine kind opts (map :id items) items
                                 (fn [tx]
                                   (mapv (fn [it] (vreset! at (:id it)) (run-item tx it))
                                         items)))
@@ -1284,7 +1282,7 @@
                              (fn [rep {:keys [id] :as it}]
                                (let [rep
                                      (try
-                                       (let [res (store/with-tx (:storage engine)
+                                       (let [res (reads/tx engine kind opts [id] it
                                                    #(run-item % it))]
                                          (committed! id res)
                                          (update rep :succeeded inc))
@@ -1350,7 +1348,7 @@
   throw exactly as a single invoke's would."
   [engine kind action-name id body
    {:keys [principal acknowledged correlation-id grant idempotency-key]
-    :or {acknowledged #{}}}]
+    :or {acknowledged #{}} :as opts}]
   (let [rdef (rdef-of engine kind)
         defn (or (some-> (get-in rdef [:actions action-name])
                          (assoc :name action-name))
@@ -1358,7 +1356,7 @@
         digest (body-digest body)]
     (after-write!
      engine kind action-name
-     (store/with-tx (:storage engine)
+     (reads/tx engine kind opts [id] body
        (fn [tx]
          (invoke-in-tx! engine tx rdef kind id defn digest body
                         {:principal principal
@@ -1391,7 +1389,7 @@
   [engine kind id action-name body
    {:keys [principal idempotency-key acknowledged correlation-id
            dry-run grant on-item]
-    :or {acknowledged #{}}}]
+    :or {acknowledged #{}} :as opts}]
   (let [rdef (rdef-of engine kind)
         defn (some-> (get-in rdef [:actions action-name])
                      (assoc :name action-name))
@@ -1417,7 +1415,7 @@
     (if dry-run
       ;; the batch rehearsal: no key demanded or read (the caller is
       ;; asking, not acting), each input its own verdict
-      (store/with-tx (:storage engine)
+      (reads/tx engine kind opts [id] body
         (fn [tx]
           (let [item-opts {:principal principal
                            :acknowledged acknowledged
@@ -1461,7 +1459,7 @@
                 at (volatile! 0)
                 results
                 (try
-                  (store/with-tx (:storage engine)
+                  (reads/tx engine kind opts [id] body
                     (fn [tx]
                       (into []
                             (map-indexed
@@ -1516,7 +1514,7 @@
       (throw (p/schema-invalid :create hand)))
     (if (empty? guards)
       (if partial? {:valid? true :judged [] :awaiting []} {:valid? true})
-      (store/with-tx (:storage engine)
+      (reads/tx engine (:kind rdef) {:principal principal :grant grant} nil body
         (fn [tx]
           ;; the rehearsal wears the same leash the real create would
           ;; (waymark-sfe): a grantable create wall must answer a
@@ -1594,7 +1592,7 @@
         (cond-> verdict preview (assoc :preview preview)))
       (after-write!
        engine kind create-action
-       (store/with-tx (:storage engine)
+       (reads/tx engine kind opts nil body
         (fn [tx]
           (create-in-tx! engine tx kind body
                          (assoc opts :acknowledged acknowledged))))))))

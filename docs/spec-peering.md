@@ -1702,6 +1702,19 @@ engine. The design filters at the source.
   - `gone`: the remote engine answered 404, or the row is out of the
     grant (the remote engine answers the two in the same way);
   - `unknown`: the peer is away, or the read timed out.
+
+  The read is made BEFORE the write opens its transaction. The engine
+  reads each remote ref the input holds, and each one the kind's
+  `:remote-refs` names (on an ask: its own blockers, and those of the
+  asks that wait on it), one time each, in parallel when there is more
+  than one, with the same limit. Inside the transaction a guard gets
+  the value that was read. No guard and no handler calls another engine
+  inside a transaction, and `ref-state` refuses to run in one; a guard
+  that asks for a ref that was not read before is a defect. The value is
+  as old as the start of the write, at most the limit of the read: a ref
+  is still judged at write time (R-14.14). The release of R-14.17 and
+  the re-read of R-14.19 follow the same rule: read first, then open
+  the transaction.
 - **R-14.16** *A guard and `unknown`* (D-17). A guard that reads a ref
   declares `:on-unknown`: `:refuse` (the default) or `:warn`. A refusal
   names the remedy *"Try again when laptop is connected."* A warning is

@@ -36,6 +36,45 @@
   [p]
   (str p " is away. Try again when " p " is connected."))
 
+;; ── the refs a write reads before its transaction (R-14.15) ─────────
+
+(def ^:dynamic *read*
+  "The remote refs the write on this thread read before its transaction
+  opened, ref → ref-state's answer (waymark10.server.invoke.reads/
+  reading-refs), or nil. Inside the transaction a guard gets these, and
+  nothing reaches another engine."
+  nil)
+
+(defn refs-in
+  "Each remote ref `v` holds at any depth, as a set of strings."
+  [v]
+  (into #{} (filter #(and (string? %) (remote-ref %))) (tree-seq coll? seq v)))
+
+(defn read-all
+  "Each of `refs` read one time by `read1` → {ref answer}, in parallel
+  when there is more than one, so a slow peer costs one limit and not
+  one for each ref. A read that throws answers unknown."
+  [read1 refs]
+  (let [one (fn [r]
+              (try (read1 r)
+                   (catch Exception _ {:ref :unknown :peer (:peer (remote-ref r))})))
+        refs (vec (set refs))]
+    (if (< (count refs) 2)
+      (into {} (map (juxt identity one)) refs)
+      (into {} (map (fn [[r f]] [r @f])) (mapv (fn [r] [r (future (one r))]) refs)))))
+
+(defn prefetched
+  "What remote ref `v` read before the write's transaction opened
+  (`*read*`). A ref that was not read then is a defect, and it throws:
+  nothing reads another engine inside a transaction."
+  [v]
+  (let [v (str v)]
+    (if-some [[_ r] (find *read* v)]
+      r
+      (throw (ex-info (str "Remote ref " (pr-str v) " was not read before the"
+                           " write's transaction opened (R-14.15).")
+                      {:ref v})))))
+
 ;; ── a ref that went out of the grant (R-14.19, piece 9b) ──────────────
 
 (defonce ^{:doc "Local row [kind id] → {remote ref → peer} for each remote ref the

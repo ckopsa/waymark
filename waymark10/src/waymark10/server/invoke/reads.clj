@@ -7,13 +7,42 @@
   these to every write's ctx; the read path takes `render-hooks`."
   (:require [clojure.string :as str]
             [waymark10.money :as money]
+            [waymark10.ref-wall :as ref-wall]
             [waymark10.retention :as retention]
             [waymark10.schema :as schema]
-            [waymark10.server.invoke.rows :refer [decode-row resources]]
+            [waymark10.server.invoke.rows :refer [decode-row rdef-of resources]]
             [waymark10.server.store :as store]
             [waymark10.server.work-calendar :as work-calendar]))
 
 (set! *warn-on-reflection* true)
+
+(defn reading-refs
+  "R-14.15: `f` called with the remote refs its write may read already
+  read, as the caller `opts` names ({:principal :grant}), BEFORE the
+  write opens its transaction (ref-wall/*read*): those `body` holds, and
+  those the kind's `:remote-refs`, (fn [engine row body]), names for
+  each stored row of `ids`, or for none on a create. Each is read one
+  time, in parallel. A write opened inside another's transaction reads
+  nothing: it gets what that write read."
+  [engine kind {:keys [principal grant]} ids body f]
+  (if-some [rs (when-not store/*in-tx* @ref-wall/reader)]
+    (let [st (:storage engine)
+          hook (:remote-refs (rdef-of engine kind))
+          rows (when hook
+                 (if (seq ids)
+                   (keep #(store/with-tx st (fn [tx] (store/load-row st tx kind (str %) {}))) ids)
+                   [nil]))
+          refs (into (ref-wall/refs-in body) (mapcat #(hook engine % body)) rows)]
+      (binding [ref-wall/*read* (ref-wall/read-all
+                                 #(rs engine {:principal principal :grant grant} %) refs)]
+        (f)))
+    (f)))
+
+(defn tx
+  "store/with-tx over `f` for a write, its remote refs read before the
+  transaction opens (reading-refs)."
+  [engine kind opts ids body f]
+  (reading-refs engine kind opts ids body #(store/with-tx (:storage engine) f)))
 
 (declare balance-over)
 
