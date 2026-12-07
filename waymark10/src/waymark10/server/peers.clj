@@ -38,11 +38,15 @@
             [waymark10.guards :as g]
             [waymark10.resource :refer [defresource defhandler]]
             [waymark10.server.grants :as grants]
+            [waymark10.server.invoke :as inv]
             [waymark10.server.invoke.land :as land]
             [waymark10.server.keys :as keys]
+            [waymark10.server.members :as members]
             [waymark10.server.outside-principal :as op]
+            [waymark10.server.peering.owner :as owner]
             [waymark10.server.problems :as p]
             [waymark10.server.relays :as relays]
+            [waymark10.server.roles :as roles]
             [waymark10.server.secrets :as secrets]
             [waymark10.server.store :as store]
             [waymark10.time :refer [instant-of]]
@@ -780,6 +784,24 @@
                           :help "The sentence of the last pairing or rotate the other engine did not take, or of the last publication this engine refused, or empty. Engine-written."}}
     [:maybe [:string {:max 1000}]]]])
 
+(defn- reads-row?
+  "The peer's read rule (R-1.17f, R-10.9): who reads this row. The
+  owner and those who act for the owner, as the owner rule judges them
+  (`owner/admits?`, so each member reads a peer whose audience is
+  `engine`); and a manager — a person, or a delegate judged as its
+  person, never a bare agent, which `roles/manager?` would pass. Each
+  other caller misses the row, whatever grant it wears. An in-process
+  read that names no principal, and the engine's own actors, read it."
+  [eng principal row]
+  (let [t (:type principal)
+        delegate (when (= :agent t) (some-> (:acts-for principal) str str/trim not-empty))
+        vis (when-some [sid (members/seat-id (:id principal))] {:seat {:id sid}})]
+    (or (nil? principal)
+        (= :system t)
+        (owner/admits? row (owner/caller-of eng principal vis))
+        (and (or (not= :agent t) (some? delegate))
+             (roles/manager? (assoc (inv/render-hooks eng) :principal principal))))))
+
 (defresource peer
   {:kind :peer
    :plural "peers"
@@ -807,7 +829,8 @@
                 :name #{:eq}
                 :seen_at #{:after :before :range}}
    :sortable {:fields [:name] :default "name"}
-   :no-own-surface "A peer is the house's; only a grant that names the kind shows that one exists."
+   :no-own-surface "A peer is read by its owner, those who act for the owner and a manager (its :read-rule); no grant widens that."
+   :read-rule reads-row?
    :on-create born
    ;; a code kept raw from before it was shown one time is dropped at start
    :data-migrate drop-standing-code
