@@ -43,6 +43,7 @@
             [waymark10.schema :as schema]
             [waymark10.server.authority-purposes :as purposes]
             [waymark10.server.grants :as grants]
+            [waymark10.server.grants.peer-ask :as peer-ask]
             [waymark10.server.peering.owner :as po]
             [waymark10.server.roles :as roles]
             [waymark10.types :as t]))
@@ -163,6 +164,7 @@
             :href "/api/grants/{data.grant_id}"
             :summary "The grant this request extends or minted"}]
    :create-guards [grants/requester-is-named
+                   peer-ask/a-peer-asks-for-nothing
                    grants/requester-holds-the-grant
                    grants/an-anchorless-ask-names-its-grant
                    grants/asks-are-paced
@@ -404,7 +406,11 @@
   ;; reads `~` kinds against a live peer's published list, and
   ;; scope-peer-kinds-are-whole (R-8.2, R-8.6) guards the ask. Re-pinned
   ;; from the bench's run 47547406320.
-  "aeaa19a2c9b973f8f861a2b5424a9c52099386e698e80337435f22c311c64b26")
+  ;;
+  ;; A PEER FILES NO ASK (ticket 13c46c30, R-1.25): create gained
+  ;; a-peer-asks-for-nothing, which refuses a `peer:<id>` requester.
+  ;; Re-pinned from the bench's run 47736081269.
+  "b77f6f0fe39b0da6dd49be06c4f1844ddb92083bc792d93139c0f35a4934d3ee")
 
 (deftest the-decision-sugar-moved-not-one-byte-of-law
   (is (= (fp/fingerprint-hash (r/fingerprint split))

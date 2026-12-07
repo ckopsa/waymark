@@ -1551,12 +1551,24 @@
             ;; the recorder's own screen: the rule that recorded it
             own? (and (some? (:id exporter))
                       (= (str (:id exporter)) (str (:recorder d)) (str (:followed d))))
+            ;; the kind read rule, for the exporter the caller names,
+            ;; and for nil when it names none (ticket 2171a429): the
+            ;; rule judges nil as any read naming no caller, never
+            ;; skipped; presence judges it for nil too (ticket
+            ;; 934be065), and a row self asks it here as well
+            shown? (read-rule/shown-fn eng exporter)
+            seen? (presence/self-visible? eng vis exporter)
             rules {:eng eng
                    :vis vis
-                   :visible? (presence/self-visible? eng vis exporter)
-                   ;; the kind read rule, for the exporter; nil is an
-                   ;; exporter that is not known, judged as such
-                   :shown? (read-rule/shown-fn eng exporter)
+                   :visible? (fn [self]
+                               (and (seen? self)
+                                    (let [[_ plural id]
+                                          (re-matches #"/api/([^/?#]+)/([^/?#]+)(?:[?#].*)?"
+                                                      (str/trim (str self)))
+                                          k (when (and plural (not= "-" plural))
+                                              (kind-of-plural eng plural))]
+                                      (or (nil? k) (shown? k id)))))
+                   :shown? shown?
                    :own-create? (if own?
                                   #(own-create? eng vis %1 %2)
                                   (constantly false))

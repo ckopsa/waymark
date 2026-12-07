@@ -200,6 +200,7 @@
             [waymark10.server.scope :as scope]
             [waymark10.server.grants.seat-models :as seat-models :refer [seat-named]]
             [waymark10.server.grants.owner-mayor :as om]
+            [waymark10.server.grants.peer-ask :as peer-ask]
             [waymark10.server.postings :as postings]
             [waymark10.server.store :as store]
             [waymark10.types :as t]
@@ -1837,6 +1838,7 @@
    ;; stamps first, so requested_by is set
    :on-create born-ask
    :create-guards [requester-is-named
+                   peer-ask/a-peer-asks-for-nothing
                    requester-holds-the-grant
                    an-anchorless-ask-names-its-grant
                    asks-are-paced

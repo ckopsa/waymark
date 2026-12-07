@@ -6,9 +6,12 @@
   (:require [clojure.test :refer [deftest is testing]]
             [malli.core :as m]
             [waymark10.declaration :as declaration]
+            [waymark10.server.delegation :as delegation]
             [waymark10.server.integrations :as integrations]
             [waymark10.server.mirror :as mirror]
             [waymark10.server.outside-principal :as op]
+            [waymark10.server.seats.owners :as owners]
+            [waymark10.server.webhooks :as webhooks]
             [waymark10.types :as t]))
 
 (defn- form-of [s]
@@ -249,6 +252,18 @@
       (let [v (judged proposes nil an-agent)]
         (is (t/deny? v))
         (is (nil? (get-in v [:evidence :refused])))))))
+
+(deftest a-bare-peer-gets-the-narrow-branch
+  ;; R-1.24: the principal of a peer is an :agent with no acts-for, and
+  ;; each line that reads a principal's type gives it the narrow answer
+  (let [peer {:id "peer:x" :type :agent :display "x"}]
+    (testing "no person stands behind it, so nobody holds its call"
+      (is (nil? (delegation/hold-owner {:principal peer :find (fn [& _] [])}))))
+    (testing "its hand opens no seat as a person's"
+      (is (nil? (owners/opening-person {:principal peer}))))
+    (testing "with no grant it holds no door and fires no seat"
+      (is (false? (webhooks/holds-door? peer nil :ticket :create)))
+      (is (false? (webhooks/holds-seat-fire? peer nil "s1"))))))
 
 ;; ── a scope a person writes, :when and the owner's bound (piece 3) ─────
 
