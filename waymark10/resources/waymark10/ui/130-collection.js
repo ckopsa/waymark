@@ -699,7 +699,7 @@ function renderCollection(view, doc, hints) {
         onDone: b => { if (b?.self) go(b.self); else render(); }}));
     else
       bar.append(actionButton({name: "create", entry: create, doc,
-        label: "New " + kind, prefill,
+        label: kind === "peer" ? "Connect to another engine" : "New " + kind, prefill,
         onDone: b => { if (b?.self) go(b.self); else render(); }}));
   }
   for (const [name, entry] of bulkActions)

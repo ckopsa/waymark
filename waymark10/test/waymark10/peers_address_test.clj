@@ -593,3 +593,19 @@
         (is (str/includes? (refused-of laptop lid) "has not answered with this peer's key"))
         (is (= k (get-in (row-of laptop lid) [:data :peer_public_key])))
         (is (zero? (:status (address/greet! laptop lid))))))))
+
+(deftest a-person-with-no-grant-serves-read-only-every-kind-by-address
+  ;; the form's first offer, read only on `*`, by a person judged by role:
+  ;; the bound reads the `*` kind by kind, so no approve waits (R-1.30c)
+  (let [{hosted :eng hosted-url :url} (engine-at)
+        {laptop :eng laptop-url :url} (engine-at)
+        hid (hosted-peer! hosted laptop-url)
+        lid (str (:id (:row (laptop-peer! laptop hosted-url {:serve_scope [{:kind "*" :actions []}]}))))]
+    (is (= 200 (:status (address/greet! laptop lid))) (refused-of laptop lid))
+    (let [l (row-of laptop lid)]
+      (is (= "address" (get-in l [:data :paired_by])))
+      (is (= "live" (state-of laptop lid)) (refused-of laptop lid))
+      (is (some? (get-in l [:data :serve_grant])))
+      (is (= "colton" (get-in l [:data :approved_by]))))
+    (remote/publish! laptop lid)
+    (is (str/includes? (str (get-in (row-of hosted hid) [:data :surface])) "ticket"))))

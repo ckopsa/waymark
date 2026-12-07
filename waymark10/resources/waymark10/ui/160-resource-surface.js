@@ -310,6 +310,11 @@ async function renderResource(view, doc, hints) {
   /* a quest's row page shows its plan as a checklist, with Go on the
      step to take now (docs/spec-quests.md; 200-events-follow.js) */
   if (kind === "quest") panel.append(questPlan(doc));
+  /* a peer's page says where its pairing is; an agent's held proposal
+     of a peer says what it would connect (195-peer-connect.js) */
+  if (kind === "peer") panel.append(peerPairing(doc));
+  if (kind === "held_call" && doc.data?.tool === "peer.create")
+    panel.append(peerProposal(doc));
   /* an open invitation addressed to this viewer: one tap lands on the
      invited row with its door open in their own hand */
   if (kind === "invitation" && doc.state === "open" &&

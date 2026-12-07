@@ -107,6 +107,9 @@
         "(do ((requiring-resolve 'waymark10.peer-dev/start!) 8126) nil) @(promise)"
    2. the same chromium
    3. node waymark10/scripts/ui-drive.mjs peer
+   peer-dev also serves two engines with public addresses and no peer,
+   east on 8128 and west on 8129: the drive connects them with the
+   "Connect to another engine" form on each (ticket c00f64b9).
 
    (The FEED and RECIPE drives — the day's scroll-first face and the
    recipe editor — retired with the feed, 2026-09, and so did
@@ -2419,6 +2422,138 @@ async function peerStory() {
   await send("Page.removeScriptToEvaluateOnNewDocument", {identifier: script});
   await evaljs(`localStorage.removeItem("wm10.drive.peer"); location.reload(); true`);
   await sleep(1200);
+}
+
+/* ════ peer: two engines connected by address, with the form on each ══
+   Against waymark10.peer-dev's east (BASE's port + 2) and west (+ 3):
+   each has a public address and no peer. Three cases (ticket
+   c00f64b9): the form does not submit with mount and serve both off;
+   while west does not expect east, east's peer page says so and shows
+   the address to write there; and with the form on west as well, the
+   two pair with no code and east opens west's ticket list. */
+const EAST = process.env.EAST ||
+  BASE.replace(/:(\d+)$/, (_, p) => ":" + (Number(p) + 2));
+const WEST = process.env.WEST ||
+  BASE.replace(/:(\d+)$/, (_, p) => ":" + (Number(p) + 3));
+async function peerAddressStory() {
+  console.log("· two engines connected by address, with the form on each");
+  const person = {"x-waymark-principal": "colton", "accept": "application/json"};
+  const peersOn = async base =>
+    (await (await fetch(base + "/api/peers", {headers: person})).json()).data.items;
+  const signIn = async base => {
+    await send("Page.navigate", {url: base + "/api/-/ui"});
+    await sleep(1200);
+    await evaljs(`localStorage.setItem("wm10.principal", "colton"); location.reload(); true`);
+    await sleep(1200);
+  };
+  const dlg = `document.querySelector('dialog[data-surface="peer-connect"]')`;
+  const part = s => `${dlg}.querySelector('[data-surface="${s}"]')`;
+  const connectButton = `[...document.querySelectorAll("#view button")]
+    .find(b => b.textContent.trim() === "Connect to another engine")`;
+  const openForm = async () => {
+    await evaljs(`location.hash = "/api/peers"; true`);
+    await waitFor(`!!${connectButton}`, "the Connect button on the peer list", 8000,
+                  `(document.querySelector("#view") || document.body).innerText.slice(0, 400)`);
+    await evaljs(`${connectButton}.click(); true`);
+    await waitFor(`!!${dlg}`, "the Connect to another engine form");
+  };
+  const fill = ({url, name, mount, serve}) => evaljs(`(() => {
+    const set = (n, v) => { n.value = v; n.dispatchEvent(new Event("input", {bubbles: true})); };
+    const tick = (n, on) => { if (n.checked !== on) n.click(); };
+    set(${part("peer-connect.url")}, ${JSON.stringify(url)});
+    set(${part("peer-connect.name")}, ${JSON.stringify(name)});
+    tick(${part("peer-connect.mount")}, ${mount});
+    tick(${part("peer-connect.serve")}, ${serve});
+    return true; })()`);
+  const submit = async () => {
+    await evaljs(`${part("peer-connect.submit")}.click(); true`);
+    await waitFor(`!${dlg} && /^\\/api\\/peers\\/[^/?]+$/.test(location.hash.slice(1))`,
+                  "the new peer's page", 8000,
+                  `({hash: location.hash, refusal: ${dlg} && ${part("refusal")}.innerText})`);
+  };
+  const sentence = `((document.querySelector('[data-surface="peer-pairing.sentence"]') || {}).textContent || "")`;
+  /* the page is read again each second until the engines move it */
+  const until = async (pred, what) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < 30000) {
+      if (await evaljs(pred)) return;
+      await evaljs(`render(); true`);
+      await sleep(1000);
+    }
+    throw new Error("timed out waiting for " + what + ": " +
+      JSON.stringify(await evaljs(`({hash: location.hash, sentence: ${sentence},
+        text: (document.querySelector("#view") || document.body).innerText.slice(0, 600)})`)));
+  };
+
+  /* east: the form with both choices off does not submit */
+  await signIn(EAST);
+  await openForm();
+  await fill({url: WEST, name: "west", mount: false, serve: false});
+  await evaljs(`${part("peer-connect.submit")}.click(); true`);
+  await sleep(500);
+  ok("the form does not submit with mount and serve both off",
+     await evaljs(`!!${dlg} && ${part("peer-connect.submit")}.disabled &&
+                   /at least one/.test(${part("peer-connect.hint")}.textContent)`) &&
+     (await peersOn(EAST)).length === 0);
+  ok("the form asks for no code, and audience starts at owner",
+     await evaljs(`${part("peer-connect.code-path")}.style.display === "none" &&
+                   ${part("peer-connect.audience")}.value === "owner"`));
+  await shot("peer-connect-form");
+
+  /* east names west; west does not expect east yet */
+  await fill({url: WEST, name: "west", mount: true, serve: false});
+  await submit();
+  ok("the create shows no pairing code",
+     await evaljs(`!document.querySelector('dialog[data-surface="secret"]')`));
+  await until(`/does not expect this engine yet/.test(${sentence})`,
+              "east's page to say west does not expect it");
+  ok("while the other engine does not expect this one, the page says so and shows the address to write there",
+     await evaljs(`(() => {
+       const a = document.querySelector('[data-surface="peer-pairing.address"]');
+       return !!a && a.textContent.includes(${JSON.stringify(EAST)}) &&
+         !!a.querySelector('[data-surface="peer-pairing.copy"]'); })()`));
+  await shot("peer-address-waits");
+
+  /* west names east, serving read only: the two pair with no code */
+  await signIn(WEST);
+  await openForm();
+  await fill({url: EAST, name: "east", mount: false, serve: true});
+  ok("with serve on, read only is the first offer",
+     await evaljs(`${part("peer-connect.read-only")}.checked &&
+                   ${part("peer-connect.gets")}.style.display !== "none"`));
+  await submit();
+  await until(`/^Paired and connected/.test(${sentence})`, "west's page to say paired and connected");
+  ok("the page shows that the address was proven, and the two public keys",
+     await evaljs(`/proven/.test((document.querySelector('[data-surface="peer-pairing.proof"]') || {}).textContent || "") &&
+                   document.querySelectorAll('[data-surface="peer-pairing.keys"] .mono').length === 2 &&
+                   !document.querySelector('[data-surface="peer-pairing.address"]')`));
+  await shot("peer-address-paired");
+
+  /* east takes west's surface within a few seconds of the pairing (peer_dev
+     publishes each 2 s); the page reads its kinds when it loads, so it
+     loads after east's mount answers west's tickets */
+  {
+    const t0 = Date.now();
+    let last = null;
+    while (true) {
+      const r = await fetch(EAST + "/api/-/via/west/tickets", {headers: person});
+      if (r.ok) break;
+      last = {status: r.status, body: (await r.text()).slice(0, 300)};
+      if (Date.now() - t0 > 30000) {
+        const rows = async base => (await peersOn(base)).map(i => JSON.stringify(i).slice(0, 800));
+        throw new Error("timed out waiting for east's mount of west: " +
+          JSON.stringify({last, east: await rows(EAST), west: await rows(WEST)}));
+      }
+      await sleep(1000);
+    }
+  }
+  /* east opens west's ticket list through the mount */
+  await signIn(EAST);
+  await evaljs(`location.hash = "/api/-/via/west/tickets"; true`);
+  await until(`((document.querySelector("#view") || {}).innerText || "").includes("Water the west garden")`,
+              "west's ticket list on east");
+  ok("a person connects two engines with the form on each, with no code, and opens a remote list page", true);
+  await shot("peer-address-remote-list");
 }
 
 /* ════ peer: a remote ticket moved through the UI, read off the peer ══
@@ -5311,7 +5446,7 @@ else if (MODE === "invitation") await invitationStory();
 else if (MODE === "guided") await guidedStory();
 else if (MODE === "later") await laterStory();
 else if (MODE === "quest-phone") await questPhoneStory();
-else if (MODE === "peer") await peerRemoteStory();
+else if (MODE === "peer") { await peerRemoteStory(); await peerAddressStory(); }
 else await mealplanStory();
 
 console.log(`\nUI drive (${MODE}): ${passed} checks passed` +

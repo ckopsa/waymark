@@ -15,8 +15,10 @@
             [waymark10.resource :as r]
             [waymark10.server.engine :as engine]
             [waymark10.server.invoke :as inv]
+            [waymark10.server.peering.address :as address]
             [waymark10.server.peering.remote :as remote]
             [waymark10.server.peers :as peers]
+            [waymark10.server.store :as store]
             [waymark10.server.store.memory :as memory]
             [waymark10.types :as t]))
 
@@ -55,6 +57,54 @@
   (let [g (:row (inv/create! eng :grant {:audience (:id p) :scope scope} {:principal sam}))]
     (inv/invoke! eng :grant (str (:id g)) :accept {} {:principal p})))
 
+(defn- address-engine!
+  "An engine at http://localhost:`port`, which is its public address
+  (pairing by address, R-1.30a): served there, and reachable there in
+  the JVM."
+  [port]
+  (let [url (str "http://localhost:" port)
+        eng (engine/engine {:storage (memory/storage) :resources [ticket]
+                            :peering {:public-url url}})]
+    (swap! peers/handlers assoc url (engine/handler eng))
+    (engine/start! eng port)
+    eng))
+
+(defn- live-serving
+  "The ids of the peer rows on `eng` that serve and are live."
+  [eng]
+  (let [st (:storage eng)]
+    (for [row (store/with-tx st #(store/query-rows st % :peer {} {:limit 50}))
+          :when (and (= "live" (some-> (:state row) name))
+                     (true? (get-in row [:data :serve])))]
+      (str (:id row)))))
+
+(defn start-address!
+  "Two engines with public addresses and no peer, for the drive to
+  connect with the form on each (ticket c00f64b9): east on `port`, west
+  on port + 1. West holds one ticket. Colton holds no grant on either:
+  a person with no grant is judged by role, the whole engine here, so
+  the form shows on each and west's serve is within what Colton holds
+  (a grant would narrow Colton to it and hide the create). Each 2 s,
+  each engine says its hellos and publishes its
+  surface to each live peer it serves; publish! sends only when the
+  other engine has not yet taken that surface, so a push refused while
+  the other side was not yet live is sent again."
+  [port]
+  (let [east (address-engine! port)
+        west (address-engine! (inc port))]
+    (inv/create! west :ticket {:title "Water the west garden"} {:principal colton})
+    (future
+      (while true
+        (Thread/sleep 2000)
+        (doseq [eng [east west]]
+          (try (address/greet-each! eng)
+               (doseq [id (live-serving eng)]
+                 (remote/publish! eng id))
+               (catch Exception e (println "address:" (ex-message e)))))))
+    (println (str "east engine: http://localhost:" port "/api/-/ui"))
+    (println (str "west engine: http://localhost:" (inc port) "/api/-/ui"))
+    [east west]))
+
 (defn start!
   "Pair the two engines, seed the laptop's tickets and serve both:
   the hosted engine on `port`, the laptop on port + 1. A hello every
@@ -84,6 +134,7 @@
              :scrap (seed! "Drop the old router")}]
     (inv/invoke! laptop :peer lid :approve {} {:principal colton})
     (remote/publish! laptop lid)
+    (start-address! (+ port 2))
     (http/run-server (engine/handler laptop) {:port (inc port) :legacy-return-value? false})
     (engine/start! hosted port)
     (future

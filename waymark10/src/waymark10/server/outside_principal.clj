@@ -48,6 +48,7 @@
             [waymark10.resource :refer [defhandler]]
             [waymark10.server.grants :as grants]
             [waymark10.server.roles :as roles]
+            [waymark10.server.scope :as wscope]
             [waymark10.types :as t]))
 
 (set! *warn-on-reflection* true)
@@ -299,6 +300,16 @@
         held)
       held)))
 
+(defn- every-kind-written-out
+  "`scope` with each `*` entry written out as one read-only entry per
+  kind it reads, off the ctx's registry, so a serve bound judges a `*`
+  entry kind by kind (R-10.8): a read-only `*` is within an owner who
+  sees every kind by role. `scope` as it was for a ctx with no registry."
+  [ctx scope]
+  (if-some [rdefs (:rdefs ctx)]
+    (wscope/expand-every-kind (rdefs) scope)
+    scope))
+
 (defn within-the-person?
   "Is the row's scope `field` within what person `pid` holds, read as
   `serve-scope-within-owner` reads an approver (R-10.8)? A peer paired by
@@ -308,7 +319,8 @@
   [row field pid ctx]
   (let [ctx (assoc ctx :principal (t/principal {:id pid :display pid}))]
     (if-some [held (serve-bound (distinct (keep identity [pid (member-id (:principal ctx) ctx)])) ctx)]
-      (nil? (scope-beyond (get-in row [:data field]) held))
+      (nil? (scope-beyond (every-kind-written-out ctx (get-in row [:data field]))
+                          (mapv #(every-kind-written-out ctx %) held)))
       true)))
 
 (defn manager-person?
@@ -400,7 +412,8 @@
                                     ;; standing grant on their member id
                                     (if-some [held (serve-bound (distinct (keep identity [me (member-id (:principal ctx) ctx)]))
                                                                 ctx)]
-                                      (if-some [beyond (scope-beyond (get-in row [:data field]) held)]
+                                      (if-some [beyond (scope-beyond (every-kind-written-out ctx (get-in row [:data field]))
+                                                                     (mapv #(every-kind-written-out ctx %) held))]
                                         (t/deny {:evidence {:beyond (mapv :kind beyond)}})
                                         (t/allow))
                                       (t/allow)))))

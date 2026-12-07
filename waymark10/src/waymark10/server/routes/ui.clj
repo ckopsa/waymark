@@ -248,6 +248,50 @@
     :is "The tracker's ⋯ menu; the quest's own actions inside it are door:<action>."}
    {:name "quest.go"
     :is "The Go button of the next step on a quest's own page."}
+   {:name "peer-connect"
+    :is "The Connect to another engine dialog, a peer's create."}
+   {:name "peer-connect.url"
+    :is "The other engine's address."}
+   {:name "peer-connect.name"
+    :is "The peer's name, which follows the address until written."}
+   {:name "peer-connect.mount"
+    :is "The Use its kinds and powers here box."}
+   {:name "peer-connect.serve"
+    :is "The Let it use kinds of this engine box."}
+   {:name "peer-connect.gets"
+    :is "What the other engine gets here, with serve on."}
+   {:name "peer-connect.read-only"
+    :is "The Read only choice of what it gets."}
+   {:name "peer-connect.chosen"
+    :is "The choice to name the kinds and what it may do."}
+   {:name "peer-connect.audience"
+    :is "Who the peer is for: its owner, or every member."}
+   {:name "peer-connect.no-address"
+    :is "The link to the code path, for an engine with no public address."}
+   {:name "peer-connect.code-path"
+    :is "The code path's field."}
+   {:name "peer-connect.code"
+    :is "The pairing code the other engine showed."}
+   {:name "peer-connect.hint"
+    :is "The line that says what the form still needs."}
+   {:name "peer-connect.submit"
+    :is "The dialog's Connect button."}
+   {:name "peer-connect.cancel"
+    :is "The dialog's Cancel button."}
+   {:name "peer-pairing"
+    :is "The panel on a peer's page that says where its pairing is."}
+   {:name "peer-pairing.sentence"
+    :is "The pairing's sentence; data-paired says yes or no."}
+   {:name "peer-pairing.address"
+    :is "This engine's address, to write on the other engine."}
+   {:name "peer-pairing.copy"
+    :is "The button that copies that address."}
+   {:name "peer-pairing.proof"
+    :is "How the pairing was proven."}
+   {:name "peer-pairing.keys"
+    :is "The two public keys."}
+   {:name "peer-proposal"
+    :is "An agent's held proposal of a peer, in words."}
    {:name "caption"
     :is "The caption band of a replay."}
    {:name "refusal"
