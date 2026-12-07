@@ -30,6 +30,13 @@
   signed by the new one. The other engine keeps the old key 24 hours.
   No person on the other engine takes a step.
 
+  PAIRING BY ADDRESS (R-1.28, R-1.30a to R-1.30c). When this engine has
+  a public address and the create names `url` and no code, no code is
+  shown: the row says hello to that url each minute for 24 hours
+  (`greet_until`, peering/address.clj), and the two engines prove their
+  keys to each other there. The hidden door `admitted` then makes the
+  serve grant with no approve, for the person whose create stood for it.
+
   The routes are routes/peers.clj; their signature check is the relay's
   made general (routes/relays.clj `verify!`, R-2.1). A door that dials
   dials only with a write ctx: a rehearsal sends nothing."
@@ -120,6 +127,39 @@
   WAYMARK10_PUBLIC_URL setting. Without it a code carries no url, and the
   other engine's person writes `url` beside it."
   (delay (some-> (System/getenv "WAYMARK10_PUBLIC_URL") str/trim not-empty)))
+
+(defn public-url-of
+  "This engine's own address, for `m` an engine or a ctx: the :peering
+  option's :public-url (two engines in one JVM, the tests), else
+  WAYMARK10_PUBLIC_URL. nil when it has none: it pairs by code only."
+  [m]
+  (or (some-> (get-in m [:peering :public-url]) str str/trim not-empty)
+      @own-url))
+
+(defn address-of
+  "The scheme, host and port of url `u` as one string, the port spelled
+  out: what two addresses are compared by (R-1.30a). nil when `u` is not
+  one."
+  [u]
+  (try
+    (let [uri (URI. (str/trim (str u)))
+          scheme (some-> (.getScheme uri) str/lower-case)
+          host (some-> (.getHost uri) str/lower-case)
+          port (let [p (.getPort uri)]
+                 (if (neg? p) (case scheme "https" 443 "http" 80 -1) p))]
+      (when (and scheme host (pos? (long port)))
+        (str scheme "://" host ":" port)))
+    (catch Exception _ nil)))
+
+(defn same-address?
+  "Do urls `a` and `b` name one address: scheme, host and port?"
+  [a b]
+  (let [x (address-of a)]
+    (boolean (and x (= x (address-of b))))))
+
+(def greet-hours
+  "How long a row that pairs by address says hello before it stops."
+  24)
 
 (defn pairing-code
   "One base64url string: {v, url, peer, key, nonce, expires}."
@@ -363,7 +403,7 @@
   [row ctx]
   (let [expires (str (.plus (now-of ctx) (Duration/ofMinutes code-minutes)))
         n (nonce)
-        code (pairing-code {:url @own-url :peer (str (:id row))
+        code (pairing-code {:url (public-url-of ctx) :peer (str (:id row))
                             :key (get-in row [:data :own_public_key])
                             :nonce n :expires expires})]
     (-> (update row :data assoc
@@ -420,8 +460,23 @@
             row (update row :data assoc
                         :own_key (keep-key! ctx row kp)
                         :own_public_key (raw-public kp))]
-        (if-not code
+        (cond
+          ;; R-1.30a: both engines have an address, and the person wrote
+          ;; the other's; the hellos of peering/address pair the two
+          (and (nil? code)
+               (some-> (get-in row [:data :url]) str str/trim not-empty)
+               (public-url-of ctx))
+          (update row :data assoc
+                  :greet_until (str (.plus (now-of ctx) (Duration/ofHours greet-hours)))
+                  :refused (str "This engine says hello to " (get-in row [:data :url])
+                                " within a minute, and each minute for " greet-hours
+                                " hours, until that engine answers; a person there makes a peer with the url "
+                                (public-url-of ctx) "."))
+
+          (nil? code)
           (with-code row ctx)
+
+          :else
           (let [row (take-code row code)
                 resp (tell-the-key! row code (.getPrivate kp))]
             (if (ok? resp)
@@ -444,8 +499,51 @@
                             (why resp) "); it learns it from this engine's first signed request.")))))
 
 (defhandler take-the-pairing [row inp ctx]
-  (-> (update row :data merge (select-keys inp [:peer_public_key :remote_id]))
+  (-> (update row :data merge (select-keys inp [:peer_public_key :remote_id :paired_by]))
       (paired ctx)))
+
+(defn approver-of
+  "The person whose create stands for the approve of a row paired by
+  address (R-1.30c): who allowed an agent's proposal, else its owner."
+  [row]
+  (let [d (:data row)]
+    (or (some-> (:allowed_by d) str not-empty)
+        (some-> (:owner d) str not-empty))))
+
+(g/defguard an-address-pairing-is-its-approve
+  {:reads [:principal :grant :member :domain]
+   :hide true
+   :explain "The engine makes the serve grant of a peer paired by address with serve on, for the person whose create stood for the approve and within what that person holds (R-1.30c). A peer with the audience engine that a person who is not a manager made, and a restate that widened serve_scope, wait for an approve."}
+  [row _inp ctx]
+  (let [d (:data row)
+        person (approver-of row)]
+    (if (and (= :system (get-in ctx [:principal :type]))
+             (= "address" (some-> (:paired_by d) str))
+             (true? (:serve d))
+             (empty? (:widened_by d))
+             (some? person)
+             (if (= "engine" (some-> (:audience d) name))
+               (op/manager-person? person ctx)
+               (op/within-the-person? row :serve_scope person ctx)))
+      (t/allow)
+      (t/deny))))
+
+(defhandler admit-by-address [row _inp ctx]
+  ;; R-1.30c: the grant approve would make, offered and accepted by the
+  ;; engine (a handler never writes as a person), and stamped with the
+  ;; person whose create stood for the approve
+  (if-not (:create ctx)
+    row
+    (let [d (:data row)
+          person (approver-of row)
+          wanted (not-empty (:serve_scope d))
+          res ((:create ctx) :grant
+               (cond-> {:audience (op/principal-id principal-prefix row)}
+                 wanted (assoc :scope (grants/merge-scope wanted)))
+               {:as engine-actor})
+          gid (str (get-in res [:row :id]))]
+      ((:invoke ctx) :grant gid :accept {} {:as engine-actor})
+      (update row :data assoc :serve_grant gid :approved_by person :widened_by nil))))
 
 (def previous-key-hours
   "How long the key a rotate replaced is still accepted."
@@ -717,7 +815,7 @@
   [:pairing_code {:optional true
                   :x-display {:raw true
                               :label "Pairing code"
-                              :help "The code the other engine showed. Leave it empty, and this engine shows its own for the other engine."}}
+                              :help "The code the other engine showed. Leave it empty with a url, and an engine with a public address pairs by address with no code; else this engine shows its own code for the other engine."}}
    [:maybe [:string {:max 2000}]]])
 
 (def ^:private engine-fields
@@ -753,6 +851,10 @@
    (engine-written :remote_id "Its row there" "The id of the row the other engine holds for this one."
                    [:maybe [:string {:max 200}]])
    (engine-written :paired_at "Paired" "When the pairing completed." [:maybe :waymark/instant])
+   (engine-written :paired_by "Paired by" "address when the two engines proved their keys at the urls their persons wrote (R-1.30a); empty for a pairing by code."
+                   [:maybe [:enum "address"]])
+   (engine-written :greet_until "Says hello until" "When a row that pairs by address stops saying hello, 24 hours after its create."
+                   [:maybe :waymark/instant])
    (engine-written :rotated_at "Rotated" "When this engine's key was last rotated." [:maybe :waymark/instant])
    (engine-written :seen_at "Last seen" "When the other engine last made a valid signed request here, or answered one of this engine's."
                    [:maybe :waymark/instant])
@@ -887,13 +989,23 @@
     {:from #{:proposed :live :paused} :to :same
      :input [:map
              [:peer_public_key [:string {:min 1 :max 200}]]
-             [:remote_id {:optional true} [:maybe [:string {:max 200}]]]]
+             [:remote_id {:optional true} [:maybe [:string {:max 200}]]]
+             [:paired_by {:optional true} [:maybe [:enum "address"]]]]
      :waives #{:edit-shape}
      :guards [the-engine-writes-the-pairing]
      :safety {:idempotent true :reversible false :confirm false
               :one-way "The other engine proved its key; a new pairing replaces it."}
      :handler take-the-pairing
      :display {:label "Paired"}}
+
+    :admitted
+    {:from #{:proposed} :to :live
+     :guards [the-engine-writes-the-pairing an-address-pairing-is-its-approve]
+     ;; idempotent: it leaves `proposed` only, so a retry lands once
+     :safety {:idempotent true :reversible false :confirm false
+              :one-way "The engine made the serve grant the person's create stood for; the way back is pause, or retire."}
+     :handler admit-by-address
+     :display {:label "Admitted"}}
 
     :rekeyed
     {:from #{:live :paused} :to :same
@@ -917,7 +1029,8 @@
      :handler take-the-surface
      :display {:label "Published"}}}
    :deviations
-   ["R-1.31 says engine A tries a rotate again while engine B is away, and records `refused` after 7 days. The rotate refuses at once instead, and the old key still signs."]})
+   ["R-1.31 says engine A tries a rotate again while engine B is away, and records `refused` after 7 days. The rotate refuses at once instead, and the old key still signs."
+    "R-1.30a says the first hello goes when the row is made. It goes on the engine's next minute tick, within 60 seconds, because the create's row is not written until the create returns."]})
 
 ;; ── reading and stamping ───────────────────────────────────────────────
 
@@ -944,6 +1057,20 @@
                                (assoc (:data row) :seen_at (str now))
                                (:next-flip-at row))
               true)))))))
+
+(defn refused!
+  "Write `sentence` in peer `id`'s `refused` when it says something new:
+  a stamp, as `seen_at` is. → true when it wrote."
+  [eng id sentence]
+  (let [st (:storage eng)]
+    (store/with-tx st
+      (fn [tx]
+        (when-some [row (store/load-row st tx :peer (str id) {:for-update true})]
+          (when-not (= sentence (get-in row [:data :refused]))
+            (store/maintain! :stamp st tx :peer (str id)
+                             (assoc (:data row) :refused sentence)
+                             (:next-flip-at row))
+            true))))))
 
 (defonce dark
   ;; peer id → #{tool …}: the dark doors its last hello named (R-4.12),

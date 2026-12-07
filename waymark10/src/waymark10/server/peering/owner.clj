@@ -120,6 +120,19 @@
     (when-some [e (published find-rows k)]
       (into #{} (map text) (:actions e)))))
 
+(defn create-verbs
+  "R-5.9: the doors a POST to a remote kind's collection may be, read
+  off its published `entry`: the kind's create verb, `create` unless
+  the entry names another."
+  [entry]
+  (or (seq (keep #(some-> % text not-empty) (:create entry))) ["create"]))
+
+(defn door-named?
+  "R-5.1: visibility `vis` names `door` on remote kind `full`. A caller
+  with no grant is judged by the owner rule alone."
+  [vis full door]
+  (or (nil? vis) (contains? (get-in (:surface vis) [full :actions]) door)))
+
 (defn actions-of
   "The action names a scope entry on kind `k` may name: a remote kind's
   as its peer publishes them (R-8.1), a local kind's from `names-of`."
