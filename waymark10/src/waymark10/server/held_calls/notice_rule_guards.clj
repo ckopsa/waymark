@@ -57,8 +57,8 @@
     (t/allow)))
 
 (g/defguard hears-no-kind-of-a-peer
-  {:judges [:on]
-   :reads []
+  ;; no :judges: it reads the token's shape, not a vocabulary a picker could list
+  {:reads []
    :vars [:kind]
    :open "A notifier hears this engine's own transitions; a notifier on the peer's engine hears that engine's (docs/spec-peering.md R-14.35)."
    :explain "{kind} is a kind of a peer, and a notifier does not take a kind of a peer in this version: it hears this engine's transitions only."}

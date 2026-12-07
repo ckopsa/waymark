@@ -117,8 +117,8 @@
   (if (system? ctx) (t/allow) (t/deny)))
 
 (g/defguard a-job-takes-no-kind-of-a-peer
-  {:judges [:kind]
-   :reads []
+  ;; no :judges: it reads the token's shape, not a vocabulary a picker could list
+  {:reads []
    :vars [:kind]
    :explain "{kind} is a kind of a peer, and a job does not take a kind of a peer in this version: a call on a peer's kind runs on the peer's engine."
    :open "Name a kind this engine serves; a bulk call on a peer's kind is forwarded whole, never deferred here (docs/spec-peering.md R-14.35)."}
