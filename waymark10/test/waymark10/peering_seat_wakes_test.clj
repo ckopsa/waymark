@@ -246,3 +246,22 @@
       (testing "its wake names the row that changed in the gap (R-14.9)"
         (is (= {"laptop~ticket" [tid]} (:ids t)) (pr-str t))
         (is (= [tid] (get-in (wire/read-json (wakes-text/wake-text t)) [:ids (keyword "laptop~ticket")])))))))
+
+(defn- hidden-from-the-seat [direct?]
+  (let [{:keys [hosted laptop lid tid] :as m} (paired direct?)
+        seat (seat! hosted remote-close)]
+    ;; Colton, who holds the seat, may read only the open tickets
+    (inv/invoke! laptop :peer lid :restate
+                 {:narrowings [{:caller "colton"
+                                :scope [{:kind "ticket" :actions ["close"] :filter {:state "open"}}]}]}
+                 {:principal colton})
+    (subscribe! hosted seat)
+    (start! m)
+    (testing "a seat whose member's narrowing hides the row is not woken (R-14.5, R-14.32)"
+      (is (= [] (marks-of #(do (close! laptop tid) (pull! m))))))))
+
+(deftest a-seat-is-not-woken-for-a-row-its-member-may-not-read-in-direct-mode
+  (hidden-from-the-seat true))
+
+(deftest a-seat-is-not-woken-for-a-row-its-member-may-not-read-in-poll-mode
+  (hidden-from-the-seat false))

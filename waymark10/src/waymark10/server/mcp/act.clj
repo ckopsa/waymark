@@ -18,6 +18,7 @@
             [waymark10.server.mcp.wire :as mcp-wire]
             [waymark10.server.members :as members]
             [waymark10.server.peering.fanout :as fanout]
+            [waymark10.server.peering.owner :as owner]
             [waymark10.server.presence :as presence]
             [waymark10.server.problems :as p]
             [waymark10.server.render :as render]
@@ -724,7 +725,7 @@
         ;; a refusal, or a rehearsal's verdict: the door's own words
         (pass-through resp)))))
 
-(defn invoke
+(defn- invoke-here
   "Read the row, then move it.
 
   The read is not overhead: it is what makes concealment honest (a row
@@ -748,7 +749,6 @@
                   (assoc session :why why)
                   session)
         rdef (rdef-of eng kind)
-        _ (mcp-wire/local-only! rdef "waymark_invoke")
         aname (or (declared-action rdef action)
                   (inv/door-name rdef (keyword action)))
         ;; an aliased name is read as its new door here, and posted
@@ -931,6 +931,130 @@
                  #(when (row-doc? %)
                     (invoke-summary aname (verbatim-json env-resp) %)))))))))))
 
+;; ── waymark_invoke on a peer's kind (R-5.9) ──────────────────────────
+
+(defn- remote-creates
+  "The create doors of peer's kind `rdef` as its peer publishes them,
+  {door-name href}: the kind's create verb at its collection, and each
+  extra create door at its own route."
+  [eng rdef]
+  (let [coll (mcp-wire/collection-href rdef)
+        entry (owner/published (owner/finder eng) (name (:kind rdef)))]
+    (into (into {} (map (fn [v] [v coll])) (owner/create-verbs entry))
+          (keep (fn [d] (when-some [a (some-> (:action d) str not-empty)]
+                          [a (str coll "/-/" a)])))
+          (:creates entry))))
+
+(defn- remote-answer
+  "The mount's answer to a write: held on the other engine (a door that
+  waits for a person there), it passes through as held with the peer
+  named; else `answer`'s."
+  [rdef resp return project]
+  (let [d (when (= 202 (:status resp)) (body-json resp))]
+    (if (true? (:held d))
+      (value-result (assoc d :peer (str (:remote rdef))))
+      (answer resp return project))))
+
+(defn- remote-invoke
+  "waymark_invoke on a peer's kind (R-5.9). The call goes through the
+  mount as the HTTP route's does: the attempt key, who it is for and
+  why ride it, and the other engine judges it under its serve grant.
+  The owner rule and the local grant judge first: a door the grant does
+  not name on the remote kind is refused here, and no call goes out. A
+  confirm door is refused until `acknowledge` is the sentence the
+  remote row states, and the sentence then rides as waymark-confirm; a
+  create's sentence is filled from its input over there, so the other
+  engine's refusal names it. `dry_run` crosses as a rehearsal. Bulk and
+  `at` are not built for a peer's kind, and say so."
+  [eng call session rdef {:keys [id ids items where action input dry_run acknowledge
+                                 acknowledge_warnings if_version at] :as args}]
+  (let [return (return-of args)
+        session (if-some [why (some-> (:why args) str str/trim not-empty)]
+                  (assoc session :why why)
+                  session)
+        full (name (:kind rdef))
+        vis (:visibility session)
+        aname (keyword (str action))
+        as-id (some-> (:as args) str not-empty)
+        post (fn [href headers]
+               (call (assoc (request session :post href
+                                     {:body (or input {})
+                                      :query (when dry_run "dry_run=1")
+                                      :headers (cond-> headers
+                                                 (some? acknowledge)
+                                                 (assoc "waymark-confirm" (str acknowledge))
+                                                 (some? if_version)
+                                                 (assoc "if-match" (str if_version))
+                                                 ;; the mount refuses it: `as` does
+                                                 ;; not cross (R-5.5)
+                                                 as-id (assoc "x-waymark-as" as-id))})
+                            :waymark10/sitting
+                            (bound-sitting eng (:mcp-session-id session)))))]
+    (cond
+      (some? at)
+      (refusal (p/problem :invalid-arguments 422 "Not on a peer's kind"
+                          {:detail (str "`at` on " full " is not built yet: a call on a "
+                                        "peer's kind is made now. Call it without `at`, "
+                                        "at the time you want it made.")}))
+
+      (or ids items where)
+      (refusal (p/problem :invalid-arguments 422 "Not on a peer's kind"
+                          {:detail (str "`ids`, `items` and `where` on " full " are not "
+                                        "built yet: move one row a call, with `id`.")}))
+
+      (nil? id)
+      (let [doors (remote-creates eng rdef)
+            href (some (fn [[d h]] (when (= (p/wire-key aname) (p/wire-key (keyword d))) h))
+                       doors)]
+        (if-not href
+          (refusal (p/problem :no-such-action 404 "Not found"
+                              {:detail (str "No id was given, so this is a create — but "
+                                            full " creates with " (pr-str (vec (keys doors)))
+                                            ", not " (pr-str (str action)) ".")}))
+          (remote-answer rdef
+                         (post href (invoke-headers session false nil acknowledge_warnings))
+                         return
+                         #(when (row-doc? %) (invoke-summary aname nil %)))))
+
+      :else
+      (let [self (str (mcp-wire/collection-href rdef) "/" id)
+            env-resp (call (request session :get self {}))]
+        (if-not (<= 200 (:status env-resp 500) 299)
+          ;; concealed, gone, away, or never there — the mount's own answer
+          (pass-through env-resp)
+          (let [env (body-json env-resp)
+                entry (get-in env [:actions (wire-action aname)])
+                door (p/wire-key aname)
+                sentence (consequence-of entry)
+                etag (or (get-in env-resp [:headers "ETag"])
+                         (get-in env-resp [:headers "etag"]))]
+            (cond
+              (not (or (owner/door-named? vis full door)
+                       (owner/door-named? vis full (str action))))
+              (refusal (p/no-such-action full door))
+
+              (and (get-in entry [:safety :confirm]) (not= acknowledge sentence))
+              (refusal (confirm-refusal aname sentence acknowledge))
+
+              :else
+              (remote-answer rdef
+                             (post (or (:href entry) (str self "/-/" door))
+                                   (invoke-headers session
+                                                   (boolean (get-in entry [:safety :fence]))
+                                                   etag acknowledge_warnings))
+                             return
+                             #(when (row-doc? %)
+                                (invoke-summary aname (verbatim-json env-resp) %))))))))))
+
+(defn invoke
+  "waymark_invoke: `invoke-here` on a kind of this engine, and
+  `remote-invoke` through the mount on a peer's (R-5.9)."
+  [eng call session {:keys [kind] :as args}]
+  (let [rdef (rdef-of eng kind)]
+    (if (:remote rdef)
+      (remote-invoke eng call session rdef args)
+      (invoke-here eng call session args))))
+
 ;; ── waymark_pursue (GRAIL 3/3): a goal in one call ──────────────────
 
 (defn- door-session
@@ -1034,10 +1158,12 @@
   envelope and its keys pass through as the route spelled them."
   [eng call session {:keys [kind id action input choices max_depth dry_run]}]
   (let [rdef (rdef-of eng kind)
-        _ (mcp-wire/local-only! rdef "waymark_pursue")
         aname (or (declared-action rdef action) (keyword action))
         cs (pursue-session eng call session)
-        start (client/get-doc cs (cond-> (str "/api/" (:plural rdef))
+        ;; a peer's kind starts at the mount (R-5.9): its refusals' remedies
+        ;; come back rewritten, and one the local grant does not name is
+        ;; refused there before anything goes out
+        start (client/get-doc cs (cond-> (mcp-wire/collection-href rdef)
                                    id (str "/" id)))]
     (if-not (client/doc? start)
       ;; concealed, gone, or never here — the engine's own refusal

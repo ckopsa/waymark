@@ -1,0 +1,291 @@
+(ns waymark10.peers-address-test
+  "Pairing by address (docs/spec-peering.md R-1.30a to R-1.30c): engines
+  in one JVM, each with its own public address (the :peering option's
+  :public-url) and reachable there through `peers/handlers`. A person on
+  each writes the url of the other, and no code is used."
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [waymark10.resource :as r]
+            [waymark10.server.engine :as engine]
+            [waymark10.server.invoke :as inv]
+            [waymark10.server.members :as members]
+            [waymark10.server.peering.address :as address]
+            [waymark10.server.peering.remote :as remote]
+            [waymark10.server.peers :as peers]
+            [waymark10.server.roles :as roles]
+            [waymark10.server.store :as store]
+            [waymark10.server.store.memory :as memory]
+            [waymark10.test.db]
+            [waymark10.types :as t]
+            [waymark10.wire :as wire])
+  (:import (java.security KeyPair)
+           (java.time Instant)))
+
+(def ^:private colton (t/principal {:id "colton" :display "Colton"}))
+
+(def ^:private sam (t/principal {:id "sam" :display "Sam"}))
+
+(def ^:private scope [{:kind "ticket" :actions ["close"]}])
+
+(def ^:private ticket
+  (r/resource
+   {:kind :ticket
+    :plural "tickets"
+    :states [:open :closed]
+    :initial :open
+    :terminal #{:closed}
+    :summary "{data.title} · {state}"
+    :schema [:map [:title [:string {:min 1 :max 60}]]]
+    :filterable {:state #{:eq :in}}
+    :actions
+    {:close {:from #{:open} :to :closed
+             :safety {:idempotent true :reversible false :confirm false
+                      :one-way "Closing is acknowledged."}
+             :display {:label "Close" :order 1 :description "Close this ticket"}}}}))
+
+(def ^:private counter (atom 0))
+
+(defn- engine-at
+  "A fresh engine, reachable at its own url; that url is its public
+  address unless `addressed?` is false."
+  ([] (engine-at true))
+  ([addressed?]
+   (let [url (str "http://localhost:" (+ 8460 (swap! counter inc)))
+         eng (engine/engine (cond-> {:storage (memory/storage) :resources [ticket]}
+                              addressed? (assoc :peering {:public-url url})))
+         h (engine/handler eng)]
+     (swap! peers/handlers assoc url h)
+     {:eng eng :url url :handler h})))
+
+(defn- grant!
+  "A live grant of `scope` on `eng` for `p`: the owner's bound (R-10.8)."
+  [eng p scope]
+  (let [g (:row (inv/create! eng :grant {:audience (:id p) :scope scope} {:principal sam}))]
+    (inv/invoke! eng :grant (str (:id g)) :accept {} {:principal p})))
+
+(defn- member! [eng id data]
+  (inv/create! eng :member (merge {:display id :actor_type "human"} data)
+               {:principal members/registrar :id id}))
+
+(defn- row-of [eng id]
+  (peers/peer-row eng (str id)))
+
+(defn- state-of [eng id]
+  (some-> (:state (row-of eng id)) name))
+
+(defn- refused-of [eng id]
+  (str (get-in (row-of eng id) [:data :refused])))
+
+(defn- peer-rows [eng]
+  (let [st (:storage eng)]
+    (vec (store/with-tx st #(store/query-rows st % :peer {} {:limit 50})))))
+
+(defn- hosted-peer!
+  "Colton's peer `name` at `url` on `eng`: it mounts and does not serve. → its id."
+  ([eng url] (hosted-peer! eng url "laptop"))
+  ([eng url nm]
+   (str (:id (:row (inv/create! eng :peer {:name nm :url url :mount true :serve false}
+                                {:principal colton}))))))
+
+(defn- laptop-peer!
+  "Colton's peer `hosted` at `url` on `eng`, serving `scope` → the create's answer."
+  ([eng url] (laptop-peer! eng url {}))
+  ([eng url more]
+   (inv/create! eng :peer (merge {:name "hosted" :url url :mount false :serve true :serve_scope scope} more)
+                {:principal colton})))
+
+(defn- calls-to!
+  "Record the path of each call that reaches the engine at `url`."
+  [url]
+  (let [seen (atom [])
+        h (get @peers/handlers url)]
+    (swap! peers/handlers assoc url (fn [req] (swap! seen conj (:uri req)) (h req)))
+    seen))
+
+(defn- greet-raw
+  "POST `doc` to `handler`'s greet, from `source` → {:status :body}."
+  ([handler doc] (greet-raw handler doc "198.51.100.7"))
+  ([handler doc source]
+   (let [resp (handler {:request-method :post :uri "/api/-/peers/greet"
+                        :headers {"content-type" "application/json" "accept" "application/json"}
+                        :remote-addr source
+                        :body (wire/write-json doc)})
+         b (:body resp)]
+     {:status (:status resp)
+      :body (try (wire/read-json (if (string? b) b (slurp b))) (catch Exception _ nil))})))
+
+(defn- forged-hello
+  "A hello signed by a key of its own, that claims `address` and row `peer`."
+  [address peer]
+  (let [^KeyPair kp (peers/new-key-pair)
+        pub (peers/raw-public kp)
+        n "a-nonce-of-the-test"]
+    {:address address :peer peer :public_key pub :nonce n
+     :signature (peers/sign (.getPrivate kp) (address/hello-text address peer pub n))}))
+
+(defn- stamp! [eng id k v]
+  (let [st (:storage eng)]
+    (store/with-tx st
+      (fn [tx]
+        (let [row (store/load-row st tx :peer (str id) {:for-update true})]
+          (store/maintain! :stamp st tx :peer (str id) (assoc (:data row) k v) (:next-flip-at row)))))))
+
+(defn- check-paired [hosted laptop hid lid]
+  (let [h (row-of hosted hid)
+        l (row-of laptop lid)]
+    (testing "each row holds the other's key and row, proved by address"
+      (is (= (get-in l [:data :own_public_key]) (get-in h [:data :peer_public_key])))
+      (is (= (get-in h [:data :own_public_key]) (get-in l [:data :peer_public_key])))
+      (is (= lid (get-in h [:data :remote_id])))
+      (is (= hid (get-in l [:data :remote_id])))
+      (is (= "address" (get-in h [:data :paired_by])))
+      (is (= "address" (get-in l [:data :paired_by])))
+      (is (some? (get-in l [:data :paired_at])))
+      (is (nil? (get-in l [:data :refused])))
+      (is (nil? (get-in h [:data :refused]))))
+    (testing "the link is connected"
+      (is (= "connected" (peers/link-of h (Instant/now))))
+      (is (= "connected" (peers/link-of l (Instant/now)))))
+    (testing "the serve grant is made with no approve, as the person who made the row (R-1.30c)"
+      (is (= "live" (state-of laptop lid)) (refused-of laptop lid))
+      (is (some? (get-in l [:data :serve_grant])))
+      (is (= "colton" (get-in l [:data :approved_by]))))
+    (testing "the mount lists the kinds"
+      (remote/publish! laptop lid)
+      (is (str/includes? (str (get-in (row-of hosted hid) [:data :surface])) "ticket")))))
+
+(deftest two-engines-pair-by-address-in-either-order
+  (testing "the hosted engine writes first, and the laptop's hello pairs the two"
+    (let [{hosted :eng hosted-url :url} (engine-at)
+          {laptop :eng laptop-url :url} (engine-at)
+          hid (hosted-peer! hosted laptop-url)
+          _ (grant! laptop colton scope)
+          res (laptop-peer! laptop hosted-url)
+          lid (str (:id (:row res)))]
+      (is (nil? (get-in res [:answer :pairing_code])) "no code is shown")
+      (is (= :proposed (:state (:row res))) "its serve part waits for the pairing")
+      (is (some? (get-in res [:row :data :greet_until])))
+      (is (= 200 (:status (address/greet! laptop lid))))
+      (check-paired hosted laptop hid lid)))
+  (testing "the laptop writes first; its hello waits, and the hosted engine's pairs the two"
+    (let [{hosted :eng hosted-url :url} (engine-at)
+          {laptop :eng laptop-url :url} (engine-at)
+          _ (grant! laptop colton scope)
+          lid (str (:id (:row (laptop-peer! laptop hosted-url))))]
+      (is (= 403 (:status (address/greet! laptop lid))))
+      (is (str/includes? (refused-of laptop lid) "does not expect this engine yet"))
+      (is (str/includes? (refused-of laptop lid) laptop-url) "it names the url to write there")
+      (let [hid (hosted-peer! hosted laptop-url)]
+        (is (= 200 (:status (address/greet! hosted hid))))
+        (check-paired hosted laptop hid lid)))))
+
+(deftest a-hello-no-row-expects-gets-the-one-refusal
+  (let [{b :eng b-url :url} (engine-at)
+        {a :eng a-url :url} (engine-at)
+        seen (calls-to! a-url)
+        aid (hosted-peer! a b-url)
+        first-answer (address/greet! a aid)]
+    (testing "no row expects it: the refusal, no row made, nothing stored, no call out"
+      (is (= 403 (:status first-answer)))
+      (is (= address/not-expected (get-in first-answer [:body :detail])))
+      (is (empty? (peer-rows b)))
+      (is (empty? @seen)))
+    (testing "two rows expect it: the same refusal, word for word"
+      (let [one (hosted-peer! b a-url "one")
+            two (hosted-peer! b a-url "two")
+            before (refused-of b one)
+            second-answer (address/greet! a aid)]
+        (is (= 403 (:status second-answer)))
+        (is (= (:body first-answer) (:body second-answer)))
+        (is (empty? @seen) "no proof call goes out")
+        (is (= before (refused-of b one)) "nothing is stored")
+        (is (nil? (get-in (row-of b one) [:data :peer_public_key])))
+        (is (nil? (get-in (row-of b two) [:data :peer_public_key])))))))
+
+(deftest a-hello-that-claims-a-third-engine-is-proved-there
+  (let [{b :eng bh :handler} (engine-at)
+        {c-url :url} (engine-at)
+        seen (calls-to! c-url)
+        rid (hosted-peer! b c-url "third")
+        resp (greet-raw bh (forged-hello (str c-url "/elsewhere") "a-row-of-another"))]
+    (is (= 409 (:status resp)))
+    (is (= ["/api/-/peers/proof"] @seen)
+        "the proof call goes to the url the row names, never the hello's address")
+    (is (nil? (get-in (row-of b rid) [:data :peer_public_key])) "no row is paired")
+    (is (nil? (get-in (row-of b rid) [:data :paired_at])))))
+
+(deftest a-proof-of-another-key-is-refused
+  (let [{a :eng a-url :url} (engine-at)
+        {b :eng b-url :url bh :handler} (engine-at)
+        aid (hosted-peer! a b-url)
+        bid (hosted-peer! b a-url "hosted")
+        resp (greet-raw bh (forged-hello a-url aid))]
+    (is (= 409 (:status resp)))
+    (is (str/includes? (refused-of b bid) "proved a key other than the one its hello gave"))
+    (is (nil? (get-in (row-of b bid) [:data :peer_public_key])))
+    (is (nil? (get-in (row-of a aid) [:data :peer_public_key])))))
+
+(deftest an-engine-with-no-public-address-pairs-by-code
+  (testing "a create there answers a code, and the pairing by code still passes"
+    (let [{hosted :eng hosted-url :url} (engine-at false)
+          {laptop :eng laptop-url :url} (engine-at false)
+          h (inv/create! hosted :peer {:name "laptop" :url laptop-url :mount true :serve false}
+                         {:principal colton})
+          code (get-in h [:answer :pairing_code])
+          hid (str (:id (:row h)))]
+      (is (string? code))
+      (is (nil? (get-in h [:row :data :greet_until])))
+      (let [l (:row (inv/create! laptop :peer {:name "hosted" :url hosted-url :pairing_code code
+                                               :mount false :serve false}
+                                 {:principal colton}))]
+        (is (= (get-in h [:row :data :own_public_key]) (get-in l [:data :peer_public_key])))
+        (is (= (get-in l [:data :own_public_key]) (get-in (row-of hosted hid) [:data :peer_public_key])))
+        (is (nil? (get-in l [:data :paired_by]))))))
+  (testing "an engine with an address answers a code for a create with no url"
+    (let [{eng :eng} (engine-at)
+          res (inv/create! eng :peer {:name "laptop" :mount true :serve false} {:principal colton})]
+      (is (string? (get-in res [:answer :pairing_code])))
+      (is (nil? (get-in res [:row :data :greet_until]))))))
+
+(deftest an-engine-wide-peer-a-non-manager-made-waits-for-the-approve
+  (let [{hosted :eng hosted-url :url} (engine-at)
+        {laptop :eng laptop-url :url} (engine-at)
+        as #(t/principal {:id % :display %})]
+    (member! laptop "colton" {:handle "colton"})
+    (roles/ensure-factory-roles! laptop)
+    (member! laptop "olive" {})
+    (let [d (:row (inv/create! laptop :domain {:name "factory"
+                                               :charter "The engine's own work."
+                                               :budget_usd_per_week 40M}
+                               {:principal (as "olive")}))]
+      (inv/invoke! laptop :domain (str (:id d)) :restate {:owner "olive"}
+                   {:principal (as "olive")
+                    :if-match (inv/etag :domain (str (:id d)) (:version d))}))
+    (let [hid (hosted-peer! hosted laptop-url)
+          lid (str (:id (:row (laptop-peer! laptop hosted-url {:audience "engine"}))))]
+      (is (= 200 (:status (address/greet! laptop lid))))
+      (let [l (row-of laptop lid)]
+        (is (= "address" (get-in l [:data :paired_by])) "the pairing completes")
+        (is (= hid (get-in l [:data :remote_id])))
+        (is (= "proposed" (state-of laptop lid)) "its serve part waits for the approve (R-10.9)")
+        (is (nil? (get-in l [:data :serve_grant])))
+        (is (nil? (get-in l [:data :approved_by])))))))
+
+(deftest a-row-not-paired-in-24-hours-says-so-and-says-hello-no-more
+  (let [{hosted-url :url} (engine-at)
+        {laptop :eng} (engine-at)
+        seen (calls-to! hosted-url)
+        lid (hosted-peer! laptop hosted-url)]
+    (stamp! laptop lid :greet_until (str (.minusSeconds (Instant/now) 60)))
+    (address/greet-each! laptop)
+    (is (str/includes? (refused-of laptop lid) "24 hours ended"))
+    (is (zero? (:status (address/greet! laptop lid))))
+    (is (empty? @seen) "no hello goes out")))
+
+(deftest the-rate-limit-refuses-the-hellos-above-it
+  (let [{bh :handler} (engine-at)
+        statuses (mapv (fn [_] (:status (greet-raw bh {} "203.0.113.9")))
+                       (range (inc address/per-source)))]
+    (is (every? #{403} (butlast statuses)) "each hello within the limit gets the one refusal")
+    (is (= 429 (peek statuses)) "the one above it is refused")
+    (is (= 403 (:status (greet-raw bh {} "203.0.113.10"))) "another address is counted apart")))
