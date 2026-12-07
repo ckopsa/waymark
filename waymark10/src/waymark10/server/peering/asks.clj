@@ -7,9 +7,10 @@
   B's answer to `wants_state` (and `refused`).
 
   On engine B, the ask is recorded in `asked_scope`. B never widens by
-  itself: an ask within `serve_scope` applies at once (`give_back`), and
-  a wider one is ONE held call of `peer.restate` for the owner of the
-  row. A new ask withdraws the held call of the one before; the hash of
+  itself beyond the ceiling a person wrote: an ask within `serve_scope`
+  applies at once (`give_back`), one within the ceiling too
+  (`give_itself`, R-1.18k), and a wider one is ONE held call of
+  `peer.restate` for the owner of the row. A new ask withdraws the held call of the one before; the hash of
   an ask a person refused makes no new one; 6 new asks an hour at most."
   (:require [clojure.string :as str]
             [waymark10.server.held-calls :as held]
@@ -182,6 +183,22 @@
     (peers/stamp! eng (:id row) {:ask_hold (some-> (:id h) str)})
     h))
 
+(defn- given-itself!
+  "Apply the ask `asked` of peer `id` by the engine door `give_itself`,
+  under the ceiling a person wrote; its log entry says so (R-1.18k).
+  → true, or nil when the door refuses, and the ask is held whole."
+  [eng id asked]
+  (let [d (:data (peers/peer-row eng id))
+        added (if (true? (:serve d)) (op/scope-beyond asked [(vec (:serve_scope d))]) asked)
+        on (let [s (str (:ceiling_at d))] (if (>= (count s) 10) (subs s 0 10) s))
+        said (str (or (some-> (:name d) str not-empty) "The other engine")
+                  " gave itself this scope under the ceiling that " (:ceiling_by d)
+                  " wrote on " on ": " (or (words added) (words asked)) ".")]
+    (try (inv/invoke! eng :peer (str id) :give_itself {:serve_scope asked}
+                      {:principal (assoc peers/engine-actor :why (subs said 0 (min 1000 (count said))))})
+         true
+         (catch clojure.lang.ExceptionInfo _ nil))))
+
 (defn take-ask!
   "The ask `msg` ({wants, hash}) of peer `id`'s engine at `now`
   (R-1.18d, R-1.18e) → {wants_state, wants_hash, refused?}. Throws the
@@ -212,6 +229,10 @@
                      (given? row asked) {:wants_state "given"}
 
                      (= h (:ask_refused d)) {:wants_state "refused" :refused refused-sentence}
+
+                     ;; R-1.18k: within the ceiling a person wrote, at once
+                     (and (peers/within-ceiling? row asked) (given-itself! eng id asked))
+                     {:wants_state "given"}
 
                      :else (do (hold! eng (peers/peer-row eng id) asked)
                                {:wants_state "waiting"}))))))

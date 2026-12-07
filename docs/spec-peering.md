@@ -613,7 +613,7 @@ The approval makes the grant. A wider scope sends the row back to
   on its next long poll with `wants_hash`, `wants_state` and
   `wants_refused`. The message is idempotent: the same hash two times
   changes nothing on B.
-- **R-1.18d** *Engine B records the ask, and never widens by itself.*
+- **R-1.18d** *Engine B records the ask, and never widens by itself beyond the ceiling that a person wrote.*
   B writes the list to the engine-written field `asked_scope` of its
   peer row, with `asked_at` and `asked_hash`. Then B compares the list
   with `serve_scope`:
@@ -624,7 +624,8 @@ The approval makes the grant. A wider scope sends the row back to
     narrower restate does (R-1.18). A peer can give back access with no
     tap. The log names the door and the engine actor. The state is
     `given`.
-  - *Wider in any part, or `serve` is off:* B changes nothing. B makes
+  - *Wider in any part, or `serve` is off, and not within the ceiling
+    (R-1.18k):* B changes nothing. B makes
     ONE `held_call` for the owner of its peer row, and writes its id to
     `ask_hold`. Its call is `peer.restate` of that row with
     `serve: true` and `serve_scope` = the asked list. Its `shown`
@@ -668,10 +669,54 @@ The approval makes the grant. A wider scope sends the row back to
   peer's publication, so `wants` takes names as typed, and B judges
   them (R-1.18e).
 - **R-1.18h** *What it does not change.* The approval is on engine B, by
-  B's person. Engine A cannot approve its own access, and a tap on A
+  B's person; a ceiling is that approval, given before (R-1.18i). Engine
+  A cannot approve its own access, and a tap on A
   never changes B. A local grant on a remote kind (R-8.1 to R-8.3) is a
   different thing and stays: `wants` says what B serves to A; a grant
   on A says which callers of A may use it.
+- **R-1.18i** *A person on B gives A a ceiling.* The peer row has
+  `ask_ceiling`, "What it may give itself": a list of scope entries,
+  each `kind` and `actions`, judged as `serve_scope` is
+  (`a-ceiling-reads-only`, `a-ceiling-gives-no-ask`,
+  `a-ceiling-names-real-kinds`). It rides the create and `restate`.
+  Absent or empty, there is no ceiling. The engine-written
+  `ask_ceiling_all` is on while a person has opened the ceiling whole
+  (R-1.18j). The engine-written `ceiling_by` and `ceiling_at` say who
+  wrote the ceiling and when: each create or `restate` that changes
+  `ask_ceiling`, and each `open_ceiling` or `close_ceiling`, writes
+  them. An agent's create is held for its person's tap, and the person
+  whose Allow ran it wrote its ceiling. `restate` holds
+  `a-person-holds-it`, so no agent writes a ceiling by restate, and no
+  peer moves a peer row, whatever its serve scope names (R-1.17e).
+- **R-1.18j** *Open and close.* `open_ceiling` (from `proposed`,
+  `live` or `paused`, to the same state) turns `ask_ceiling_all` on: the
+  ceiling is then each kind of B with each of its actions, and each kind
+  B gets later. A `*` entry in an ask still reads only. Its guards are
+  `a-person-holds-it` and `only-the-owner-restates`, and it is a confirm
+  door: "This peer can give itself any access to the rows of this
+  engine, with no tap here." `close_ceiling`, with the same states and
+  guards and no confirm, turns it off.
+- **R-1.18k** *An ask within the ceiling applies at once.* When the
+  asked list is wider than `serve_scope`, or `serve` is off, and each
+  asked entry is within the ceiling, B makes no held call. The engine
+  actor moves the row by the engine door `give_itself`: `serve` on,
+  `serve_scope` = the asked list, and the serve grant made by the steps
+  of R-1.17b. `approved_by` is the person of `ceiling_by`. The door's
+  guard `an-ask-within-the-ceiling` judges the list again, and bounds it
+  by what that person holds, as their own approve is bounded (R-10.8).
+  The log entry of the move says "<peer name> gave itself this scope
+  under the ceiling that <person> wrote on <date>: <the entries it
+  added>." `asked_scope` and the answer to A read `given`. If ANY asked
+  entry is outside the ceiling, or the door refuses, the ask is held
+  whole as R-1.18d says, and B serves the old scope until the tap. The
+  guards and the limits of R-1.18e judge the list first.
+- **R-1.18l** *A narrower ceiling takes nothing back.* A `restate` that
+  makes `ask_ceiling` narrower than `serve_scope`, and `close_ceiling`,
+  leave `serve_scope` and the serve grant as they are: the ceiling
+  limits the next ask only. To take access back, a person on B restates
+  `serve_scope` (R-1.18), or A asks for less. Beside `ask`, B's
+  publication carries `ceiling`: `"none"`, `"all"`, or the list, and A
+  keeps it with the surface.
 - **R-1.19** With `:when`, a row whose `:when` field is off is born
   `live` and has no grant. Example: a peer with only the mount part.
 - **R-1.20** *One home for each action.* This rule of `:flow` and
