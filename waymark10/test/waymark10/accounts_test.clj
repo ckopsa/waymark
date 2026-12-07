@@ -145,5 +145,5 @@
 (deftest no-existing-laws-fingerprint-moves
   ;; the hash money-test and decision-sugar-test pin for approval_request:
   ;; a kind that declares no accounts hashes exactly as before
-  (is (= "aeaa19a2c9b973f8f861a2b5424a9c52099386e698e80337435f22c311c64b26"
+  (is (= "b77f6f0fe39b0da6dd49be06c4f1844ddb92083bc792d93139c0f35a4934d3ee"
          (fp/fingerprint-hash (r/fingerprint grants/approval-request)))))

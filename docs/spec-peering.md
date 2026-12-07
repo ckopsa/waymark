@@ -539,7 +539,11 @@ The approval makes the grant. A wider scope sends the row back to
   wider moves the row to `proposed`. The engine writes the difference
   to `widened_by`. A `restate` that makes the scope narrower applies at
   once and narrows the grant. A `restate` that turns `serve` on from
-  off is a wider scope.
+  off is a wider scope. The scope of a peer changes only this way: a
+  peer cannot file an `approval_request` that widens its serve grant
+  (R-1.25), and the guard `a-serve-scope-gives-no-ask` refuses a
+  `create` or a `restate` whose `serve_scope` names `approval_request`
+  with the action `create`. A peer has no use for it.
 - **R-1.18a** *A peer's `url` and `mount` after the create.* A mistake
   at the create does not cost a retire and a new pairing: `restate` of
   a peer also takes `url` and `mount` (`:restates`), and is a person's
@@ -836,6 +840,13 @@ The approval makes the grant. A wider scope sends the row back to
     `a-person-or-their-agent-proposes` and
     `a-person-or-their-agent-approves` use `outside-principal?`. Thus a
     peer cannot propose or approve an integration or a peer. *Changes.*
+  - `server/grants/peer_ask.clj`: the create guard of
+    `approval_request`, `a-peer-asks-for-nothing`, refuses an `approval_request` from a `peer:<id>` principal, with a
+    `grant_id` (its serve grant) and with none (which would mint it a
+    new grant). The owner of the peer changes the serve scope with
+    `restate` (R-1.18). It reads the literal `"peer:"`, because
+    `outside-principal?` lives in a namespace that requires `grants`.
+    An agent of a member still files an anchored ask.
   - `server/integrations.clj`: the guard `not-the-integration` keeps
     `integration-principal?`. Receipts are for integrations only.
   - `server/mirror.clj`, `stale-caller?`: it keeps the literal
@@ -906,6 +917,16 @@ The approval makes the grant. A wider scope sends the row back to
      The engine that said hello checks that signature and writes the
      same. That answer came on the connection to the url its own person
      wrote, so the certificate proves it.
+     When that answer is lost (a timeout, a dropped connection), the
+     engine that said hello is not paired and says hello again. The
+     engine that gets it also matches ONE row, not retired, with
+     `paired_by: address`, whose `peer_public_key` and `remote_id` are
+     the hello's key and row id and whose `url` is the hello's address.
+     It checks the hello's signature with the key that row holds: when
+     it is good, it answers again as above, signed, with only its row's
+     public key and id, and makes no proof call and no write; when it is
+     not, the one fixed refusal. These hellos count against the rate
+     limit of R-1.30b as each other hello does.
   5. Each call goes to a row's url: https with the certificate checked,
      or http only for localhost and 127.0.0.1 (`a-peer-url-is-https`);
      no redirect; 5 seconds; an answer of at most 64 KB.
