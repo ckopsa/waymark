@@ -460,24 +460,35 @@
   [t]
   (some-> (get-in t [:peer-caller :seat]) str not-empty (str/replace-first #"^seat:" "")))
 
+(defn- seat-caller
+  "R-14.5: the caller of seat subscription `sub`'s wake, as
+  owner/caller-of names one: the seat, with the member its grant is held
+  for when it has one."
+  [eng sub]
+  (let [sid (str (get-in sub [:data :receiver :id]))]
+    (peer-owner/caller-of eng {:type :agent :id (str "seat:" sid)} {:seat {:id sid}})))
+
 (defn- wake-on-remote!
   "Run what a local transition runs (`deliver!`) for each seat whose
   subscription hears what a peer's frame gave; a skip is written as a
   local one's. A gap is one `resync` wake (R-14.9), whose `ids` are the
   rows its catch-up found, {full kind [id …]}, of the kinds the seat
-  hears. A seat that moved
+  hears, as its own caller reads them. A seat whose caller the frame's
+  `hidden_from` names is not woken (R-14.32). A seat that moved
   the row through the peer does not wake on its own move. The
   transition's id is the peer's, so no local log seq stands for it."
   [eng {:keys [peer t gap] :as heard}]
   (doseq [sub (seat-subscriptions eng)
           :let [e (remote-entry eng sub)]
           :when (and e (peer-events/hears-any? e heard))
-          :when (not= (str (get-in sub [:data :receiver :id])) (seat-of-caller t))]
+          :when (not= (str (get-in sub [:data :receiver :id])) (seat-of-caller t))
+          :let [caller (seat-caller eng sub)]
+          :when (not (peer-events/hidden? heard caller))]
     (let [lt (if gap
                (cond-> {:id (str "resync:" peer ":" (:to gap))
                         :kind (some (set (:kinds gap)) (:kinds e))
                         :action "resync" :resource-id ""}
-                 (:found gap) (assoc :ids (select-keys (:found gap) (:kinds e))))
+                 (:found-for gap) (assoc :ids (select-keys ((:found-for gap) caller) (:kinds e))))
                (assoc t :id (str "peer:" peer ":" (:id t))))]
       (try
         (deliver! eng sub lt)
