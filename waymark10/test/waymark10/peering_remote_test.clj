@@ -3,11 +3,14 @@
   JVM, paired as peers_test pairs them. The laptop serves its tickets
   to the hosted engine, whose discovery lists laptop~ticket; a power
   that goes dark ten times makes no publication and no log entry; a
-  changed surface is one logged move."
+  changed surface is one logged move; a server dark at boot changes no
+  publication hash."
   (:require [clojure.test :refer [deftest is testing]]
             [waymark10.resource :as r]
+            [waymark10.server.capabilities :as caps]
             [waymark10.server.engine :as engine]
             [waymark10.server.invoke :as inv]
+            [waymark10.server.mcp-servers :as servers]
             [waymark10.server.peer-surface :as surface]
             [waymark10.server.peering.remote :as remote]
             [waymark10.server.peers :as peers]
@@ -42,12 +45,14 @@
 (def ^:private counter (atom 0))
 
 (defn- engine-at
-  "A fresh engine with tickets, reachable from the other at its own url."
-  []
-  (let [url (str "http://localhost:" (+ 7300 (swap! counter inc)))
-        eng (engine/engine {:storage (memory/storage) :resources [ticket]})]
-    (swap! peers/handlers assoc url (engine/handler eng))
-    {:eng eng :url url}))
+  "A fresh engine with tickets, reachable from the other at its own url;
+  `opts` adds to its config."
+  ([] (engine-at {}))
+  ([opts]
+   (let [url (str "http://localhost:" (+ 7300 (swap! counter inc)))
+         eng (engine/engine (merge-with into {:storage (memory/storage) :resources [ticket]} opts))]
+     (swap! peers/handlers assoc url (engine/handler eng))
+     {:eng eng :url url})))
 
 (defn- holding!
   "Give `p` a live grant of `scope` on `eng`: the owner's bound (R-10.8)."
@@ -57,20 +62,24 @@
 
 (defn- served-pair
   "The two steps of R-1.32, and the laptop's person approves its serve
-  part. → {:hosted :laptop :hid :lid}."
-  []
-  (let [{hosted :eng hosted-url :url} (engine-at)
-        {laptop :eng} (engine-at)
-        h (#(assoc (:row %) :answer (:answer %)) (inv/create! hosted :peer {:name "laptop" :mount true :serve false}
-                             {:principal colton}))
-        _ (holding! laptop colton scope)
-        l (:row (inv/create! laptop :peer {:name "hosted" :url hosted-url
-                                           :pairing_code (get-in h [:answer :pairing_code])
-                                           :mount false :serve true :serve_scope scope}
-                             {:principal colton}))
-        lid (str (:id l))]
-    (inv/invoke! laptop :peer lid :approve {} {:principal colton})
-    {:hosted hosted :laptop laptop :hid (str (:id h)) :lid lid}))
+  part. → {:hosted :laptop :hid :lid}. `laptop-opts` adds to the
+  laptop's config, `ready` runs on it before the grant, and
+  `serve-scope` is what it serves."
+  ([] (served-pair {}))
+  ([{:keys [laptop-opts ready serve-scope] :or {laptop-opts {} ready (fn [_]) serve-scope scope}}]
+   (let [{hosted :eng hosted-url :url} (engine-at)
+         {laptop :eng} (engine-at laptop-opts)
+         _ (ready laptop)
+         h (#(assoc (:row %) :answer (:answer %)) (inv/create! hosted :peer {:name "laptop" :mount true :serve false}
+                              {:principal colton}))
+         _ (holding! laptop colton serve-scope)
+         l (:row (inv/create! laptop :peer {:name "hosted" :url hosted-url
+                                            :pairing_code (get-in h [:answer :pairing_code])
+                                            :mount false :serve true :serve_scope serve-scope}
+                              {:principal colton}))
+         lid (str (:id l))]
+     (inv/invoke! laptop :peer lid :approve {} {:principal colton})
+     {:hosted hosted :laptop laptop :hid (str (:id h)) :lid lid})))
 
 (defn- discovery-of [eng]
   (some-> ((engine/handler eng) {:request-method :get
@@ -152,6 +161,51 @@
     (is (string? hash0))
     (is (zero? moves) "no publication, so no log entry")
     (is (= hash0 (get-in (row) [:data :surface_hash])))))
+
+(defn- mail-server
+  "The laptop's email.read capability and one live mcp_server row whose
+  `read` tool it admits."
+  [eng]
+  (inv/create! eng :capability {:token "email.read"
+                                :description "email.read through a server row."
+                                :enforced_by "this engine's own power door"}
+               {:principal colton})
+  (inv/create! eng :mcp_server {:name "mail" :transport "http" :url "http://fake.invalid/mcp/"
+                                :powers [{:power "email.read" :tools ["read"] :why false}]}
+               {:principal colton}))
+
+(deftest a-server-dark-at-boot-changes-no-publication-hash
+  (let [tools [{:name "read" :description "Read one message."
+                :inputSchema {:type "object" :properties {:uid {:type "string"}}}}]
+        {:keys [laptop lid]}
+        (served-pair {:laptop-opts {:resources [caps/capability]
+                                    :services {:mcp-servers
+                                               {:client-fn (fn [_]
+                                                             (fn [method _]
+                                                               (case method
+                                                                 "tools/list" {:tools tools}
+                                                                 {:content [] :isError false})))}}}
+                      :ready mail-server
+                      :serve-scope (conj scope {:kind "email.read" :actions []})})
+        pub #(remote/publication laptop (peers/peer-row laptop lid))
+        live (pub)]
+    (is (= :live (:state (servers/row-by-name laptop "mail"))))
+    (is (some #{"mail__read"} (map name (keys (get-in live [:powers :links]))))
+        (pr-str (:powers live)))
+    (is (= "mirrored" (get-in (remote/publish! laptop lid) [:body :outcome])))
+    ;; a restart: the memory of what was sent is gone, and the server
+    ;; does not answer before the first publication
+    (reset! @#'remote/sent {})
+    (#'servers/darken! laptop (servers/row-by-name laptop "mail") "dark at boot")
+    (is (= :dark (:state (servers/row-by-name laptop "mail"))))
+    (testing "the publication answers the same hash (R-4.12)"
+      (is (= (:hash live) (:hash (pub)))))
+    (testing "publish! makes no publication"
+      (let [answer (atom nil)
+            moves (publish-moves #(reset! answer (remote/publish! laptop lid)))]
+        (is (= "unchanged" (get-in @answer [:body :outcome])) (pr-str @answer))
+        (is (zero? moves) "no publication, so no log entry"))
+      (is (nil? (remote/publish! laptop lid)) "and the next one sends nothing"))))
 
 (deftest a-remote-power-reaches-the-ask-and-the-powers
   (let [{:keys [hosted hid]} (served-pair)
