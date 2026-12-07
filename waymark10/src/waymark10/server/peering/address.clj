@@ -20,8 +20,11 @@
 
   Each call goes to a row's url: https with its certificate checked (http
   only for localhost and 127.0.0.1, as `a-peer-url-is-https` permits), no
-  redirect, 5 seconds, an answer of at most 64 KB. The two routes take
-  10 calls a minute from one source address and 60 a minute in all."
+  redirect, 5 seconds for the whole call (headers and body), an answer of
+  at most 64 KB. The two routes take 10 calls a minute from one source
+  address and 60 a minute in all. The source is `:remote-addr`, unless
+  that is a proxy WAYMARK10_TRUSTED_PROXIES names: then it is the last
+  address of X-Forwarded-For that the setting does not name."
   (:require [clojure.string :as str]
             [waymark10.client :as client]
             [waymark10.server.invoke :as inv]
@@ -33,13 +36,14 @@
             [waymark10.time :refer [instant-of]]
             [waymark10.wire :as wire])
   (:import (java.io InputStream)
-           (java.net URI)
+           (java.net InetAddress URI)
            (java.net.http HttpClient HttpClient$Redirect HttpRequest HttpRequest$BodyPublishers
                           HttpResponse$BodyHandlers)
            (java.nio.charset StandardCharsets)
            (java.security SecureRandom)
            (java.time Duration Instant)
-           (java.util Base64)))
+           (java.util Base64)
+           (java.util.concurrent ExecutionException)))
 
 (set! *warn-on-reflection* true)
 
@@ -103,8 +107,9 @@
 ;; ── the call ────────────────────────────────────────────────────────────
 
 (defn- http-post
-  "POST `body` to `path` at `url`: no redirect, 5 seconds, the answer
-  read to one byte past its limit → {:status :bytes}."
+  "POST `body` to `path` at `url`: no redirect, 5 seconds for the whole
+  call, headers and body, the answer read to one byte past its limit →
+  {:status :bytes}."
   [url path ^String body]
   (let [client (-> (HttpClient/newBuilder)
                    (.connectTimeout (Duration/ofSeconds call-seconds))
@@ -115,10 +120,21 @@
                 (.header "content-type" "application/json")
                 (.POST (HttpRequest$BodyPublishers/ofString body))
                 (.build))
-        resp (.send client req (HttpResponse$BodyHandlers/ofInputStream))
-        bs (with-open [^InputStream in (.body resp)]
-             (.readNBytes in (int (inc answer-bytes))))]
-    {:status (.statusCode resp) :bytes bs}))
+        held (atom nil)
+        call (future
+               (let [resp (.send client req (HttpResponse$BodyHandlers/ofInputStream))
+                     ^InputStream in (.body resp)]
+                 (reset! held in)
+                 (with-open [in in]
+                   {:status (.statusCode resp)
+                    :bytes (.readNBytes in (int (inc answer-bytes)))})))
+        r (try (deref call (* 1000 (long call-seconds)) ::late)
+               (catch ExecutionException e (throw (or (.getCause e) e))))]
+    (when (= ::late r)
+      (future-cancel call)
+      (when-let [^InputStream in @held] (.close in))
+      (throw (ex-info (str "it did not answer within " call-seconds " seconds") {})))
+    r))
 
 (defn post!
   "POST `doc` to `path` at `url` → {:status :body}, the body read as
@@ -154,6 +170,65 @@
         (str "it answered " (:status resp)))))
 
 ;; ── the rate limit (R-1.30b) ──────────────────────────────────────────────
+
+(def own-proxies
+  "The proxies this engine trusts: WAYMARK10_TRUSTED_PROXIES, addresses
+  or CIDR ranges split by commas or spaces. Empty by default."
+  (delay (vec (some->> (System/getenv "WAYMARK10_TRUSTED_PROXIES") (re-seq #"[^,\s]+")))))
+
+(defn trusted-proxies
+  "The proxies `eng` trusts: the :peering option's :trusted-proxies (the
+  tests), else WAYMARK10_TRUSTED_PROXIES."
+  [eng]
+  (let [v (get-in eng [:peering :trusted-proxies])]
+    (if (some? v) v @own-proxies)))
+
+(defn- literal
+  "`s` as an InetAddress when it is an IP literal, else nil; never a
+  name lookup."
+  ^InetAddress [s]
+  (let [s (str/replace (str/trim (str s)) #"^\[|\]$" "")]
+    (when (or (re-matches #"\d{1,3}(\.\d{1,3}){3}" s)
+              (and (str/includes? s ":") (re-matches #"[0-9a-fA-F:.]+" s)))
+      (try (InetAddress/getByName s) (catch Exception _ nil)))))
+
+(defn- in-range?
+  "Whether `a` is the address, or within the CIDR range, `entry` names."
+  [entry ^InetAddress a]
+  (let [[host bits] (str/split (str/trim (str entry)) #"/" 2)
+        net (literal host)]
+    (boolean
+     (when (and net a)
+       (let [nb (.getAddress net)
+             ab (.getAddress a)
+             width (* 8 (alength nb))
+             n (if bits (parse-long (str/trim bits)) width)]
+         (and (= (alength nb) (alength ab)) n (<= 0 n width)
+              (every? (fn [i]
+                        (= (bit-test (aget nb (quot i 8)) (- 7 (rem i 8)))
+                           (bit-test (aget ab (quot i 8)) (- 7 (rem i 8)))))
+                      (range n))))))))
+
+(defn- trusted? [proxies addr]
+  (let [a (literal addr)]
+    (boolean (and a (some #(in-range? % a) proxies)))))
+
+(defn source-of
+  "The source a call to `greet` or `proof` is counted by (R-1.30b): its
+  `:remote-addr`, unless that is a proxy `eng` trusts; then the last
+  address of X-Forwarded-For that is not one, or `:remote-addr` when
+  there is none. With no trusted proxy the header is never read."
+  [eng req]
+  (let [remote (:remote-addr req)
+        proxies (trusted-proxies eng)]
+    (or (when (and (seq proxies) (trusted? proxies remote))
+          (->> (str/split (str (get-in req [:headers "x-forwarded-for"])) #",")
+               (map str/trim)
+               (remove str/blank?)
+               reverse
+               (remove #(trusted? proxies %))
+               first))
+        remote)))
 
 (defonce ^:private counted
   ;; engine → {:minute :all :by {source n}}: this minute's calls

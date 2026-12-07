@@ -136,7 +136,7 @@
 (defn- counted!
   "Count one call to `greet` or `proof`; above the limits, the 429."
   [eng req]
-  (when-not (address/take-call? eng (:remote-addr req) (now-of eng))
+  (when-not (address/take-call? eng (address/source-of eng req) (now-of eng))
     (throw (p/problem :too-many-calls 429 "Too many calls"
                       {:detail (str "This engine takes " address/per-source
                                     " pairing calls a minute from one address and " address/per-engine

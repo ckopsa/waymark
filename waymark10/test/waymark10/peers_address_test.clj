@@ -18,8 +18,12 @@
             [waymark10.test.db]
             [waymark10.types :as t]
             [waymark10.wire :as wire])
-  (:import (java.security KeyPair)
-           (java.time Instant)))
+  (:import (com.sun.net.httpserver HttpHandler HttpServer HttpExchange)
+           (java.net InetSocketAddress)
+           (java.nio.charset StandardCharsets)
+           (java.security KeyPair)
+           (java.time Instant)
+           (java.util.concurrent Executors)))
 
 (def ^:private colton (t/principal {:id "colton" :display "Colton"}))
 
@@ -105,9 +109,11 @@
 (defn- greet-raw
   "POST `doc` to `handler`'s greet, from `source` → {:status :body}."
   ([handler doc] (greet-raw handler doc "198.51.100.7"))
-  ([handler doc source]
+  ([handler doc source] (greet-raw handler doc source nil))
+  ([handler doc source forwarded]
    (let [resp (handler {:request-method :post :uri "/api/-/peers/greet"
-                        :headers {"content-type" "application/json" "accept" "application/json"}
+                        :headers (cond-> {"content-type" "application/json" "accept" "application/json"}
+                                   forwarded (assoc "x-forwarded-for" forwarded))
                         :remote-addr source
                         :body (wire/write-json doc)})
          b (:body resp)]
@@ -289,3 +295,63 @@
     (is (every? #{403} (butlast statuses)) "each hello within the limit gets the one refusal")
     (is (= 429 (peek statuses)) "the one above it is refused")
     (is (= 403 (:status (greet-raw bh {} "203.0.113.10"))) "another address is counted apart")))
+
+(defn- handler-behind
+  "A fresh engine's handler, with a public address, that trusts `proxies`."
+  [proxies]
+  (let [url (str "http://localhost:" (+ 8460 (swap! counter inc)))]
+    (engine/handler (engine/engine {:storage (memory/storage) :resources [ticket]
+                                    :peering {:public-url url :trusted-proxies proxies}}))))
+
+(defn- spend!
+  "Greet `handler` once more than the limit from `source` via `forwarded`
+  → the statuses."
+  [handler source forwarded]
+  (mapv (fn [_] (:status (greet-raw handler {} source forwarded)))
+        (range (inc address/per-source))))
+
+(deftest behind-a-trusted-proxy-each-source-has-its-own-budget
+  (let [h (handler-behind ["10.0.0.0/8"])]
+    (is (= 429 (peek (spend! h "10.0.0.2" "198.51.100.1, 203.0.113.20"))))
+    (is (= 403 (:status (greet-raw h {} "10.0.0.2" "203.0.113.21")))
+        "another source behind the same proxy is counted apart")
+    (is (= 429 (:status (greet-raw h {} "10.0.0.3" "203.0.113.20, 10.0.0.9")))
+        "the last address the setting does not name is the source")))
+
+(deftest with-no-trusted-proxy-the-header-gives-no-new-budget
+  (let [h (handler-behind [])]
+    (is (= 429 (peek (spend! h "10.0.0.2" "203.0.113.20"))))
+    (is (= 429 (:status (greet-raw h {} "10.0.0.2" "203.0.113.21")))
+        "a new X-Forwarded-For is the same caller")))
+
+(deftest a-caller-that-is-not-a-trusted-proxy-is-counted-by-its-own-address
+  (let [h (handler-behind ["10.0.0.0/8"])]
+    (is (= 429 (peek (spend! h "198.51.100.50" "203.0.113.20"))))
+    (is (= 429 (:status (greet-raw h {} "198.51.100.50" "203.0.113.21")))
+        "its X-Forwarded-For is not read")))
+
+(deftest a-body-that-arrives-too-slowly-ends-the-call-at-the-limit
+  (let [server (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)
+        port (.getPort (.getAddress server))]
+    (.setExecutor server (Executors/newCachedThreadPool))
+    (.createContext server "/"
+                    (reify HttpHandler
+                      (handle [_ exchange]
+                        (let [^HttpExchange ex exchange]
+                          (try
+                            (.sendResponseHeaders ex 200 0)
+                            (let [out (.getResponseBody ex)]
+                              (dotimes [_ 60]
+                                (.write out (.getBytes " " StandardCharsets/UTF_8))
+                                (.flush out)
+                                (Thread/sleep 200)))
+                            (catch Exception _ nil)
+                            (finally (.close ex)))))))
+    (.start server)
+    (try
+      (let [t0 (System/nanoTime)
+            r (address/post! (str "http://127.0.0.1:" port) "/api/-/peers/greet" {})
+            secs (/ (- (System/nanoTime) t0) 1e9)]
+        (is (zero? (:status r)) "the call ends unanswered")
+        (is (< secs (+ address/call-seconds 2)) "at the limit, not when the body ends"))
+      (finally (.stop server 0)))))
