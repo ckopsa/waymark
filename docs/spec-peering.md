@@ -818,12 +818,17 @@ The approval makes the grant. A wider scope sends the row back to
   row, at `create`. The private key goes into a new `secret` row. It
   never leaves that row. Each engine gives its public key to the other
   engine. No person copies a key by hand.
-- **R-1.28** *The pairing code.* The `create` of a peer with no
-  `peer_public_key` answers a pairing code. The code holds the URL of
+- **R-1.28** *Two ways to pair* (decided 2026-12-06). When each engine
+  has a public address (`WAYMARK10_PUBLIC_URL`), a person on each writes
+  the address of the other, and the engines pair BY ADDRESS (R-1.30a to
+  R-1.30c): no code, and for most rows no approve. A code that a person
+  copies by hand stays only for an engine with no public address, and
+  for a create with no `url`: there, the `create` of a peer with no
+  `pairing_code` answers a pairing code. The code holds the URL of
   this engine, the peer id, `own_public_key`, a nonce and an expiry of
   15 minutes. The code is one string, base64url. The code is a secret
   until it expires: the engine shows it one time.
-- **R-1.29** The other engine creates its own peer row with the code in
+- **R-1.29** *Pairing by code.* The other engine creates its own peer row with the code in
   the input `pairing_code`. It then sends `POST /api/-/peers/{id}/pair`
   to the URL in the code. The body holds the nonce and its own public
   key. Its own key signs the request. The first engine checks the
@@ -832,6 +837,71 @@ The approval makes the grant. A wider scope sends the row back to
 - **R-1.30** When the engine that made the code cannot be reached (the
   laptop behind a home router), the other engine shows its own code. The
   person gives that code to the first engine with the door `pair`.
+- **R-1.30a** *Pairing by address: the exchange.* A person on each
+  engine creates one peer with `url` (the address of the other engine)
+  and no `pairing_code`, in either order. The row keeps `greet_until`,
+  24 hours after its create, and `refused` says what it waits for.
+  1. While the row is not paired, not retired and within its 24 hours,
+     the engine POSTs a hello to `{url}/api/-/peers/greet` each minute,
+     the first on the minute tick after the create:
+     `{address, peer, public_key, nonce, signature}` — its own address,
+     the row's id, the row's public key and a fresh nonce, signed by the
+     row's key over
+     `waymark-peer-hello\n{address}\n{peer}\n{public_key}\n{nonce}`.
+  2. The engine that gets it looks for ONE peer row of its own that is
+     not retired, not paired, within its 24 hours, and whose `url` is
+     the hello's address, compared by scheme, host and port. No such
+     row, more than one, a hello its own key does not sign, or an engine
+     with no public address: one fixed refusal, 403 "This engine
+     expects no pairing from that address.", which does not say which.
+     It makes no row and stores nothing.
+  3. With one row, it POSTs `{peer, nonce, address}` (the hello's row
+     id, a fresh nonce, its own address) to `{url}/api/-/peers/proof`,
+     where `url` is THAT ROW'S, never an address from the hello. The
+     engine there answers, for its row `peer` that waits for a hello
+     from `address`, `{public_key, signature}`, signed over
+     `waymark-peer-proof\n{nonce}\n{its address}\n{the asker's address}`;
+     for any other, 404. The key must be the key in the hello.
+  4. When the proof holds, it writes the key and the other row's id
+     through the hidden door `paired`, with `paired_by: address` (and
+     `paired_at`, when), and answers the hello with
+     `{peer, public_key, signature}` for its own row, signed over
+     `waymark-peer-welcome\n{hello nonce}\n{greeter's address}\n{its address}\n{peer}`.
+     The engine that said hello checks that signature and writes the
+     same. That answer came on the connection to the url its own person
+     wrote, so the certificate proves it.
+  5. Each call goes to a row's url: https with the certificate checked,
+     or http only for localhost and 127.0.0.1 (`a-peer-url-is-https`);
+     no redirect; 5 seconds; an answer of at most 64 KB.
+- **R-1.30b** *Pairing by address: the rules.*
+  - `greet` and `proof` take calls with no credential. `greet` writes
+    nothing unless one row expects that address. The two routes take 10
+    calls a minute from one source address and 60 a minute in all, on
+    each engine; a call above either limit is refused with 429.
+  - The proof call goes only to a url that a person of this engine wrote
+    on a row. A hello cannot make this engine call an address that no
+    person chose.
+  - An engine with no public address cannot pair by address. A create
+    there answers a code as R-1.28 says, and the code path does not
+    change. A create with no `url` and no code answers a code too.
+  - While a row waits, `refused` says what it waits for, in a sentence:
+    the other engine does not expect this engine yet (and the url to
+    write there); the other engine did not answer; the proof gave a
+    different key, or none; the 24 hours ended. After the 24 hours the
+    row sends no more hellos: a person retires it and makes a new one.
+- **R-1.30c** *Pairing by address: the serve grant.* A peer row is made
+  by a person, or by the proposal of an agent that a person allowed. For
+  a row paired by address, that create is the approval: the person
+  agreed that the engine at that url gets `serve_scope`. When the
+  pairing completes and `serve` is on, the engine moves the row through
+  the hidden door `admitted`: it makes the serve grant with no approve
+  step, offered and accepted by the engine (a handler never writes as a
+  person), and writes
+  `approved_by` as the person who allowed the row, else its owner. The
+  owner-bounded wall (R-10.8) bounds it as it bounds that person's own
+  approve. These keep the approve step: a peer with audience `engine`
+  that a person who is not a manager made (R-10.9); a row paired by
+  code; a restate that adds to `serve_scope` (`widened_by`).
 - **R-1.31** *`rotate`.* The door makes a new key pair on this engine.
   The sequence:
   1. Engine A makes the new pair. It keeps the old private key as
@@ -850,15 +920,20 @@ The approval makes the grant. A wider scope sends the row back to
 
 ### 1.6 The setup
 
-- **R-1.32** *One direction* (the hosted engine mounts the laptop):
+- **R-1.32** *One direction* (the hosted engine mounts the laptop), when
+  each engine has a public address:
   1. On the hosted engine, the member creates
-     `peer {name: "laptop", mount: on, serve: off}`. The engine answers
-     a pairing code.
+     `peer {name: "laptop", url, mount: on, serve: off}`.
   2. On the laptop, the person creates
-     `peer {name: "hosted", url, pairing_code, mount: off, serve: on,
-     serve_scope}`, and approves it. The pairing completes (R-1.29).
-     The laptop dials. The kinds of the laptop appear on the hosted
-     engine.
+     `peer {name: "hosted", url, mount: off, serve: on, serve_scope}`.
+     Within a minute the two engines pair by address (R-1.30a), the
+     laptop makes the serve grant (R-1.30c), and the laptop dials. The
+     kinds of the laptop appear on the hosted engine.
+
+  When the laptop has no public address, step 1 names no `url` and
+  answers a pairing code; step 2 carries it in `pairing_code`, the
+  person approves the serve part, and the pairing completes by code
+  (R-1.29).
 
   The owner and the principals that act for the owner can then use the
   remote kinds. A scoped agent of the owner asks for the remote kinds in
