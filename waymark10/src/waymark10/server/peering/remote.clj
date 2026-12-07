@@ -146,7 +146,9 @@
   `asked_scope`, it carries `ask`, the words the other engine asks with,
   and with an ask held, `wants`, where that ask is (R-1.18f, R-1.18g)."
   [eng row]
-  (let [asking (when (or (true? (get-in row [:data :serve])) (asked? row))
+  ;; `serve` counts only once the row is live: a proposed row's serve part
+  ;; waits for the approve and publishes nothing (R-10.9)
+  (let [asking (when (or (serving? row) (asked? row))
                  (cond-> {:ask (ask-vocabulary eng)}
                    (asked? row) (merge (some->> (asks/published-state eng row)
                                                 (hash-map :wants)))))
