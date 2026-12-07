@@ -2556,6 +2556,244 @@ async function peerAddressStory() {
   await shot("peer-address-remote-list");
 }
 
+/* ── the ask between two engines, through the UI (ticket 76df9f14) ────
+   Against waymark10.peer-dev's third pair, east (BASE's port + 4) and
+   west (+ 5): each has `ticket` and `note`, west holds one of each, and
+   each 2 s each says its hellos, publishes and sends its ask. A changed
+   publication waits a minute after the one before (R-4.13), so the
+   waits on it are long. The first story picks what east wants from
+   west, and west's person allows it; the second gives east a ceiling
+   on west, and east's wider ask applies with no tap. */
+const ASK_EAST = process.env.ASK_EAST ||
+  BASE.replace(/:(\d+)$/, (_, p) => ":" + (Number(p) + 4));
+const ASK_WEST = process.env.ASK_WEST ||
+  BASE.replace(/:(\d+)$/, (_, p) => ":" + (Number(p) + 5));
+
+function peerAskKit() {
+  const person = {"x-waymark-principal": "colton", "accept": "application/json"};
+  const peerOn = async base => {
+    const items = (await (await fetch(base + "/api/peers", {headers: person})).json()).data.items;
+    if (!items.length) return null;
+    const id = items[0].id || String(items[0].self || "").split("/").pop();
+    return (await fetch(base + "/api/peers/" + id, {headers: person})).json();
+  };
+  const published = row => {
+    try { return JSON.parse(row?.data?.surface || "null"); } catch (_e) { return null; }
+  };
+  const via = async (base, plural) =>
+    (await fetch(base + "/api/-/via/west/" + plural, {headers: person})).ok;
+  const signIn = async base => {
+    await send("Page.navigate", {url: base + "/api/-/ui"});
+    await sleep(1200);
+    await evaljs(`localStorage.setItem("wm10.principal", "colton"); location.reload(); true`);
+    await sleep(1200);
+  };
+  const dlg = s => `document.querySelector('dialog[data-surface="${s}"]')`;
+  const text = s => `((document.querySelector('[data-surface="${s}"]') || {}).textContent || "")`;
+  const part = s => `${dlg("peer-connect")}.querySelector('[data-surface="${s}"]')`;
+  const connectButton = `[...document.querySelectorAll("#view button")]
+    .find(b => b.textContent.trim() === "Connect to another engine")`;
+  const openConnect = async () => {
+    await evaljs(`location.hash = "/api/peers"; true`);
+    await waitFor(`!!${connectButton}`, "the Connect button on the peer list", 8000);
+    await evaljs(`${connectButton}.click(); true`);
+    await waitFor(`!!${dlg("peer-connect")}`, "the Connect to another engine form");
+  };
+  const fill = ({url, name, mount, serve, wants}) => evaljs(`(() => {
+    const set = (n, v) => { n.value = v; n.dispatchEvent(new Event("input", {bubbles: true})); };
+    const tick = (n, on) => { if (n.checked !== on) n.click(); };
+    set(${part("peer-connect.url")}, ${JSON.stringify(url)});
+    set(${part("peer-connect.name")}, ${JSON.stringify(name)});
+    tick(${part("peer-connect.mount")}, ${mount});
+    tick(${part("peer-connect.serve")}, ${serve});
+    ${wants ? `set(${part("peer-connect.wants")}.querySelector("[data-typed-kind]"), ${JSON.stringify(wants)});` : ""}
+    return true; })()`);
+  const submit = async () => {
+    await evaljs(`${part("peer-connect.submit")}.click(); true`);
+    await waitFor(`!${dlg("peer-connect")} && /^\\/api\\/peers\\/[^/?]+$/.test(location.hash.slice(1))`,
+                  "the new peer's page", 8000,
+                  `({hash: location.hash, refusal: ${dlg("peer-connect")} && ${part("refusal")}.innerText})`);
+  };
+  const openPeer = async base => {
+    const row = await peerOn(base);
+    const id = row.id || String(row.self || "").split("?")[0].split("/").pop();
+    await evaljs(`location.hash = ${JSON.stringify("/api/peers/" + id)}; true`);
+    await waitFor(`!!document.querySelector('[data-surface="peer-asks"]')`, "the peer's page", 15000,
+                  `({hash: location.hash, text: (document.querySelector("#view") || document.body).innerText.slice(0, 600)})`);
+    return row;
+  };
+  /* the page is read again each second until the engines move it */
+  const until = async (pred, what, ms = 90000) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+      if (await evaljs(pred)) return;
+      await evaljs(`render(); true`);
+      await sleep(1000);
+    }
+    throw new Error("timed out waiting for " + what + ": " + JSON.stringify(await evaljs(
+      `({hash: location.hash, text: (document.querySelector("#view") || document.body).innerText.slice(0, 900)})`)));
+  };
+  const untilApi = async (fn, what, ms = 150000) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+      try { if (await fn()) return; } catch (_e) { /* not yet */ }
+      await sleep(1000);
+    }
+    throw new Error("timed out waiting for " + what);
+  };
+  /* the wants form on east's page: open it, tick, save */
+  const wantsForm = async () => {
+    await evaljs(`document.querySelector('[data-surface="peer-wants.change"]').click(); true`);
+    await waitFor(`!!${dlg("peer-wants-edit")}`, "the form of what east wants");
+  };
+  const inWants = q => `${dlg("peer-wants-edit")}.querySelector(${JSON.stringify(q)})`;
+  const saveWants = async () => {
+    await evaljs(`${inWants('[data-surface="peer-wants-edit.save"]')}.click(); true`);
+    await waitFor(`!${dlg("peer-wants-edit")}`, "the form of what east wants to close", 8000,
+                  `(${dlg("peer-wants-edit")} || {}).innerText`);
+  };
+  const allow = async what => {
+    await until(`!!document.querySelector('[data-surface="peer-ask.allow"]')`, what);
+    await evaljs(`document.querySelector('[data-surface="peer-ask.allow"]').click(); true`);
+  };
+  return {peerOn, published, via, signIn, dlg, text, part, openConnect, fill, submit, openPeer,
+          until, untilApi, wantsForm, inWants, saveWants, allow};
+}
+
+async function peerWantsStory() {
+  console.log("· east picks what it wants from west, and west's person allows it");
+  const k = peerAskKit();
+  /* east connects with Mount on, and names ticket, read only */
+  await k.signIn(ASK_EAST);
+  await k.openConnect();
+  await k.fill({url: ASK_WEST, name: "west", mount: true, serve: false, wants: "ticket"});
+  ok("with mount on, the form asks what this engine wants, typed before the other engine published",
+     await evaljs(`${k.part("peer-connect.wants")}.style.display !== "none" &&
+       ${k.part("peer-connect.wants")}.querySelector("[data-typed-kind]").value === "ticket" &&
+       /waits for a person on west/.test(${k.part("peer-connect.wants")}.querySelector("[data-verdict]").textContent)`));
+  await shot("peer-wants-form");
+  await k.submit();
+
+  /* west connects with Mount on and serves nothing: east's ask is held */
+  await k.signIn(ASK_WEST);
+  await k.openConnect();
+  await k.fill({url: ASK_EAST, name: "east", mount: true, serve: false});
+  await k.submit();
+  await k.until(`/asks to do this here: ticket/.test(${k.text("peer-ask.sentence")})`,
+                "west's page to show east's held ask");
+  ok("west's page shows the held ask: what east asks to do here, and what it may do now",
+     await evaljs(`/Now it may: nothing/.test(${k.text("peer-ask.sentence")}) &&
+       !!document.querySelector('[data-surface="peer-ask.allow"]') &&
+       !!document.querySelector('[data-surface="peer-ask.refuse"]') &&
+       /It asks for: ticket: read only/.test(${k.text("peer-ask.asked")})`));
+  await shot("peer-wants-held");
+  await k.allow("west's Allow");
+  await k.until(`/ticket: read only/.test(${k.text("peer-serve.scope")}) &&
+                 !document.querySelector('[data-surface="peer-ask.allow"]')`,
+                "west to serve east ticket after the Allow");
+
+  /* east lists west~ticket and no other kind of west, and reads given */
+  await k.untilApi(async () => (await k.via(ASK_EAST, "tickets")) && !(await k.via(ASK_EAST, "notes")),
+                   "east to list west~ticket alone");
+  ok("east lists west~ticket and no other kind of west", true);
+  await k.signIn(ASK_EAST);
+  await k.openPeer(ASK_EAST);
+  await k.until(`document.querySelector('[data-surface="peer-wants.state"]')?.dataset.state === "given"`,
+                "east's page to read given");
+  ok("east's peer page reads given", /^Given/.test(await evaljs(k.text("peer-wants.state"))));
+  await shot("peer-wants-given");
+
+  /* east asks for note as well, from the picker of west's kinds */
+  await k.untilApi(async () => Array.isArray(k.published(await k.peerOn(ASK_EAST))?.ask),
+                   "east to hold west's words to ask with");
+  await k.until(`!!document.querySelector('[data-surface="peer-wants.change"]')`, "east's page");
+  await k.wantsForm();
+  ok("after west published, the form is a picker of west's kinds, and a picked kind is read only",
+     await evaljs(`(() => {
+       const t = ${k.inWants('[data-pick="ticket"]')}, n = ${k.inWants('[data-pick="note"]')};
+       return !!t && t.checked && !!n && !n.checked &&
+         ![...${k.dlg("peer-wants-edit")}.querySelectorAll('[data-kind="ticket"] [data-action]')].some(b => b.checked);
+     })()`));
+  await evaljs(`${k.inWants('[data-pick="note"]')}.click(); true`);
+  ok("a picked kind outside west's ceiling says it waits for a person on west",
+     /waits for a person on west/.test(await evaljs(`${k.inWants('[data-verdict="note"]')}.textContent`)));
+  await shot("peer-wants-picker");
+  await k.saveWants();
+  await k.signIn(ASK_WEST);
+  await k.openPeer(ASK_WEST);
+  await k.until(`/note/.test(${k.text("peer-ask.sentence")})`, "west's held ask for note");
+  await k.allow("west's Allow of note");
+  await k.until(`/note/.test(${k.text("peer-serve.scope")})`, "west to serve east note");
+
+  /* east takes note out of what it wants: west narrows with no tap */
+  await k.signIn(ASK_EAST);
+  await k.openPeer(ASK_EAST);
+  await k.wantsForm();
+  await evaljs(`${k.inWants('[data-pick="note"]')}.click(); true`);
+  await k.saveWants();
+  await k.signIn(ASK_WEST);
+  await k.openPeer(ASK_WEST);
+  await k.until(`(t => /ticket: read only/.test(t) && !/note/.test(t))(${k.text("peer-serve.scope")})`,
+                "west's page to show the narrower scope");
+  ok("east takes a kind out of what it wants, and west's page shows the narrower scope with no tap",
+     await evaljs(`!document.querySelector('[data-surface="peer-ask.allow"]')`));
+  await shot("peer-wants-narrower");
+}
+
+async function peerCeilingStory() {
+  console.log("· west gives east a ceiling, and east's wider ask applies with no tap");
+  const k = peerAskKit();
+  /* west: what it may give itself is ticket, with complete */
+  await k.signIn(ASK_WEST);
+  await k.openPeer(ASK_WEST);
+  await evaljs(`document.querySelector('[data-surface="peer-ceiling.change"]').click(); true`);
+  await waitFor(`!!${k.dlg("peer-ceiling-edit")}`, "the form of what east may give itself");
+  await evaljs(`(() => {
+    const d = ${k.dlg("peer-ceiling-edit")};
+    const set = (n, v) => { n.value = v; n.dispatchEvent(new Event("input", {bubbles: true})); };
+    set(d.querySelector("[data-typed-kind]"), "ticket");
+    set(d.querySelector("[data-typed-actions]"), "complete");
+    d.querySelector('[data-surface="peer-ceiling-edit.save"]').click();
+    return true; })()`);
+  await waitFor(`!${k.dlg("peer-ceiling-edit")}`, "the ceiling form to close", 8000,
+                `(${k.dlg("peer-ceiling-edit")} || {}).innerText`);
+  await k.until(`/ticket: read, and complete/.test(${k.text("peer-ceiling.scope")}) &&
+                 /Written by colton/.test(${k.text("peer-ceiling.by")})`,
+                "west's page to show the ceiling and who wrote it");
+  ok("west's page shows what east may give itself, and who wrote it and when", true);
+  await shot("peer-ceiling-west");
+
+  /* east: ticket with complete reads "applies at once", and is given */
+  await k.untilApi(async () => {
+    const c = k.published(await k.peerOn(ASK_EAST))?.ceiling;
+    return Array.isArray(c) && c.some(e => e.kind === "ticket");
+  }, "east to hold west's ceiling");
+  await k.signIn(ASK_EAST);
+  await k.openPeer(ASK_EAST);
+  await k.wantsForm();
+  await evaljs(`${k.inWants('[data-kind="ticket"] [data-action="complete"]')}.click(); true`);
+  ok("a picked entry within west's ceiling says it applies at once",
+     /applies at once/.test(await evaljs(`${k.inWants('[data-verdict="ticket"]')}.textContent`)));
+  await shot("peer-ceiling-applies");
+  await k.saveWants();
+  await k.until(`document.querySelector('[data-surface="peer-wants.state"]')?.dataset.state === "given" &&
+                 /complete/.test(${k.text("peer-wants.scope")})`,
+                "east's page to read given");
+  const west = await k.peerOn(ASK_WEST);
+  ok("east's wider ask is given with no tap on west",
+     !west.data.ask_hold && JSON.stringify(west.data.serve_scope || []).includes("complete"));
+
+  /* west's history says it gave itself the scope under the ceiling */
+  await k.signIn(ASK_WEST);
+  await k.openPeer(ASK_WEST);
+  await evaljs(`historyOpen = true; render(); true`);
+  await k.until(`[...document.querySelectorAll(".ev-why")].some(n =>
+                   /gave itself this scope under the ceiling that colton wrote on/.test(n.textContent))`,
+                "west's history to show the sentence");
+  ok("west's history says east gave itself the scope under the ceiling colton wrote", true);
+  await shot("peer-ceiling-history");
+}
+
 /* ════ peer: a remote ticket moved through the UI, read off the peer ══
    Against waymark10.peer-dev: the hosted engine at BASE mounts the
    laptop, which answers at LAPTOP as well (BASE's port + 1). Colton
@@ -5446,7 +5684,10 @@ else if (MODE === "invitation") await invitationStory();
 else if (MODE === "guided") await guidedStory();
 else if (MODE === "later") await laterStory();
 else if (MODE === "quest-phone") await questPhoneStory();
-else if (MODE === "peer") { await peerRemoteStory(); await peerAddressStory(); }
+else if (MODE === "peer") {
+  await peerRemoteStory(); await peerAddressStory();
+  await peerWantsStory(); await peerCeilingStory();
+}
 else await mealplanStory();
 
 console.log(`\nUI drive (${MODE}): ${passed} checks passed` +

@@ -665,9 +665,10 @@ The approval makes the grant. A wider scope sends the row back to
   the `x-options` of its `kind` from there, and B also tells the state
   of the ask in its publication (R-1.18f). With `serve` off, that
   publication is `ask` and `wants` alone, with no discovery and no
-  powers. *The picker is not built yet:* no `x-options` source reads a
-  peer's publication, so `wants` takes names as typed, and B judges
-  them (R-1.18e).
+  powers. No `x-options` source reads a peer's publication, so the
+  schema of `wants` takes names as typed, and B judges them (R-1.18e);
+  the web UI reads `ask` from the surface that A keeps, and offers a
+  picker (R-12.10).
 - **R-1.18h** *What it does not change.* The approval is on engine B, by
   B's person; a ceiling is that approval, given before (R-1.18i). Engine
   A cannot approve its own access, and a tap on A
@@ -1937,6 +1938,47 @@ routes only. R-5.9 names the change.
   and when, and shows the two public keys. A held call that proposes
   a peer (`peer.create`) shows the same summary as the form: the
   address, `mount`, `serve` and what it gets.
+- **R-12.10** *What this engine wants from it.* With `mount` on, the
+  form of R-12.8 has the part "What this engine wants from it"
+  (`wants`). At creation the other engine has published nothing, so
+  the owner types kind names, each with its actions; a kind with no
+  action is read only, and an empty part sends no ask. The page of the
+  peer shows `wants` and `wants_state` in words: sent; waiting for a
+  person on <peer name>; given; or refused, with the sentence in
+  `refused`. It offers "Change what this engine wants", the `restate`
+  door with `wants`. Once the surface that A keeps carries `ask`
+  (R-1.18g), that form is a picker of the other engine's kinds, each
+  with its actions, and a picked kind is read only until an action is
+  ticked. Beside each picked entry the form says what will happen,
+  from the `ceiling` of that surface (R-1.18l): "applies at once" when
+  the entry is within it, and "waits for a person on <peer name>" when
+  it is not, or when the other engine published no ceiling.
+- **R-12.11** *It serves more.* When the surface serves a kind that a
+  non-empty `wants` does not name, the page says so in one line and
+  offers one tap, "Ask it to serve only these": the `restate` door
+  with `wants` as it stands. B takes an ask whose hash it already holds
+  as the same ask (R-1.18c), so the tap sends a narrower ask only when
+  B has not taken that list.
+- **R-12.12** *What it may give itself.* The form of R-12.8 and the
+  page of the peer have the part "What it may give itself": off (the
+  default), a list of kinds with actions (`ask_ceiling`, by the create
+  or `restate`), or "Everything on this engine" (`open_ceiling`,
+  R-1.18j). Everything shows the consequence sentence of `open_ceiling`
+  and needs the confirm: the form asks for a tick and calls the door
+  after the create, and the page calls it through its confirm. The
+  page shows `ceiling_by` and `ceiling_at`. When a person wrote a
+  ceiling and `serve_scope` holds an entry outside it, the page says in
+  one line that the peer may do more than its ceiling gives, that a
+  narrower ceiling takes nothing back (R-1.18l), and that a restate of
+  `serve_scope` takes access back.
+- **R-12.13** *The held ask.* While `ask_hold` names a held call, the
+  page of the peer shows its `shown` sentence (R-1.18d), what the peer
+  asks to do here and what it may do now, with its two doors, Allow
+  and Refuse; the held call's own page shows the same sentence. While
+  `asked_scope` and `serve_scope` differ, the page shows the two side
+  by side. A scope that the peer gave itself under the ceiling
+  (R-1.18k) shows in the history of the row with the sentence of its
+  log entry.
 
 ## 13. The relay, localfire, and the tables (M)
 
