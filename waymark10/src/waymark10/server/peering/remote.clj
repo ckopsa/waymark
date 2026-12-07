@@ -201,6 +201,11 @@
                    (< (System/currentTimeMillis) until))
           (recur (inc n)))))))
 
+(defonce ^:private confirms
+  ;; peer id → the nonce of the rotate its last poll took, which the next
+  ;; poll confirms (R-1.31)
+  (atom {}))
+
 (defn poll-once!
   "One long poll of peer `id`'s engine, waiting at most `wait-seconds`:
   each call it hands this engine is run and answered on its own thread
@@ -213,11 +218,21 @@
         remote (:remote_id d)]
     (if-not (and k url remote)
       {:status 0 :why "This peer has no url, key or row there to poll."}
-      (let [resp (peers/send! url :get (str "/api/-/peers/" remote "/calls?wait=" wait-seconds) k nil)
-            calls (when (peers/ok? resp)
-                    (vec (:calls (try (wire/read-json (str (:body resp))) (catch Exception _ nil)))))]
+      (let [n (get @confirms (str id))
+            resp (peers/send! url :get (str "/api/-/peers/" remote "/calls?wait=" wait-seconds
+                                            (when n (str "&rotated=" n)))
+                              k nil)
+            body (when (peers/ok? resp)
+                   (try (wire/read-json (str (:body resp))) (catch Exception _ nil)))
+            calls (vec (:calls body))]
         (when (peers/ok? resp)
           (peers/seen! eng id (Instant/now))
+          (when n (swap! confirms dissoc (str id)))
+          ;; R-1.31: a rotate the other engine could not send, confirmed
+          ;; on the next poll
+          (when-some [taken (try (some->> (:rotate body) (peers/take-rotate! eng id))
+                                 (catch Exception _ nil))]
+            (swap! confirms assoc (str id) taken))
           (doseq [c calls]
             (future (try (answer-call! eng id url k remote c) (catch Throwable _ nil)))))
         (assoc resp :calls (count calls))))))
@@ -252,7 +267,7 @@
                       h))]
          (if (peers/ok? resp)
            (recur 0 true)
-           (do (refused! eng id (str "The other engine did not take this one's call (" (peers/why resp) ")."))
+           (do (refused! eng id (peers/dial-refusal (peers/peer-row eng id) resp))
                (wait-out! eng id stop? (nth backoff-seconds (min fails (dec (count backoff-seconds)))))
                (recur (inc fails) false))))))))
 
@@ -563,6 +578,8 @@
                                             (try (dial-each! eng #(.isShutdown ex)) (catch Throwable _ nil))
                                             (try (events-each! eng #(.isShutdown ex)) (catch Throwable _ nil)))
                              0 60 TimeUnit/SECONDS)
+    (.scheduleWithFixedDelay ex ^Runnable (fn [] (try (peers/sweep-rotates! eng) (catch Throwable _ nil)))
+                             0 (long peers/rotate-retry-seconds) TimeUnit/SECONDS)
     {:executor ex :listener (start-listener! eng dispatcher)}))
 
 (defn stop! [{:keys [executor listener]}]

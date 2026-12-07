@@ -261,7 +261,8 @@
   (let [d (:data row)]
     (boolean (and row
                   (not= "retired" (some-> (:state row) name))
-                  (nil? (:peer_public_key d))
+                  ;; a key from a code that did not complete is no pairing (R-1.30)
+                  (nil? (:paired_at d))
                   (some-> (:url d) str not-empty)))))
 
 (defn waiting?
@@ -333,8 +334,12 @@
           (waits! eng id (str "The engine at " url " answered this engine's hello with no signature its key proves; this engine did not pair."))
 
           (= 403 status)
-          (waits! eng id (str "The engine at " url " does not expect this engine yet: a person there makes a peer with the url "
-                              me ". This engine says hello again each minute."))
+          (waits! eng id (if (:pairing_nonce_hash d)
+                           ;; a row that holds a code: the two ways to mend it (R-1.30)
+                           (str "The engine at " url " does not expect this engine yet. " (peers/mend-pairing me)
+                                " This engine says hello again each minute.")
+                           (str "The engine at " url " does not expect this engine yet: a person there makes a peer with the url "
+                                me ". This engine says hello again each minute.")))
 
           (zero? status)
           (waits! eng id (str "The engine at " url " did not answer (" (why resp) "). This engine says hello again each minute."))
@@ -377,10 +382,33 @@
   (waits! eng id sentence)
   (refuse! type status "Not paired" sentence))
 
+(defn- answered-before
+  "This engine's ONE row already paired by address with the hello's key,
+  row and address, whose answer the greeter may have lost; else nil."
+  [eng address peer public-key]
+  (let [rows (filterv #(let [d (:data %)]
+                         (and (not= "retired" (some-> (:state %) name))
+                              (= "address" (:paired_by d))
+                              (= public-key (:peer_public_key d))
+                              (= peer (some-> (:remote_id d) str))
+                              (peers/same-address? (:url d) address)))
+                      (peer-rows eng))]
+    (when (= 1 (count rows)) (first rows))))
+
+(defn- welcome
+  "The signed answer of `row` to a hello: its key and its id, no more."
+  [row k nonce address me]
+  (let [id (str (:id row))]
+    {:peer id
+     :public_key (str (get-in row [:data :own_public_key]))
+     :signature (peers/sign k (welcome-text nonce address me id))}))
+
 (defn greeted
   "A hello, judged: the signed answer of the one row that expected it,
-  once the url that row names proved the hello's key; or the one
-  refusal, which writes nothing."
+  once the url that row names proved the hello's key; the same answer
+  again, with no proof call and no write, from the one row already
+  paired by address with that key, row and address (its first answer was
+  lost); or the one refusal, which writes nothing."
   [eng doc now]
   (let [{:keys [address peer public_key nonce signature]} (when (map? doc) doc)
         me (peers/public-url-of eng)]
@@ -388,6 +416,13 @@
                    (every? #(and (string? %) (not (str/blank? %))) [address peer public_key nonce])
                    (signed-by? public_key (hello-text address peer public_key nonce) signature))
       (not-expected!))
+    (if-some [row (answered-before eng address peer public_key)]
+      ;; the first answer was lost: answer again with the key the row holds
+      (let [k (key-of eng row)]
+        (when-not (and k (signed-by? (get-in row [:data :peer_public_key])
+                                     (hello-text address peer public_key nonce) signature))
+          (not-expected!))
+        (welcome row k nonce address me))
     (let [rows (expecting eng address now)
           row (first rows)
           k (when row (key-of eng row))]
@@ -415,9 +450,7 @@
 
           :else
           (do (pair! eng id public_key peer)
-              {:peer id
-               :public_key (str (get-in row [:data :own_public_key]))
-               :signature (peers/sign k (welcome-text nonce address me id))}))))))
+              (welcome row k nonce address me))))))))
 
 (defn proved
   "The proof a greeted engine asks for: for this engine's row `peer`, when

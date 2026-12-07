@@ -39,6 +39,16 @@
            :explain "The ticket is not ready."
            :remedies [:ticket/ready]}))
 
+;; a door that waits for a person on the laptop: every call is held for
+;; Olive (ticket eb2e8aa4)
+(def ^:private olive-signs
+  (g/guard {:name :peering-mcp-olive-signs
+            :hold true
+            :reads [:principal]
+            :explain "Olive signs a ticket off on the laptop."
+            :check (fn [_row _inp _ctx]
+                     (t/deny {:evidence {:member "olive" :name "Olive"}}))}))
+
 ;; created by `file`, not `create`: the mount judges a remote create by
 ;; the verb its kind publishes (R-5.9)
 (def ^:private ticket
@@ -52,7 +62,7 @@
     :summary "{data.title} · {state}"
     :schema [:map [:title [:string {:min 1 :max 60}]]
              [:ready {:optional true} [:maybe :boolean]]]
-    :filterable {:state #{:eq :in}}
+    :filterable {:state #{:eq :in} :title #{:eq :in}}
     :actions
     {:close {:from #{:open} :to :closed
              :safety {:idempotent true :reversible false :confirm false
@@ -62,6 +72,10 @@
              :safety {:idempotent true :reversible false :confirm true
                       :consequence scrapped}}
      :ready {:from #{:open} :to :open :safety fx/routine}
+     :sign {:from #{:open} :to :closed
+            :guards [olive-signs]
+            :safety {:idempotent true :reversible false :confirm false
+                     :one-way "Signing off is final."}}
      :ship {:from #{:open} :to :closed
             :guards [ticket-ready]
             :safety {:idempotent true :reversible false :confirm false
@@ -177,6 +191,45 @@
 
 (deftest the-tools-read-remote-rows-in-direct-mode
   (check-reads (paired true)))
+
+(defn- tool-polled
+  "`tool`, for a call that forwards more than once (waymark_resolve
+  reads the vocabulary, then the rows): in poll mode the laptop polls
+  until the answer lands, as a live laptop would."
+  [{:keys [hosted laptop lid direct?]} p gid tname args]
+  (let [session {:principal p :visibility (grants/visibility hosted gid p)}
+        answer (future (mcp/call-tool hosted (mcp/door hosted) session tname args))]
+    (loop [n 0]
+      (or (deref answer 500 nil)
+          (when (< n 20)
+            (when-not direct? (remote/poll-once! laptop lid 5))
+            (recur (inc n)))))))
+
+(defn- check-resolve
+  "waymark_resolve on `laptop~ticket` (ticket 9d060f2c, R-5.4): the
+  vocabulary is read off the query input the mount advertises, and the
+  lookup's reads go through the mount."
+  [m]
+  (let [{:keys [tid named]} m
+        kind "laptop~ticket"]
+    (testing "a key field answers matched and unmatched"
+      (let [d (doc (tool-polled m colton named "waymark_resolve"
+                                {:kind kind :by "title" :values ["Fix the gate" "No such ticket"]}))]
+        (is (= "title" (:by d)) (pr-str d))
+        (is (= tid (get-in d [:matched (keyword "Fix the gate") :id])) (pr-str d))
+        (is (= ["No such ticket"] (:unmatched d)) (pr-str d))))
+    (testing "a field that is not a key is refused naming the mount's vocabulary"
+      (let [d (doc (tool-polled m colton named "waymark_resolve"
+                                {:kind kind :by "nonesuch" :values ["x"]}))]
+        (is (= "not-resolvable" (problem-type d)) (pr-str d))
+        (is (= ["title"] (:resolvable d)) (pr-str d))
+        (is (str/includes? (str (:detail d)) "\"title\"") (pr-str d))))))
+
+(deftest waymark-resolve-reads-remote-rows-in-poll-mode
+  (check-resolve (paired false)))
+
+(deftest waymark-resolve-reads-remote-rows-in-direct-mode
+  (check-resolve (paired true)))
 
 (deftest who-does-not-see-the-kind-finds-it-absent
   (let [{:keys [local sams tid] :as m} (paired false)
@@ -336,6 +389,28 @@
 
 (deftest the-tools-write-remote-rows-in-direct-mode
   (check-writes true))
+
+(defn- check-held
+  "Ticket eb2e8aa4: a door held for a person on the laptop answers 202
+  `held` there, and waymark_invoke through the mount passes it through
+  as held, naming the peer; the row does not move."
+  [direct?]
+  (let [[{:keys [laptop tid] :as m} gid] (writer direct? ["sign"] ["sign"])
+        _ (inv/create! laptop :member {:display "Olive" :actor_type "human"}
+                       {:principal members/registrar :id "olive"})
+        out (invoke m gid {:id tid :action "sign" :why "Ready to sign off"})
+        d (doc out)]
+    (is (not (:isError out)) (pr-str out))
+    (is (true? (:held d)) (pr-str d))
+    (is (= "laptop" (:peer d)) (pr-str d))
+    (is (some? (:held_call d)) (pr-str d))
+    (is (= "open" (state-of laptop tid)) "the row has not moved")))
+
+(deftest a-held-door-on-the-peer-answers-held-in-poll-mode
+  (check-held false))
+
+(deftest a-held-door-on-the-peer-answers-held-in-direct-mode
+  (check-held true))
 
 (deftest bulk-and-at-on-a-remote-kind-are-refused
   (let [[{:keys [laptop tid] :as m} gid] (writer true doors)]
