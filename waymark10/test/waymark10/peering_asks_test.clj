@@ -116,6 +116,43 @@
       (is (= "a-serve-scope-gives-no-ask" (some-> (:guard r) name)) (pr-str r))
       (is (= scope (get-in (peers/peer-row laptop lid) [:data :serve_scope]))))))
 
+(def ^:private every-kind-acting [{:kind "*" :actions ["create"]}])
+
+(deftest a-star-entry-that-acts-is-refused
+  (testing "at the create of the peer"
+    (let [{:keys [laptop input]} (pairing every-kind-acting)
+          r (refusal #(inv/create! laptop :peer input {:principal colton}))]
+      (is (= "a-star-entry-reads-only" (some-> (:guard r) name)) (pr-str r))))
+  (testing "at the restate of the peer"
+    (let [{:keys [laptop lid]} (serving)
+          r (refusal #(inv/invoke! laptop :peer lid :restate
+                                   {:serve_scope every-kind-acting}
+                                   {:principal colton}))]
+      (is (= "a-star-entry-reads-only" (some-> (:guard r) name)) (pr-str r))
+      (is (= scope (get-in (peers/peer-row laptop lid) [:data :serve_scope]))))))
+
+(deftest a-star-entry-with-no-actions-reads-only
+  (let [{:keys [laptop input]} (pairing [{:kind "*" :actions []}])
+        _ (holding! laptop colton [{:kind "*" :actions []}])
+        lid (str (:id (:row (inv/create! laptop :peer input {:principal colton}))))
+        _ (inv/invoke! laptop :peer lid :approve {} {:principal colton})
+        gid (get-in (peers/peer-row laptop lid) [:data :serve_grant])
+        st (:storage laptop)
+        g (store/with-tx st (fn [tx] (store/load-row st tx :grant (str gid) {})))]
+    (is (some? gid))
+    (is (seq (get-in g [:data :scope])))
+    (is (every? (comp empty? :actions) (get-in g [:data :scope])))))
+
+(deftest a-star-entry-made-before-says-it-reads-only-at-start
+  (let [migrate @#'peers/migrate-data
+        d (migrate {:serve_scope every-kind-acting :pairing_code "x"})]
+    (is (string? (:refused d)))
+    (is (not (contains? d :pairing_code)))
+    (is (= d (migrate d)))
+    (is (string? (:refused (migrate {:serve_scope scope
+                                     :narrowings [{:caller "c" :scope every-kind-acting}]}))))
+    (is (nil? (:refused (migrate {:serve_scope [{:kind "*" :actions []}]}))))))
+
 (deftest an-agent-of-a-member-still-files-an-anchored-ask
   (let [{laptop :eng} (engine-at)
         gid (holding! laptop delegate [{:kind "ticket" :actions []}])
