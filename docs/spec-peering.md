@@ -1250,6 +1250,23 @@ routes only. R-5.9 names the change.
     (`server/routes/peers.clj`), and `door` assembles with the route
     sets that `engine/handler` gives the HTTP router. Then the MCP
     tools and the HTTP API reach the same `/api/-/via/{peer}/…`.
+  - A write. `waymark_invoke` on a `~` kind goes through the mount as
+    the HTTP route does, with the attempt key, `peer_caller` and `why`.
+    The owner rule and the local grant judge first: a door the grant
+    does not name on the remote kind is refused locally, and no call
+    goes out. A confirm door is refused until `acknowledge` equals the
+    consequence sentence of the rewritten remote envelope; the sentence
+    then rides as `Waymark-Confirm`, on a row invoke and on a create.
+    A create posts to the collection under the create verb the remote
+    kind publishes (`create` in its discovery entry, when the verb is
+    not `create`), and the mount judges that verb against the grant.
+    `dry_run` crosses as a rehearsal and writes nothing on the other
+    engine. An answer held there passes through as `held`, with `peer`
+    naming the peer. `waymark_pursue` starts at the mount and walks the
+    rewritten remedies; it stops at a remedy the local grant does not
+    name (the mount refuses it) and at a confirm door, with the remote
+    sentence (R-5.6). `ids`, `items`, `where` and `at` on a `~` kind
+    are refused with a sentence: not in this version.
 
 ## 6. Hrefs and kind names in remote documents (E, D-6)
 

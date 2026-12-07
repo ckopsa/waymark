@@ -6,6 +6,8 @@
   paired as peering_mount_test pairs them."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [waymark10.fixtures :as fx]
+            [waymark10.guards :as g]
             [waymark10.resource :as r]
             [waymark10.server.engine :as engine]
             [waymark10.server.grants :as grants]
@@ -27,6 +29,16 @@
 
 (def ^:private scope [{:kind "ticket" :actions []}])
 
+(def ^:private scrapped "The ticket is scrapped on the laptop.")
+
+(def ^:private ticket-ready
+  (g/expr {:name :ticket-ready
+           :when '(= (data :ready) true)
+           :explain "The ticket is not ready."
+           :remedies [:ticket/ready]}))
+
+;; created by `file`, not `create`: the mount judges a remote create by
+;; the verb its kind publishes (R-5.9)
 (def ^:private ticket
   (r/resource
    {:kind :ticket
@@ -34,14 +46,24 @@
     :states [:open :closed]
     :initial :open
     :terminal #{:closed}
+    :create-action-names #{:file}
     :summary "{data.title} · {state}"
-    :schema [:map [:title [:string {:min 1 :max 60}]]]
+    :schema [:map [:title [:string {:min 1 :max 60}]]
+             [:ready {:optional true} [:maybe :boolean]]]
     :filterable {:state #{:eq :in}}
     :actions
     {:close {:from #{:open} :to :closed
              :safety {:idempotent true :reversible false :confirm false
                       :one-way "Closing is acknowledged."}
-             :display {:label "Close" :order 1 :description "Close this ticket"}}}}))
+             :display {:label "Close" :order 1 :description "Close this ticket"}}
+     :scrap {:from #{:open} :to :closed
+             :safety {:idempotent true :reversible false :confirm true
+                      :consequence scrapped}}
+     :ready {:from #{:open} :to :open :safety fx/routine}
+     :ship {:from #{:open} :to :closed
+            :guards [ticket-ready]
+            :safety {:idempotent true :reversible false :confirm false
+                     :one-way "Shipping is final."}}}}))
 
 (def ^:private counter (atom 0))
 
@@ -87,13 +109,15 @@
      :sams (grant! hosted sam [{:kind "laptop~ticket" :actions []}])}))
 
 (defn- forwarded
-  "Run `f`; in poll mode the laptop polls one time when the call was
-  forwarded."
+  "Run `f`; in poll mode the laptop polls while it waits, once for each
+  call `f` forwards (a write reads the row, then moves it)."
   [{:keys [laptop lid direct?]} f]
   (let [answer (future (f))]
     (or (deref answer 500 nil)
-        (do (when-not direct? (remote/poll-once! laptop lid 5))
-            (deref answer 10000 nil)))))
+        (loop [n 0]
+          (when-not direct? (remote/poll-once! laptop lid 5))
+          (or (deref answer 500 nil)
+              (when (< n 20) (recur (inc n))))))))
 
 (defn- tool
   "MCP tool `tname` on the hosted engine, as `p` wearing grant `gid`."
@@ -183,15 +207,94 @@
     (is (= "peer-away" (problem-type (doc (tool m colton named "waymark_query"
                                                 {:kind "laptop~ticket"})))))))
 
-(deftest an-invoke-on-a-remote-kind-is-refused
-  (let [{:keys [named laptop tid] :as m} (paired true)
-        out (tool m colton named "waymark_invoke"
-                  {:kind "laptop~ticket" :id tid :action "close"})]
-    (is (str/includes? (str (text out)) "not built yet") (pr-str out))
-    (is (= "open" (some-> (store/with-tx (:storage laptop)
-                            #(store/load-row (:storage laptop) % :ticket tid {}))
-                          :state name))
-        "nothing reached the laptop")))
+;; ── writes (piece 6 at the MCP door) ──────────────────────────────────
+
+(def ^:private doors ["file" "close" "scrap" "ready" "ship"])
+
+(defn- writer
+  "Paired, the laptop serving `served` doors of `ticket` (all unless
+  given), and a grant on the hosted engine naming `actions` of
+  laptop~ticket: [m gid]."
+  [direct? actions & [served]]
+  (let [m (paired direct? {:served [{:kind "ticket" :actions (or served doors)}]})]
+    [m (grant! (:hosted m) colton [{:kind "laptop~ticket" :actions actions}])]))
+
+(defn- state-of [eng tid]
+  (some-> (store/with-tx (:storage eng) #(store/load-row (:storage eng) % :ticket tid {}))
+          :state name))
+
+(defn- count-of [eng]
+  (count (store/with-tx (:storage eng)
+           #(store/query-rows (:storage eng) % :ticket {} {:limit 50}))))
+
+(defn- invoke [m gid args]
+  (tool m colton gid "waymark_invoke" (merge {:kind "laptop~ticket"} args)))
+
+(defn- check-writes [direct?]
+  (testing "waymark_invoke moves a remote row, and the laptop logs who and why"
+    (let [[{:keys [laptop tid] :as m} gid] (writer direct? doors)
+          out (invoke m gid {:id tid :action "close" :why "Done on the laptop"})]
+      (is (not (:isError out)) (pr-str out))
+      (is (= "closed" (state-of laptop tid)))
+      (let [h (str (text (tool m colton gid "waymark_history" {:kind "laptop~ticket" :id tid})))]
+        (is (str/includes? h "peer_caller") h)
+        (is (str/includes? h "\"colton\"") h)
+        (is (str/includes? h "Done on the laptop") h))))
+  (testing "a confirm door: refused without acknowledge, with the remote sentence"
+    (let [[{:keys [laptop tid] :as m} gid] (writer direct? doors)
+          no (invoke m gid {:id tid :action "scrap"})]
+      (is (:isError no) (pr-str no))
+      (is (= scrapped (:consequence (doc no))) (pr-str no))
+      (is (= "open" (state-of laptop tid)))
+      (testing "and runs with it"
+        (let [yes (invoke m gid {:id tid :action "scrap" :acknowledge scrapped})]
+          (is (not (:isError yes)) (pr-str yes))
+          (is (= "closed" (state-of laptop tid)))))))
+  (testing "dry_run writes nothing on the laptop"
+    (let [[{:keys [laptop tid] :as m} gid] (writer direct? doors)
+          out (invoke m gid {:id tid :action "close" :dry_run true})]
+      (is (not (:isError out)) (pr-str out))
+      (is (= "open" (state-of laptop tid)))))
+  (testing "a create on the remote kind makes the row there, under its own verb"
+    (let [[{:keys [laptop] :as m} gid] (writer direct? doors)
+          out (invoke m gid {:action "file" :input {:title "Filed from afar"}})]
+      (is (not (:isError out)) (pr-str out))
+      (is (= 2 (count-of laptop)))))
+  (testing "a door the local grant does not name is refused here, and nothing goes out"
+    (let [[{:keys [laptop tid] :as m} gid] (writer direct? ["ready"])
+          out (invoke m gid {:id tid :action "close"})]
+      (is (:isError out) (pr-str out))
+      (is (= "not-found" (problem-type (doc out))) (pr-str out))
+      (is (= "open" (state-of laptop tid)))))
+  (testing "a door the serve grant does not give is refused by the laptop"
+    (let [[{:keys [laptop tid] :as m} gid] (writer direct? ["ship"] ["close"])
+          out (invoke m gid {:id tid :action "ship"})]
+      (is (:isError out) (pr-str out))
+      (is (= "open" (state-of laptop tid)))))
+  (testing "waymark_pursue walks the remote refusal and stops at a remedy the grant does not name"
+    (let [[{:keys [laptop tid] :as m} gid] (writer direct? ["ship"])
+          d (doc (tool m colton gid "waymark_pursue"
+                       {:kind "laptop~ticket" :id tid :action "ship" :dry_run false}))
+          h (str (text (tool m colton gid "waymark_history" {:kind "laptop~ticket" :id tid})))]
+      (is (map? d) (pr-str d))
+      (is (nil? (:done d)) (pr-str d))
+      (is (= "open" (state-of laptop tid)))
+      (is (not (str/includes? h "\"ready\"")) h))))
+
+(deftest the-tools-write-remote-rows-in-poll-mode
+  (check-writes false))
+
+(deftest the-tools-write-remote-rows-in-direct-mode
+  (check-writes true))
+
+(deftest bulk-and-at-on-a-remote-kind-are-refused
+  (let [[{:keys [laptop tid] :as m} gid] (writer true doors)]
+    (doseq [args [{:ids [tid]} {:items [{:id tid}]} {:where {:state "open"}}
+                  {:id tid :at "2027-01-04T08:00:00-07:00"}]]
+      (let [out (invoke m gid (assoc args :action "close"))]
+        (is (:isError out) (pr-str out))
+        (is (str/includes? (str (text out)) "not built yet") (pr-str out))))
+    (is (= "open" (state-of laptop tid)) "nothing reached the laptop")))
 
 (deftest the-tools-on-a-local-kind-answer-as-before
   (let [{:keys [hosted local] :as m} (paired true)
