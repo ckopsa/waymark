@@ -402,6 +402,17 @@
              {:as secrets/engine-actor :id sid})]
     (or (some-> (get-in res [:row :id]) str) sid)))
 
+(defn- let-go!
+  "Retire, as the secrets' engine actor, the secret row `sid` names once
+  this row no longer refers to it (ticket a1a5a520): its value is
+  cleared. Nothing when `sid` is empty, the row is gone or already
+  retired, or the ctx has no write doors (a rehearsal)."
+  [ctx sid]
+  (when-some [sid (some-> sid str not-empty)]
+    (when-some [invoke' (:invoke ctx)]
+      (when (some-> ((:read ctx) :secret sid) :state name (= "active"))
+        (invoke' :secret sid :retire {} {:as secrets/engine-actor})))))
+
 (defn- own-private
   "The private key the row's `own_key` secret holds, or nil."
   [ctx row]
@@ -690,9 +701,12 @@
 
 (defn- promote
   "The pending key becomes `own_key`, and the one it replaces
-  `previous_key`: the other engine took it at `at`."
-  [row at]
+  `previous_key`: the other engine took it at `at`. The key that was
+  `previous_key` until now is named by nothing, so its secret retires."
+  [ctx row at]
   (let [d (:data row)]
+    (when-not (= (str (:previous_key d)) (str (:own_key d)))
+      (let-go! ctx (:previous_key d)))
     (update row :data #(-> (merge % no-pending)
                            (assoc :previous_key (:own_key d)
                                   :own_key (:pending_key d)
@@ -727,21 +741,23 @@
           (let [resp (send! url :put (str "/api/-/peers/" (:remote_id d) "/key") old
                             (wire/write-json {:public_key (raw-public kp) :nonce n
                                               :proof (sign (.getPrivate kp) n)}))]
-            (if (ok? resp) (promote row at) row)))))))
+            (if (ok? resp) (promote ctx row at) row)))))))
 
 (defhandler take-the-rotate [row inp ctx]
   ;; the other engine took the pending key: its PUT answered, or its
   ;; long poll confirmed the nonce
   (if (and (some? (:nonce inp)) (= (:nonce inp) (get-in row [:data :pending_nonce])))
-    (promote row (str (now-of ctx)))
+    (promote ctx row (str (now-of ctx)))
     row))
 
 (defhandler lapse-the-rotate [row _inp ctx]
   (if-not (lapsed? (:data row) (now-of ctx))
     row
-    (update row :data #(assoc (merge % no-pending)
+    (do
+     (let-go! ctx (get-in row [:data :pending_key]))
+     (update row :data #(assoc (merge % no-pending)
                               :refused (str "The other engine did not take the new key in " rotate-days
-                                            " days, so this engine dropped it; the old key still signs. Pair again, or rotate again.")))))
+                                            " days, so this engine dropped it; the old key still signs. Pair again, or rotate again."))))))
 
 ;; ── the kind ───────────────────────────────────────────────────────────
 

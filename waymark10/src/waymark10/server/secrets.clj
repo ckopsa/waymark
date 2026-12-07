@@ -75,6 +75,13 @@
     (t/allow)
     (t/deny)))
 
+(g/defguard the-engine-retires-it
+  {:reads [:principal]
+   :hide true
+   :explain "The engine retires a secret it minted once the row that named it lets go of it, as a peer's dropped or replaced key."}
+  [_row _inp ctx]
+  (if (the-engine? ctx) (t/allow) (t/deny)))
+
 ;; ── handlers ────────────────────────────────────────────────────────
 
 (defn- born [row ctx]
@@ -90,6 +97,9 @@
 
 (defhandler stamp-used [row _inp ctx]
   (assoc-in row [:data :used_at] (:now ctx)))
+
+(defhandler clear-value [row _inp _ctx]
+  (assoc-in row [:data :value] nil))
 
 ;; ── the kind ────────────────────────────────────────────────────────
 
@@ -128,9 +138,9 @@
    :plural "secrets"
    :purpose {:what "A write-only value, named by its id, that the engine substitutes when it forwards a call and scrubs from the answer."
              :when "Use it to hold a token or a password a server needs, so that no row, log or answer ever shows it."}
-   :states [:active]
+   :states [:active :retired]
    :initial :active
-   :terminal #{}
+   :terminal #{:retired}
    :nav :system
    :summary "{data.name} · {state}"
    :label-template "{data.name}"
@@ -214,7 +224,17 @@
      :safety {:idempotent true :reversible false :confirm false
               :one-way "Bookkeeping the engine writes as it forwards a call; the next forward moves it again."}
      :handler stamp-used
-     :display {:label "Used"}}}})
+     :display {:label "Used"}}
+    ;; ticket a1a5a520: a secret the engine minted for a row that no
+    ;; longer names it (a peer's lapsed or replaced key) is retired by
+    ;; the engine's hand, and its value goes with it
+    :retire
+    {:from #{:active} :to :retired
+     :guards [the-engine-retires-it]
+     :safety {:idempotent true :reversible false :confirm false
+              :one-way "The value is cleared and the secret is no longer used; nothing names it any more."}
+     :handler clear-value
+     :display {:label "Retired"}}}})
 
 ;; ── by reference ────────────────────────────────────────────────────
 
