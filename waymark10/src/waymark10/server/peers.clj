@@ -312,18 +312,29 @@
 
 (g/defguard a-peer-name-is-plain
   {:judges [:name]
-   :explain "A peer's name is lowercase letters, digits and single underscores, at most 40, such as laptop, and no kind of this engine is named so."
+   :reads [:domain]
+   :vars [:detail]
+   :explain "A peer's name is lowercase letters, digits and single underscores, at most 40, such as laptop, and no kind or active domain of this engine is named so: {detail}."
    :remedies [:peer/create]}
   [_row inp ctx]
   (let [nm (:name inp)
         kinds (when-some [rdefs (:rdefs ctx)]
                 (into #{} (keep #(some-> (:kind %) name))
                       (try (rdefs) (catch Exception _ nil))))]
-    (if (or (nil? nm)
-            (and (string? nm) (re-matches plain-name nm)
-                 (not (contains? kinds nm))))
-      (t/allow)
-      (t/deny))))
+    (cond
+      (nil? nm) (t/allow)
+
+      (not (and (string? nm) (re-matches plain-name nm)))
+      (t/deny {:vars {:detail (str "`" nm "` is not plain")}})
+
+      (contains? kinds nm)
+      (t/deny {:vars {:detail (str "`" nm "` is a kind of this engine")}})
+
+      ;; R-1.2: the peer's side refuses; a domain's create reads no peer
+      (when-some [fd (:find ctx)] (seq (fd :domain {:name nm :state "active"} {:limit 1})))
+      (t/deny {:vars {:detail (str "`" nm "` is the name of the domain " nm " of this engine")}})
+
+      :else (t/allow))))
 
 (defn- url-fits? [u]
   (or (nil? u)
