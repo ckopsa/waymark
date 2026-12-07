@@ -373,6 +373,10 @@
           vis (router/visibility-of req)
           caller (owner/caller-of eng principal vis)
           full (str peer "~" k)]
+      ;; R-4.7: a peer that mounts and has published nothing yet says so
+      ;; to whom its audience admits, in place of a kind that does not exist
+      (when-some [s (when (and row (nil? pub) (owner/admits? row caller)) (peers/unpublished row))]
+        (throw (p/problem :not-published 404 "Nothing published yet" {:detail s})))
       (when-not (and k (owner/sees? find-rows caller vis full))
         (throw (p/not-found "kind" (named-in peer path))))
       (when-not (forwarded method)

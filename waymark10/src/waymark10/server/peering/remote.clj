@@ -161,6 +161,25 @@
           :when (serving? row)]
     (try (publish! eng (:id row)) (catch Exception _ nil))))
 
+(defn publish-soon!
+  "Send peer `id` this engine's publication now, and again each quarter
+  second for up to 5 seconds while the other engine does not take it:
+  after a pairing by address the other engine may not hold this one's
+  key yet, as the two pair one after the other (R-1.30c). A row that
+  serves nothing sends nothing; what is still not taken, `tick!` sends.
+  → a future."
+  [eng id]
+  (future
+    (loop [n 0]
+      (let [resp (try (publish! eng id true) (catch Exception _ nil))]
+        (when (and resp (not (peers/ok? resp)) (< n 20))
+          (Thread/sleep 250)
+          (recur (inc n)))))))
+
+;; a pairing by address publishes at once, as an approve's grant does at
+;; the next tick (R-4.7)
+(reset! address/paired-hook (fn [eng id] (publish-soon! eng id)))
+
 ;; ── the dialer (R-2.11) ────────────────────────────────────────────────
 
 (def backoff-seconds
