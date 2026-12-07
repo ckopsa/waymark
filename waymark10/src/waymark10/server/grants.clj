@@ -2982,7 +2982,10 @@
         ;; :own-surface — core or app, decision or not — is visible to
         ;; its own principal on the day it is declared
         surfaces (own-surfaces eng)
-        own-of (fn [k] (when named? (get surfaces k)))
+        ;; a peer reads only what its serve grant names: no own-surface
+        ;; kind is its own (docs/spec-peering.md R-4.2)
+        peer-caller? (str/starts-with? (str pid) "peer:")
+        own-of (fn [k] (when (and named? (not peer-caller?)) (get surfaces k)))
         own-kind? (fn [k] (some? (own-of k)))
         ;; every id the principal answers to (waymark-27j), read once
         ;; and only when a row GET actually asks
