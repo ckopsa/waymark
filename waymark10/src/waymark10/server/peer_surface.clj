@@ -160,6 +160,10 @@
       :else
       (swap! taken assoc (str id) (conj recent now)))))
 
+(defonce ^:private counted
+  ;; peer id → the hash of its last publication take-one! counted
+  (atom {}))
+
 (defn- narrower?
   "Does publication `pub` drop a kind or a power of the surface peer `row`
   holds, and name none it does not hold (R-4.13)? A narrower one is taken
@@ -193,7 +197,11 @@
     (let [h (hash-of pub)]
       (if (= h (get-in row [:data :surface_hash]))
         (answer "unchanged")
-        (do (when-not (narrower? row pub) (take-one! eng id now))
+        ;; a narrower one, and one that restores the surface last
+        ;; counted, is no new change: neither waits (R-4.13)
+        (do (when-not (or (narrower? row pub) (= h (get @counted id)))
+              (take-one! eng id now)
+              (swap! counted assoc id h))
             (inv/invoke! eng :peer id :publish
                          {:surface (wire/write-json pub) :surface_hash h}
                          {:principal peers/engine-actor})
