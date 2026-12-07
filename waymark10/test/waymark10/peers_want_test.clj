@@ -1,5 +1,5 @@
 (ns waymark10.peers-want-test
-  "The door `want` of a peer (docs/spec-peering.md R-1.18i): the owner,
+  "The door `want` of a peer (docs/spec-peering.md R-1.18m): the owner,
   or an agent that acts for the owner, changes what this engine wants.
   A narrower list runs at once; a wider one from the agent is held for
   the owner's tap. Two engines in one JVM for the last part."

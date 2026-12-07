@@ -136,6 +136,15 @@
         (let [row (store/load-row st tx :peer (str id) {:for-update true})]
           (store/maintain! :stamp st tx :peer (str id) (assoc (:data row) k v) (:next-flip-at row)))))))
 
+(defn- eventually
+  "`f`'s first truthy answer, asked each 100 ms for up to 5 seconds, or nil."
+  [f]
+  (loop [n 0]
+    (or (f)
+        (when (< n 50)
+          (Thread/sleep 100)
+          (recur (inc n))))))
+
 (defn- check-paired [hosted laptop hid lid]
   (let [h (row-of hosted hid)
         l (row-of laptop lid)]
@@ -157,8 +166,10 @@
       (is (some? (get-in l [:data :serve_grant])))
       (is (= "colton" (get-in l [:data :approved_by]))))
     (testing "the mount lists the kinds"
+      ;; the pairing's publish-soon! may hold the PUT in flight, so the
+      ;; hosted engine answers this one 429: wait for the publication
       (remote/publish! laptop lid)
-      (is (str/includes? (str (get-in (row-of hosted hid) [:data :surface])) "ticket")))))
+      (is (eventually #(str/includes? (str (get-in (row-of hosted hid) [:data :surface])) "ticket"))))))
 
 (deftest two-engines-pair-by-address-in-either-order
   (testing "the hosted engine writes first, and the laptop's hello pairs the two"
@@ -186,15 +197,6 @@
         (check-paired hosted laptop hid lid)))))
 
 (def ^:private read-only [{:kind "ticket" :actions []}])
-
-(defn- eventually
-  "`f`'s first truthy answer, asked each 100 ms for up to 5 seconds, or nil."
-  [f]
-  (loop [n 0]
-    (or (f)
-        (when (< n 50)
-          (Thread/sleep 100)
-          (recur (inc n))))))
 
 (defn- grant-id!
   "A live grant of `scope` on `eng` for `p` → its id."
@@ -608,4 +610,4 @@
       (is (some? (get-in l [:data :serve_grant])))
       (is (= "colton" (get-in l [:data :approved_by]))))
     (remote/publish! laptop lid)
-    (is (str/includes? (str (get-in (row-of hosted hid) [:data :surface])) "ticket"))))
+    (is (eventually #(str/includes? (str (get-in (row-of hosted hid) [:data :surface])) "ticket")))))

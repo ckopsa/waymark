@@ -472,7 +472,7 @@
       (is (= "paused" (state-of eng id)))
       (resume! colton)
       (is (= "live" (state-of eng id))))
-    (testing "a manager who is not the owner cannot want (R-1.18i)"
+    (testing "a manager who is not the owner cannot want (R-1.18m)"
       (is (= "a-wider-want-is-the-owners"
              (refused-by (refusal #(inv/invoke! eng :peer id :want {:wants []} {:principal mara}))))))
     (testing "a manager cannot restate"
