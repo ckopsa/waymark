@@ -2540,9 +2540,9 @@ async function peerAddressStory() {
       if (r.ok) break;
       last = {status: r.status, body: (await r.text()).slice(0, 300)};
       if (Date.now() - t0 > 30000) {
-        const row = (await peersOn(EAST)).find(i => ((i.data || i).name) === "west");
+        const rows = async base => (await peersOn(base)).map(i => JSON.stringify(i).slice(0, 800));
         throw new Error("timed out waiting for east's mount of west: " +
-          JSON.stringify({last, row: row && JSON.stringify(row).slice(0, 800)}));
+          JSON.stringify({last, east: await rows(EAST), west: await rows(WEST)}));
       }
       await sleep(1000);
     }
