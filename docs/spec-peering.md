@@ -902,6 +902,22 @@ The approval makes the grant. A wider scope sends the row back to
 - **R-1.30** When the engine that made the code cannot be reached (the
   laptop behind a home router), the other engine shows its own code. The
   person gives that code to the first engine with the door `pair`.
+  *A pairing that stopped.* The nonce of a code is not kept to mend a
+  code that did not complete. One rule in its place: a row that is not
+  paired (no `paired_at`), not retired, and has a `url` pairs by address
+  (R-1.30a), whatever it holds from that code (`peer_public_key`,
+  `remote_id`). It says hello and matches a hello as each row that pairs
+  by address does, and when that pairing completes, the key and row id
+  it proved replace what the code gave. So a pairing that stopped is
+  mended the same way on each engine: the owner writes the address of
+  the other engine on the row with `restate` (R-1.18a), and the 24 hours
+  of R-1.30b count from that restate. A create whose code did not
+  complete and that names a url, on an engine with an address, says
+  hello from its create. While such a row waits, `refused` names the
+  two ways forward: write the address of this engine (its own url) on
+  the row of the other engine, or give the code of this row to the
+  other engine with `pair`. A row that is paired sends no hello and
+  keeps its key; a restate of its url asks no new proof (R-1.18a).
 - **R-1.30a** *Pairing by address: the exchange.* A person on each
   engine creates one peer with `url` (the address of the other engine)
   and no `pairing_code`, in either order. The row keeps `greet_until`,
@@ -976,7 +992,11 @@ The approval makes the grant. A wider scope sends the row back to
   owner-bounded wall (R-10.8) bounds it as it bounds that person's own
   approve. These keep the approve step: a peer with audience `engine`
   that a person who is not a manager made (R-10.9); a row paired by
-  code; a restate that adds to `serve_scope` (`widened_by`).
+  code; a row made with a code, or with no `url`, and paired by address
+  later (R-1.30); a restate that adds to `serve_scope` (`widened_by`).
+  The create is the approval only for a row that a person made or
+  allowed with that `url` on it: the engine marks it `create_approves`,
+  and a restate that writes a new url clears the mark.
 - **R-1.30d** *A code with no url.* An engine with no public address
   (no `WAYMARK10_PUBLIC_URL`) makes a code that carries no url, and its
   answer says so in `url_note`: the person on the other engine must

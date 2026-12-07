@@ -501,19 +501,39 @@
   [row]
   (some-> (get-in row [:data :url]) str str/trim not-empty))
 
+(defn- greet-until
+  "When a row that starts to pair by address now stops saying hello."
+  [ctx]
+  (str (.plus (now-of ctx) (Duration/ofHours greet-hours))))
+
 (defn- greeting
   "Row `row` set to pair by address (R-1.30a): it says hello to its url
   each minute for `greet-hours`, and `refused` says so."
   [row ctx]
   (update row :data assoc
-          :greet_until (str (.plus (now-of ctx) (Duration/ofHours greet-hours)))
+          :greet_until (greet-until ctx)
           :refused (str "This engine says hello to " (url-of row)
                         " within a minute, and each minute for " greet-hours
                         " hours, until that engine answers; a person there makes a peer with the url "
                         (public-url-of ctx) ".")))
 
-(def ^:private code-without-url
-  "The code carries no url and this row names none, so this engine could not tell the other engine its key. Write the other engine's url with restate, or give this row's pairing code to the other engine with pair.")
+(defn mend-pairing
+  "The two ways to mend the pairing of a row that is not paired and holds
+  a code of its own (R-1.30), for an engine whose address is `me`: that
+  address written on the row of the other engine, or this row's code
+  given there with pair."
+  [me]
+  (if me
+    (str "Write the address of this engine (" me ") on the row of the other engine, or give this row's pairing code to the other engine with pair.")
+    "Give this row's pairing code to the other engine with pair."))
+
+(defn- code-without-url
+  "What a create whose code and form name no url says (R-1.30d)."
+  [ctx]
+  (str "The code carries no url and this row names none, so this engine could not tell the other engine its key. Write the other engine's url on this row with restate"
+       (if-some [me (public-url-of ctx)]
+         (str ", and the address of this engine (" me ") on the row of the other engine; or give this row's pairing code to the other engine with pair.")
+         ", or give this row's pairing code to the other engine with pair.")))
 
 (defn- born
   "The peer's own birth step, after the expansion's: the owner, its key
@@ -534,25 +554,31 @@
           ;; R-1.30a: both engines have an address, and the person wrote
           ;; the other's; the hellos of peering/address pair the two
           (and (nil? code) (url-of row) (public-url-of ctx))
-          (greeting row ctx)
+          ;; the create with that url on it is the approve (R-1.30c)
+          (assoc-in (greeting row ctx) [:data :create_approves] true)
 
           (nil? code)
           (with-code row ctx)
 
           ;; R-1.30d: neither the code nor the form names the url
           (nil? (url-of (take-code row code)))
-          (-> (with-code (take-code row code) ctx code-without-url)
-              (assoc-in [:data :refused] code-without-url))
+          (let [said (code-without-url ctx)]
+            (-> (with-code (take-code row code) ctx said)
+                (assoc-in [:data :refused] said)))
 
           :else
           (let [row (take-code row code)
                 resp (tell-the-key! row code (.getPrivate kp))]
             (if (ok? resp)
               (paired row ctx)
-              (-> (with-code row ctx)
-                  (assoc-in [:data :refused]
-                            (str "The engine that made the code did not take this one's key ("
-                                 (why resp) "); give it this row's pairing code with pair."))))))))))
+              ;; a code that did not complete: the row pairs by address
+              ;; when this engine has one (R-1.30)
+              (let [me (public-url-of ctx)]
+                (cond-> (-> (with-code row ctx)
+                            (assoc-in [:data :refused]
+                                      (str "The engine that made the code did not take this one's key ("
+                                           (why resp) "). " (mend-pairing me))))
+                  me (assoc-in [:data :greet_until] (greet-until ctx)))))))))))
 
 ;; ── a changed url (R-1.18a) ────────────────────────────────────────────
 
@@ -583,9 +609,12 @@
   at a changed url not yet proven, that the engine there did not answer
   with this peer's key (R-1.18a)."
   [row resp]
-  (if (url-unproven? row)
-    (url-unanswered (url-of row) (why resp))
-    (str "The other engine did not take this one's call (" (why resp) ").")))
+  (cond
+    (url-unproven? row) (url-unanswered (url-of row) (why resp))
+    ;; not paired: what it waits for stays (R-1.30)
+    (and (nil? (get-in row [:data :paired_at])) (some-> (get-in row [:data :refused]) str not-empty))
+    (str (get-in row [:data :refused]))
+    :else (str "The other engine did not take this one's call (" (why resp) ").")))
 
 (defn- url-restated
   "The peer's step after its `restate` (R-1.18a), given the row before
@@ -594,21 +623,28 @@
   link reads never until the engine at the new url answers signed, and
   `refused` says so until then. On a row not paired, on an engine with
   a public address, the new url starts the pairing by address
-  (R-1.30a), as a create with a url does."
+  (R-1.30a), as a create with a url does, also when it holds a key from
+  a code that did not complete (R-1.30)."
   [before row ctx]
   (let [url (url-of row)]
     (if (= url (url-of before))
       row
       (let [row (update row :data assoc
                         :url_changed_at (str (now-of ctx))
-                        :url_changed_by (maker ctx))]
+                        :url_changed_by (maker ctx)
+                        ;; a url written later is no approve (R-1.30c)
+                        :create_approves nil)]
         (cond
           (nil? url) row
 
-          (some? (get-in row [:data :peer_public_key]))
+          (some? (get-in row [:data :paired_at]))
           (update row :data assoc :seen_at nil :refused (url-unanswered url))
 
+          ;; not paired, also after a code that did not complete (R-1.30)
           (public-url-of ctx) (greeting row ctx)
+
+          (some? (get-in row [:data :peer_public_key]))
+          (update row :data assoc :seen_at nil :refused (url-unanswered url))
 
           :else row)))))
 
@@ -639,12 +675,13 @@
 (g/defguard an-address-pairing-is-its-approve
   {:reads [:principal :grant :member :domain]
    :hide true
-   :explain "The engine makes the serve grant of a peer paired by address with serve on, for the person whose create stood for the approve and within what that person holds (R-1.30c). A peer with the audience engine that a person who is not a manager made, and a restate that widened serve_scope, wait for an approve."}
+   :explain "The engine makes the serve grant of a peer paired by address with serve on, for the person whose create stood for the approve and within what that person holds (R-1.30c). A peer with the audience engine that a person who is not a manager made, a restate that widened serve_scope, and a row made with a code or with no url, wait for an approve."}
   [row _inp ctx]
   (let [d (:data row)
         person (approver-of row)]
     (if (and (= :system (get-in ctx [:principal :type]))
              (= "address" (some-> (:paired_by d) str))
+             (true? (:create_approves d))
              (true? (:serve d))
              (empty? (:widened_by d))
              (some? person)
@@ -1080,8 +1117,10 @@
    (engine-written :paired_at "Paired" "When the pairing completed." [:maybe :waymark/instant])
    (engine-written :paired_by "Paired by" "address when the two engines proved their keys at the urls their persons wrote (R-1.30a); empty for a pairing by code."
                    [:maybe [:enum "address"]])
-   (engine-written :greet_until "Says hello until" "When a row that pairs by address stops saying hello, 24 hours after its create."
+   (engine-written :greet_until "Says hello until" "When a row that pairs by address stops saying hello, 24 hours after its create, or after the restate that wrote its url."
                    [:maybe :waymark/instant])
+   (engine-written :create_approves "Its create approves" "True when a person made or allowed this row with its url on it and no code: its pairing by address then stands for the approve of its serve part (R-1.30c). A code, or a url written later, leaves it empty."
+                   [:maybe :boolean])
    (engine-written :rotated_at "Rotated" "When this engine's key was last rotated." [:maybe :waymark/instant])
    (engine-written :seen_at "Last seen" "When the other engine last made a valid signed request here, or answered one of this engine's."
                    [:maybe :waymark/instant])
