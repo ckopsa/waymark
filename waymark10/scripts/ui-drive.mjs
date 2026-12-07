@@ -2740,9 +2740,11 @@ async function peerWantsStory() {
   await shot("peer-wants-narrower");
 
   /* west's person widens serve_scope to ticket and note after it took
-     east's ask (ticket 7c145838): east's page offers "Ask it to serve
-     only these", the tap runs the want door, and west narrows back to
-     ticket with no tap on west */
+     east's ask. While east holds a wants, west serves no more than east
+     asks for: the answer to west's next long poll of east carries
+     east's wants (R-1.18c), and west gives the extra part back with no
+     tap (R-1.18d). The line peer-wants.more shows only in the time
+     before that ask, so this step does not wait for it. */
   const westDoor = async (door, body) => {
     const row = await k.peerOn(ASK_WEST);
     const a = row?.actions?.[door];
@@ -2763,30 +2765,23 @@ async function peerWantsStory() {
   const approved = await westDoor("approve", {});
   ok("west's person approves the wider serve_scope", approved.ok);
   await k.untilApi(async () => {
-    const d = k.published(await k.peerOn(ASK_EAST))?.discovery;
-    return !!d && [...(Array.isArray(d.kinds) ? d.kinds : []), ...Object.keys(d.resources || {})]
-      .map(String).includes("note");
-  }, "east to hold west's wider serve", 200000);
-  await k.signIn(ASK_EAST);
-  await k.openPeer(ASK_EAST);
-  await k.until(`!!document.querySelector('[data-surface="peer-wants.only"]') &&
-                 /note/.test(${k.text("peer-wants.more")})`,
-                "east's page to say west serves more than it wants");
-  ok("east's page says west serves more than it wants, and offers to ask for only these", true);
-  await shot("peer-wants-more");
-  await evaljs(`document.querySelector('[data-surface="peer-wants.only"]').click(); true`);
-  await k.untilApi(async () => {
     const w = await k.peerOn(ASK_WEST);
     const s = JSON.stringify(w.data.serve_scope || []);
     return !w.data.ask_hold && s.includes("ticket") && !s.includes("note");
-  }, "west's serve_scope to read ticket alone", 200000);
+  }, "west's serve_scope to read ticket alone again", 200000);
   await k.signIn(ASK_WEST);
   await k.openPeer(ASK_WEST);
   await k.until(`(t => /ticket: read only/.test(t) && !/note/.test(t))(${k.text("peer-serve.scope")})`,
                 "west's page to show ticket alone again");
-  ok("east's Ask it to serve only these runs the want door, and west serves ticket again with no tap",
-     await evaljs(`!document.querySelector('[data-surface="peer-ask.allow"]')`));
-  await shot("peer-wants-only");
+  const noAllow = await evaljs(`!document.querySelector('[data-surface="peer-ask.allow"]')`);
+  await k.untilApi(async () => {
+    const d = k.published(await k.peerOn(ASK_EAST))?.discovery;
+    return !!d && ![...(Array.isArray(d.kinds) ? d.kinds : []), ...Object.keys(d.resources || {})]
+      .map(String).includes("note");
+  }, "east's stored surface of west to list no note", 200000);
+  ok("west's person serves more than east asks for, and east's next ask gives it back with no tap",
+     noAllow);
+  await shot("peer-wants-given-back");
 }
 
 async function peerCeilingStory() {
