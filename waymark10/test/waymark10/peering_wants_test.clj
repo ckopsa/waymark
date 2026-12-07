@@ -102,8 +102,19 @@
     (is (some? (:peer_public_key (data-of hosted hid))) "paired")
     {:hosted hosted :laptop laptop :hid hid :lid lid}))
 
+(defn- through
+  "A GET of the mount `path` on hosted `eng`, as Colton wearing `gid`."
+  [eng gid path]
+  (deref (future ((engine/handler eng) {:request-method :get
+                                       :uri (str "/api/-/via/laptop/" path)
+                                       :headers {"x-waymark-principal" (:id colton)
+                                                 "x-waymark-grant" gid
+                                                 "accept" "application/json"}}))
+         10000 nil))
+
 (deftest an-ask-is-held-for-the-owner-and-one-allow-gives-it
-  (let [{:keys [hosted laptop hid lid]} (pair! {})]
+  (let [{:keys [hosted laptop hid lid]} (pair! {})
+        gid (atom nil)]
     (testing "the owner on A writes wants; it reads sent"
       (restate! hosted hid {:wants [{:kind "ticket" :actions []} {:kind "note" :actions []}]})
       (is (= "sent" (:wants_state (data-of hosted hid)))))
@@ -133,6 +144,13 @@
       (remote/publish! laptop lid)
       ;; the engine's own kinds every principal reads are listed too
       (is (every? (kinds-of hosted hid) ["ticket" "note"]))
+      (let [g (:row (inv/create! hosted :grant {:audience (:id colton)
+                                                :scope [{:kind "laptop~ticket" :actions []}
+                                                        {:kind "laptop~note" :actions []}]}
+                                 {:principal sam}))]
+        (inv/invoke! hosted :grant (str (:id g)) :accept {} {:principal colton})
+        (reset! gid (str (:id g))))
+      (is (= 200 (:status (through hosted @gid "notes"))) "while given, A's router answers the kind")
       (asks/send-wants! hosted hid)
       (is (= "given" (:wants_state (data-of hosted hid)))))
     (testing "a narrower ask applies with no tap, and the kind given back leaves"
@@ -156,7 +174,11 @@
         (is ((:kind? vis) "ticket"))
         (is (not ((:kind? vis) "note")))
         (is (not ((:kind? vis) "held_call")) "an own-surface kind is not a peer's own"))
-      (is ((:kind? (grants/visibility laptop nil colton)) "held_call")))))
+      (is ((:kind? (grants/visibility laptop nil colton)) "held_call")))
+    (testing "a query of the kind given back, through A's router, answers not-found end to end"
+      (let [notes (through hosted @gid "notes")]
+        (is (= 404 (:status notes)) (pr-str notes)))
+      (is (= 200 (:status (through hosted @gid "tickets"))) "the kind still given answers"))))
 
 (deftest a-peer-serving-an-empty-scope-publishes-no-kinds
   (let [{:keys [laptop lid]} (pair! {:serve true :serve_scope []})]
