@@ -283,11 +283,18 @@
   (when (waiting? (peers/peer-row eng id) (Instant/now))
     (peers/refused! eng id sentence)))
 
+(defonce paired-hook
+  ;; (fn [eng id]) run after each pairing by address: peering/remote sets
+  ;; it to send this engine's publication at once (R-1.30c, R-4.7), as
+  ;; this namespace cannot require that one
+  (atom nil))
+
 (defn- pair!
   "Write the other engine's key and row on peer `id`, paired by address;
   then, when it waits with serve on, the serve grant its create stood
   for (R-1.30c). The guard of `admitted` judges that; a row it refuses
-  waits for its approve."
+  waits for its approve. Last, `paired-hook` sends the publication of a
+  row that now serves."
   [eng id public-key remote]
   (inv/invoke! eng :peer (str id) :paired
                {:peer_public_key public-key :remote_id (str remote) :paired_by "address"}
@@ -299,7 +306,9 @@
            (catch clojure.lang.ExceptionInfo e
              (peers/refused! eng id (str "The pairing completed; its serve part waits for a person's approve ("
                                          (or (some-> (ex-data e) :detail str not-empty) (ex-message e))
-                                         ").")))))))
+                                         ")."))))))
+  (when-some [f @paired-hook]
+    (try (f eng id) (catch Throwable _ nil))))
 
 ;; ── the engine that says hello (R-1.30a steps 1 and 4) ──────────────────────
 

@@ -185,6 +185,102 @@
         (is (= 200 (:status (address/greet! hosted hid))))
         (check-paired hosted laptop hid lid)))))
 
+(def ^:private read-only [{:kind "ticket" :actions []}])
+
+(defn- eventually
+  "`f`'s first truthy answer, asked each 100 ms for up to 5 seconds, or nil."
+  [f]
+  (loop [n 0]
+    (or (f)
+        (when (< n 50)
+          (Thread/sleep 100)
+          (recur (inc n))))))
+
+(defn- grant-id!
+  "A live grant of `scope` on `eng` for `p` → its id."
+  [eng p scope]
+  (let [g (:row (inv/create! eng :grant {:audience (:id p) :scope scope} {:principal sam}))]
+    (inv/invoke! eng :grant (str (:id g)) :accept {} {:principal p})
+    (str (:id g))))
+
+(defn- as-colton [handler gid method uri]
+  (handler {:request-method method
+            :uri uri
+            :headers {"x-waymark-principal" "colton"
+                      "x-waymark-grant" gid
+                      "accept" "application/json"}
+            :body (when (= :post method) "{}")}))
+
+(defn- body-of [answer]
+  (try (some-> (:body answer) str wire/read-json) (catch Exception _ nil)))
+
+(defn- surface-of [eng id]
+  (some-> (get-in (row-of eng id) [:data :surface]) str not-empty))
+
+(defn- check-mounted
+  "Within 5 seconds of the pairing, `hosted` mounts the laptop's tickets
+  with no further step, reads them, and writes none (the scope reads only)."
+  [hosted hh laptop hid lid tid]
+  (testing "the publication is taken within 5 seconds, with no further step"
+    (is (eventually #(surface-of hosted hid)) (refused-of laptop lid))
+    (is (nil? (peers/unpublished (row-of hosted hid)))))
+  (let [gid (grant-id! hosted colton [{:kind "laptop~ticket" :actions []}])]
+    (testing "the discovery lists the remote kind"
+      (is (str/includes? (str (:body (as-colton hh gid :get "/api/.well-known/waymark"))) "laptop~ticket")))
+    (testing "a query at the mount answers the laptop's tickets"
+      (let [a (as-colton hh gid :get "/api/-/via/laptop/tickets")]
+        (is (= 200 (:status a)) (pr-str a))
+        (is (str/includes? (str (:body a)) "Fix the gate"))))
+    (testing "a write through the mount is refused: the scope reads only"
+      (let [a (as-colton hh gid :post (str "/api/-/via/laptop/tickets/" tid "/close"))]
+        (is (not= 200 (:status a)) (pr-str a))
+        (is (= "open" (some-> (store/with-tx (:storage laptop)
+                                #(store/load-row (:storage laptop) % :ticket tid {}))
+                              :state name)))))))
+
+(deftest a-pairing-by-address-mounts-the-kinds-with-no-further-step
+  (testing "the hosted engine writes first"
+    (let [{hosted :eng hh :handler hosted-url :url} (engine-at)
+          {laptop :eng laptop-url :url} (engine-at)
+          _ (grant! laptop colton scope)
+          tid (str (:id (:row (inv/create! laptop :ticket {:title "Fix the gate"} {:principal colton}))))
+          hid (hosted-peer! hosted laptop-url)
+          lid (str (:id (:row (laptop-peer! laptop hosted-url {:serve_scope read-only}))))]
+      (is (= 200 (:status (address/greet! laptop lid))))
+      (check-mounted hosted hh laptop hid lid tid)))
+  (testing "the laptop writes first"
+    (let [{hosted :eng hh :handler hosted-url :url} (engine-at)
+          {laptop :eng laptop-url :url} (engine-at)
+          _ (grant! laptop colton scope)
+          tid (str (:id (:row (inv/create! laptop :ticket {:title "Fix the gate"} {:principal colton}))))
+          lid (str (:id (:row (laptop-peer! laptop hosted-url {:serve_scope read-only}))))
+          _ (address/greet! laptop lid)
+          hid (hosted-peer! hosted laptop-url)]
+      (is (= 200 (:status (address/greet! hosted hid))))
+      (check-mounted hosted hh laptop hid lid tid))))
+
+(deftest a-peer-that-serves-nothing-says-so-at-the-mount
+  (let [{hosted :eng hh :handler hosted-url :url} (engine-at)
+        {laptop :eng laptop-url :url} (engine-at)
+        hid (hosted-peer! hosted laptop-url)
+        lid (hosted-peer! laptop hosted-url "hosted")
+        gid (grant-id! hosted colton read-only)]
+    (is (= 200 (:status (address/greet! laptop lid))))
+    (Thread/sleep 300)
+    (testing "a row that mounts and does not serve is live with no approve"
+      (is (= "live" (state-of hosted hid)))
+      (is (= "live" (state-of laptop lid))))
+    (testing "no kind of the laptop is listed, and the row's page says why"
+      (is (nil? (surface-of hosted hid)))
+      (is (str/includes? (str (peers/unpublished (row-of hosted hid))) "laptop has published nothing"))
+      (is (not (str/includes? (str (:body (as-colton hh gid :get "/api/.well-known/waymark"))) "laptop~"))))
+    (testing "the mount answers the sentence, not No kind"
+      (let [a (as-colton hh gid :get "/api/-/via/laptop/tickets")
+            detail (str (:detail (body-of a)))]
+        (is (= 404 (:status a)))
+        (is (str/includes? detail "laptop has published nothing to this engine yet") (pr-str a))
+        (is (not (str/includes? detail "No kind")))))))
+
 (deftest a-lost-answer-is-given-again
   (let [{hosted :eng hosted-url :url hh :handler} (engine-at)
         {laptop :eng laptop-url :url} (engine-at)
@@ -317,7 +413,21 @@
         (is (= hid (get-in l [:data :remote_id])))
         (is (= "proposed" (state-of laptop lid)) "its serve part waits for the approve (R-10.9)")
         (is (nil? (get-in l [:data :serve_grant])))
-        (is (nil? (get-in l [:data :approved_by])))))))
+        (is (nil? (get-in l [:data :approved_by]))))
+      (let [hh (engine/handler hosted)
+            gid (grant-id! hosted colton read-only)]
+        (testing "until the approve, the mount says the laptop has published nothing yet"
+          (Thread/sleep 300)
+          (let [a (as-colton hh gid :get "/api/-/via/laptop/tickets")]
+            (is (= 404 (:status a)))
+            (is (str/includes? (str (:detail (body-of a))) "laptop has published nothing") (pr-str a))))
+        (testing "after the approve, the sweep sends the publication and the kinds are mounted"
+          (grant! laptop (as "olive") scope)
+          (inv/invoke! laptop :peer lid :approve {} {:principal (as "olive")})
+          (is (= "live" (state-of laptop lid)))
+          (remote/tick! laptop)
+          (is (eventually #(surface-of hosted hid)))
+          (is (nil? (peers/unpublished (row-of hosted hid)))))))))
 
 (deftest a-row-not-paired-in-24-hours-says-so-and-says-hello-no-more
   (let [{hosted-url :url} (engine-at)

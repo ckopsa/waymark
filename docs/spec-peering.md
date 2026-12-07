@@ -1020,7 +1020,14 @@ The approval makes the grant. A wider scope sends the row back to
   later (R-1.30); a restate that adds to `serve_scope` (`widened_by`).
   The create is the approval only for a row that a person made or
   allowed with that `url` on it: the engine marks it `create_approves`,
-  and a restate that writes a new url clears the mark.
+  and a restate that writes a new url clears the mark. When the pairing
+  completes, each engine does at once what it does after an approve: the
+  engine that serves, its serve grant made, sends its publication to the
+  other (R-4.7), and sends it again each quarter second for up to 5
+  seconds while the other does not take it, since the two engines pair
+  one after the other; what is still not taken, the minute's sweep sends.
+  The order of the two creates does not matter. A row with `mount` on
+  and `serve` off needs no approve: it is `live` when it is paired.
 - **R-1.30d** *A code with no url.* An engine with no public address
   (no `WAYMARK10_PUBLIC_URL`) makes a code that carries no url, and its
   answer says so in `url_note`: the person on the other engine must
@@ -1269,7 +1276,14 @@ where a kind name goes:
   other key changes shape. A client that ignores the key still works.
 - **R-4.7** Away (D-4): a remote kind stays in the list with
   `peer.state` `away`. Each call to it is refused at once (R-2.10). A
-  peer that never published, or that is retired, lists nothing.
+  peer that never published, or that is retired, lists nothing. A peer
+  that mounts and has published nothing yet (its engine waits for an
+  approve, or does not serve this one) does not answer "No kind" at its
+  mount: to a caller its audience admits, the mount answers 404
+  `not-published` with a sentence that names the peer and says it has
+  published nothing to this engine yet, and the peer row's computed
+  field `unpublished` says the same. A pairing by address publishes at
+  once (R-1.30c).
   Absence answers "may I see it". `away` answers "can it be reached
   now". Only a caller who may see the kind gets the second answer.
 - **R-4.8** A new namespace, `peer_surface.clj`, makes the merge.

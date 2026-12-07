@@ -835,6 +835,21 @@
 (defn- link-field [row ctx]
   (link-of row (:now ctx)))
 
+(defn unpublished
+  "R-4.7: what a peer that mounts here and has published nothing yet
+  says, on its page and at its mount in place of a kind that does not
+  exist; nil when it holds a publication or does not mount."
+  [row]
+  (let [d (:data row)]
+    (when (and (true? (:mount d))
+               (contains? #{"live" "paused"} (some-> (:state row) name))
+               (nil? (some-> (:surface d) str not-empty)))
+      (str "The peer " (:name d) " has published nothing to this engine yet: "
+           "its engine does not serve this one, or its serve part waits for an approve there."))))
+
+(defn- unpublished-field [row _ctx]
+  (unpublished row))
+
 (defn- scope-line [{k :kind ds :actions}]
   (str (some-> k name) (when (seq ds) (str " " (str/join "/" (map name ds))))))
 
@@ -1233,7 +1248,13 @@
                :x-display
                {:label "Its link"
                 :help "connected when the other engine was heard within a minute, away when longer ago, never when it has not been. Worked out at read time from Last seen."}
-               :fn link-field}}
+               :fn link-field}
+              :unpublished
+              {:schema :string
+               :x-display
+               {:label "Its publication"
+                :help "Says so while a peer this engine mounts has published nothing here yet (R-4.7). Worked out at read time."}
+               :fn unpublished-field}}
    :unique [[:name {:while #{:proposed :live :paused}}]]
    :schema (into [:map] (concat own-fields [narrowings-field] engine-fields))
    :create-schema (into [:map] (conj own-fields code-field))
