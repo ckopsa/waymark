@@ -7,6 +7,7 @@
             [clojure.test :refer [deftest is testing]]
             [waymark10.resource :as r]
             [waymark10.server.engine :as engine]
+            [waymark10.server.grants :as grants]
             [waymark10.server.held-calls :as held]
             [waymark10.server.invoke :as inv]
             [waymark10.server.peering.address :as address]
@@ -143,7 +144,23 @@
         (is (not= grant-before (:serve_grant (data-of laptop lid))) "the serve grant is narrowed")
         (is (empty? (held-asks laptop)) "no held call")
         (is (contains? (served-kinds laptop lid) "ticket"))
-        (is (not (contains? (served-kinds laptop lid) "note")))))))
+        (is (not (contains? (served-kinds laptop lid) "note")))))
+    (testing "B publishes only what the serve grant names, and A takes the narrower surface at once"
+      (is (= #{"ticket"} (served-kinds laptop lid)))
+      (is (= "mirrored" (get-in (remote/publish! laptop lid) [:body :outcome])))
+      (is (contains? (kinds-of hosted hid) "ticket"))
+      (is (not (contains? (kinds-of hosted hid) "note")) "the kind given back leaves A's discovery"))
+    (testing "on B, peer:<id> reads no kind its serve grant does not name; a local principal still reads its own"
+      (let [vis (grants/visibility laptop (str (:serve_grant (data-of laptop lid)))
+                                   (t/principal {:id (str peers/principal-prefix lid) :type :agent}))]
+        (is ((:kind? vis) "ticket"))
+        (is (not ((:kind? vis) "note")))
+        (is (not ((:kind? vis) "held_call")) "an own-surface kind is not a peer's own"))
+      (is ((:kind? (grants/visibility laptop nil colton)) "held_call")))))
+
+(deftest a-peer-serving-an-empty-scope-publishes-no-kinds
+  (let [{:keys [laptop lid]} (pair! {:serve true :serve_scope []})]
+    (is (empty? (served-kinds laptop lid)))))
 
 (deftest a-wider-ask-waits-and-a-refuse-leaves-the-scope
   (let [{:keys [hosted laptop hid lid]} (pair! {:serve true :serve_scope [{:kind "ticket" :actions []}]})

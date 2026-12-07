@@ -1402,7 +1402,12 @@ where a kind name goes:
   "mirrored" | "unchanged"}`, or the refusal of R-4.3.
 - **R-4.2** The first projection belongs to the serving engine. Its
   router serves `peer:<id>` what the serve grant permits. The local
-  engine does not see a wider surface.
+  engine does not see a wider surface. A `peer:<id>` reads, and its
+  publication lists, only the kinds and powers its serve grant names: a
+  kind each local principal reads as its own (an own-surface kind, such
+  as `grant`, `approval_request` or `held_call`) is not read by a peer
+  unless `serve_scope` names it. With `serve` on and an empty
+  `serve_scope`, the publication lists no kinds.
 - **R-4.3** The local engine refuses a publication, and keeps the
   surface that it has, in these cases: it does not speak `protocol`;
   `waymark` is not `"10"`; a kind, domain, power token or tool contains
@@ -1474,7 +1479,10 @@ where a kind name goes:
   answers a faster publication with 429 and `Retry-After`. The serving
   engine sends only its latest surface when it tries again. After 60 in
   one day, the local engine writes the sentence to `refused`. It keeps
-  the last good surface.
+  the last good surface. A publication that drops a kind or a power and
+  names none the stored surface does not is not counted: the local
+  engine takes it at once and replaces the stored surface whole, so a
+  kind given back leaves its discovery with no wait (R-1.18d).
 
 ## 5. Reading and acting (E)
 

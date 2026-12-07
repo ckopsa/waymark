@@ -160,6 +160,26 @@
       :else
       (swap! taken assoc (str id) (conj recent now)))))
 
+(defonce ^:private counted
+  ;; peer id → the hash of its last publication take-one! counted
+  (atom {}))
+
+(defn- narrower?
+  "Does publication `pub` drop a kind or a power of the surface peer `row`
+  holds, and name none it does not hold (R-4.13)? A narrower one is taken
+  at once: a kind given back leaves this engine's discovery with no wait."
+  [row pub]
+  (when-some [old (some-> (get-in row [:data :surface]) str not-empty
+                          (#(try (wire/read-json %) (catch Exception _ nil))))]
+    (let [old (canonical old)
+          new (canonical pub)
+          kinds #(set (get-in % ["discovery" "kinds"]))
+          tools #(set (mapcat (fn [s] (keys (get-in % ["powers" s]))) ["links" "actions"]))]
+      (and (map? old)
+           (every? (kinds old) (kinds new))
+           (every? (tools old) (tools new))
+           (or (not= (kinds old) (kinds new)) (not= (tools old) (tools new)))))))
+
 (defn publish!
   "The judgment of PUT /api/-/peers/{id}/surface (R-4.1, R-4.3, R-4.10,
   R-4.11, R-4.13): publication `pub` from peer `row` at `now` → {:peer
@@ -177,7 +197,11 @@
     (let [h (hash-of pub)]
       (if (= h (get-in row [:data :surface_hash]))
         (answer "unchanged")
-        (do (take-one! eng id now)
+        ;; a narrower one, and one that restores the surface last
+        ;; counted, is no new change: neither waits (R-4.13)
+        (do (when-not (or (narrower? row pub) (= h (get @counted id)))
+              (take-one! eng id now)
+              (swap! counted assoc id h))
             (inv/invoke! eng :peer id :publish
                          {:surface (wire/write-json pub) :surface_hash h}
                          {:principal peers/engine-actor})
