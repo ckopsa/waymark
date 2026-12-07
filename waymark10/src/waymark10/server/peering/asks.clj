@@ -142,6 +142,24 @@
 
       :else {:wants_state "waiting"})))
 
+(defn published-state
+  "Where the ask recorded on peer `row` is, as this engine's publication
+  tells it (R-1.18f, R-1.18g) → {wants_hash wants_state refused?}, or nil
+  when it holds no ask. It writes nothing, so a publication's hash moves
+  only when the state does."
+  [eng row]
+  (let [d (:data row)
+        h (some-> (:asked_hash d) str not-empty)]
+    (when (and h (seq (:asked_scope d)))
+      (assoc (cond
+               (given? row (entries (:asked_scope d))) {:wants_state "given"}
+
+               (or (= h (:ask_refused d)) (= "refused" (hold-state eng (:ask_hold d))))
+               {:wants_state "refused" :refused refused-sentence}
+
+               :else {:wants_state "waiting"})
+             :wants_hash h))))
+
 (defn- shown
   "What the held ask says to the owner (R-1.18d)."
   [d asked]
@@ -287,3 +305,11 @@
                            :refused (when (string? refused)
                                       (try (URLDecoder/decode ^String refused "UTF-8")
                                            (catch Exception _ refused)))}))))
+
+(defn publication-answered!
+  "Engine A: the state of its ask that the other engine's publication
+  carried as `wants` (R-1.18f, R-1.18g), when it names the current one."
+  [eng id {h :wants_hash :as told}]
+  (when (and (string? h) (not (str/blank? h)))
+    (when (= h (:hash (wants-message (peers/peer-row eng id))))
+      (answered! eng id h told))))

@@ -24,6 +24,7 @@
   (:require [clojure.string :as str]
             [waymark10.server.grants :as grants]
             [waymark10.server.invoke :as inv]
+            [waymark10.server.peering.asks :as asks]
             [waymark10.server.peering.owner :as owner]
             [waymark10.server.peering.rewrite :as rewrite]
             [waymark10.server.peers :as peers]
@@ -170,6 +171,9 @@
     (when-some [why (refusal pub)]
       (refused! eng id why)
       (throw (p/problem :invalid 422 "Publication refused" {:detail why})))
+    ;; where this engine's ask is, as the other engine tells it (R-1.18f)
+    (when (map? (:wants pub))
+      (asks/publication-answered! eng id (:wants pub)))
     (let [h (hash-of pub)]
       (if (= h (get-in row [:data :surface_hash]))
         (answer "unchanged")
