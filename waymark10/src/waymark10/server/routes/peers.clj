@@ -36,6 +36,7 @@
             [waymark10.server.peer-calls :as peer-calls]
             [waymark10.server.peer-surface :as peer-surface]
             [waymark10.server.peering.address :as address]
+            [waymark10.server.peering.asks :as asks]
             [waymark10.server.peering.events :as peer-events]
             [waymark10.server.peering.owner :as owner]
             [waymark10.server.peering.remote :as remote]
@@ -189,6 +190,20 @@
       (peers/seen! eng id (now-of eng))
       (router/json-response 200 (peer-surface/publish! eng row doc (now-of eng))))))
 
+(defn- wants-put
+  "PUT /api/-/peers/{id}/wants — {wants, hash}: what the other engine
+  asks this one to serve it (R-1.18c, R-1.18d) → {peer, wants_state,
+  wants_hash, refused?}, or the 429 of R-1.18e."
+  [eng]
+  (fn [{{:keys [id]} :path-params :as req}]
+    (let [{:keys [body]} (authenticate! eng req id)
+          msg (json-of body)]
+      (when-not (map? msg)
+        (invalid! "Send {\"wants\", \"hash\"}: the scope entries this engine is asked to serve, and their hash."))
+      (peers/seen! eng id (now-of eng))
+      (router/json-response 200 (assoc (asks/take-ask! eng id msg (now-of eng))
+                                       :peer (get-in (peers/peer-row eng id) [:data :name]))))))
+
 ;; ── the link (R-2.4 to R-2.13) ──────────────────────────────────────────
 
 (defn- query-param [req k]
@@ -214,10 +229,17 @@
     (peers/seen! eng id (now-of eng))
     ;; R-1.31: the confirm of a rotate this row's answer carried
     (peers/rotate-confirmed! eng id (query-param req "rotated"))
+    ;; R-1.18c: the state of this row's ask, as the other engine took it
+    (asks/poll-answered! eng id (query-param req "wants_hash") (query-param req "wants_state")
+                         (query-param req "wants_refused"))
     (let [calls (relay-calls/take! id (* 1000 (long (wait-of req))))
-          rotate (peers/rotate-message eng (peers/peer-row eng id))]
+          row (peers/peer-row eng id)
+          rotate (peers/rotate-message eng row)
+          wants (asks/wants-message row)]
       (peers/seen! eng id (now-of eng))
-      (router/json-response 200 (cond-> {:calls calls} rotate (assoc :rotate rotate))))))
+      (router/json-response 200 (cond-> {:calls calls}
+                                  rotate (assoc :rotate rotate)
+                                  wants (assoc :wants wants))))))
 
 (defn- call-post
   "POST /api/-/peers/{id}/calls/{call} — {status, headers, body}, handed
@@ -415,6 +437,7 @@
             ["/api/-/peers/:id/hello" {:get (hello-get eng)}]
             ["/api/-/peers/:id/key" {:put (key-put eng)}]
             ["/api/-/peers/:id/surface" {:put (surface-put eng)}]
+            ["/api/-/peers/:id/wants" {:put (wants-put eng)}]
             ["/api/-/peers/:id/listen" {:put (listen-put eng)}]
             ["/api/-/peers/:id/calls" {:get (calls-get eng)}]
             ["/api/-/peers/:id/calls/:call" {:post (call-post eng)}]

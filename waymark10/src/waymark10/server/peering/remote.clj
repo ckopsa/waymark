@@ -44,6 +44,7 @@
             [waymark10.server.outside-principal :as op]
             [waymark10.server.peer-calls :as peer-calls]
             [waymark10.server.peering.address :as address]
+            [waymark10.server.peering.asks :as asks]
             [waymark10.server.peer-surface :as surface]
             [waymark10.server.peering.events :as events]
             [waymark10.server.peers :as peers]
@@ -239,7 +240,8 @@
       {:status 0 :why "This peer has no url, key or row there to poll."}
       (let [n (get @confirms (str id))
             resp (peers/send! url :get (str "/api/-/peers/" remote "/calls?wait=" wait-seconds
-                                            (when n (str "&rotated=" n)))
+                                            (when n (str "&rotated=" n))
+                                            (asks/poll-query! id))
                               k nil)
             body (when (peers/ok? resp)
                    (try (wire/read-json (str (:body resp))) (catch Exception _ nil)))
@@ -252,6 +254,8 @@
           (when-some [taken (try (some->> (:rotate body) (peers/take-rotate! eng id))
                                  (catch Exception _ nil))]
             (swap! confirms assoc (str id) taken))
+          ;; R-1.18c: the other engine's ask, its state told on the next poll
+          (asks/poll-took! eng id (:wants body) (Instant/now))
           (doseq [c calls]
             (future (try (answer-call! eng id url k remote c) (catch Throwable _ nil)))))
         (assoc resp :calls (count calls))))))
@@ -595,7 +599,8 @@
                                             (try (tick! eng) (catch Throwable _ nil))
                                             (try (address/greet-each! eng) (catch Throwable _ nil))
                                             (try (dial-each! eng #(.isShutdown ex)) (catch Throwable _ nil))
-                                            (try (events-each! eng #(.isShutdown ex)) (catch Throwable _ nil)))
+                                            (try (events-each! eng #(.isShutdown ex)) (catch Throwable _ nil))
+                                            (try (asks/sweep! eng) (catch Throwable _ nil)))
                              0 60 TimeUnit/SECONDS)
     (.scheduleWithFixedDelay ex ^Runnable (fn [] (try (peers/sweep-rotates! eng) (catch Throwable _ nil)))
                              0 (long peers/rotate-retry-seconds) TimeUnit/SECONDS)

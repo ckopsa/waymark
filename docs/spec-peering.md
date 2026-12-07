@@ -560,7 +560,11 @@ The approval makes the grant. A wider scope sends the row back to
   says to name the kind for an action. A serve grant made before this
   rule from such an entry is read as read only for the `*` entry; at
   start the engine writes that sentence in `refused` of the peer row.
-  `a-peer-asks-for-nothing` stays as the second wall. The same wall
+  `a-peer-asks-for-nothing` stays as the second wall. The other engine
+  can ask for a serve scope (R-1.18b to R-1.18h), but its ask is a
+  message of the peer wire and not an `approval_request`: it changes
+  the serve scope at once only when it is narrower, and else only when
+  a person on this engine allows it. The same wall
   for an `integration:<id>` principal is not part of this rule.
 - **R-1.18a** *A peer's `url` and `mount` after the create.* A mistake
   at the create does not cost a retire and a new pairing: `restate` of
@@ -588,6 +592,81 @@ The approval makes the grant. A wider scope sends the row back to
   - A row that is `live` or `proposed`, whose link reads never and that
     holds a `refused` sentence, leads its page with that sentence: its
     summary line carries it, cut at 140 characters.
+- **R-1.18b** *What this engine wants from the other engine* (decided
+  2026-12-07). The owner of a peer says on the MOUNTING engine what
+  access that engine needs. The peer row has the field `wants`, label
+  "What this engine wants from it". The owner writes it on `create` and
+  on `restate` (`:restates`). It is a list of scope entries, each with
+  `kind` and `actions` only (the rule of R-8.2: no `ids`, `filter`,
+  `fields` or `in_domain`). A `kind` is a kind name of the other
+  engine, without the `peer~` prefix. The guard `wants-needs-mount`
+  refuses a `wants` that is not empty when `mount` is off. An empty or
+  absent `wants` sends no ask, and all works as before.
+- **R-1.18c** *The ask on the wire.* A changed `wants` makes
+  `wants_state` read `sent`. Engine A sends the ask to engine B as one
+  signed message `{wants, hash}`: the whole list, its entries in a
+  fixed order, and the sha256 of its JSON. When A's row has a `url`, A
+  sends it as `PUT /api/-/peers/{id}/wants`, on its minute tick, while
+  B has not answered that hash or holds it for its person. When B dials
+  A (A's row has no `url`), A puts it in the answer to B's long poll, as
+  `wants`, the same way `rotate` travels (R-1.31), and B tells its state
+  on its next long poll with `wants_hash`, `wants_state` and
+  `wants_refused`. The message is idempotent: the same hash two times
+  changes nothing on B.
+- **R-1.18d** *Engine B records the ask, and never widens by itself.*
+  B writes the list to the engine-written field `asked_scope` of its
+  peer row, with `asked_at` and `asked_hash`. Then B compares the list
+  with `serve_scope`:
+  - *Equal:* nothing more. The state is `given`.
+  - *Narrower* (each asked entry is within `serve_scope`, and `serve` is
+    on with a serve grant): B applies it at once with the engine door
+    `give_back`, by the engine actor, and narrows the serve grant as a
+    narrower restate does (R-1.18). A peer can give back access with no
+    tap. The log names the door and the engine actor. The state is
+    `given`.
+  - *Wider in any part, or `serve` is off:* B changes nothing. B makes
+    ONE `held_call` for the owner of its peer row, and writes its id to
+    `ask_hold`. Its call is `peer.restate` of that row with
+    `serve: true` and `serve_scope` = the asked list. Its `shown`
+    sentence says: "<peer name> asks to do this here: <the scope in
+    words>. Now it may: <the current scope in words, or nothing>." The
+    state is `waiting`. The person's Allow runs it exactly as written.
+    A restate by the owner of the row whose `serve_scope` is exactly
+    `asked_scope` is its approve, within what that person holds: the
+    person is the approver, so no second `approve` is asked, and the
+    row is `live` with the new serve grant. Refuse leaves `serve_scope`
+    as it is, and the state is `refused`.
+- **R-1.18e** *A peer cannot nag, and cannot ask for an ask.* B holds at
+  most one ask for each peer: a new ask withdraws the held call of the
+  one before. An ask with the hash of an ask that a person refused
+  (`ask_refused`) makes no new held call; `asked_scope` shows it, and
+  the person can apply it with their own restate. Before B holds an
+  ask, it judges the list as the guards of `serve_scope` judge it
+  (`a-serve-scope-gives-no-ask`, `a-star-entry-reads-only`,
+  `scope-names-real-kinds`). B does not record or hold a list that
+  fails: it answers the sentence, and A writes it to `refused` on its
+  row, with the state `refused`. B takes at most 6 new asks of each peer
+  in an hour; it answers 429 with `Retry-After` to the seventh.
+- **R-1.18f** *Engine A shows where the ask is.* A's row has the
+  engine-written fields `wants_state` and `wants_hash`: `sent`,
+  `waiting` (B holds it for its person), `given` (B's `serve_scope` now
+  covers it), or `refused` (with B's sentence in `refused`). B tells A
+  the state in its answer to the `PUT`, and on its next long poll. While
+  the state is `waiting`, A sends the same ask again each minute, and
+  B answers its state again.
+- **R-1.18g** *The words to ask with.* To write `wants`, the owner on A
+  must know B's kind names. When B's row has `serve` on, OR holds an
+  `asked_scope`, B's publication carries `ask`: each kind name of B
+  with its action names, and nothing else (no rows and no fields), as
+  `doors.ask` does for a local principal. A's schema for `wants` reads
+  the `x-options` of its `kind` from there, and B also tells the state
+  of the ask in its publication. *Not built yet* (ticket d94e8306):
+  `wants` takes names as typed, and B judges them (R-1.18e).
+- **R-1.18h** *What it does not change.* The approval is on engine B, by
+  B's person. Engine A cannot approve its own access, and a tap on A
+  never changes B. A local grant on a remote kind (R-8.1 to R-8.3) is a
+  different thing and stays: `wants` says what B serves to A; a grant
+  on A says which callers of A may use it.
 - **R-1.19** With `:when`, a row whose `:when` field is off is born
   `live` and has no grant. Example: a peer with only the mount part.
 - **R-1.20** *One home for each action.* This rule of `:flow` and
@@ -868,6 +947,10 @@ The approval makes the grant. A wider scope sends the row back to
     `restate` (R-1.18). It reads the literal `"peer:"`, because
     `outside-principal?` lives in a namespace that requires `grants`.
     An agent of a member still files an anchored ask.
+    The ask of R-1.18c is not an `approval_request`: it is a message
+    of the peer wire, for the serve scope of the peer's own row only,
+    and only a person's tap on the serving engine makes it law. Thus
+    `a-peer-asks-for-nothing` and R-1.18c do not contradict.
   - *Two rules side by side, on purpose* (decided 2026-12-06). An
     `integration:<id>` principal files an `approval_request` that the
     engine anchors to its own grant, as before, and a person decides
@@ -1087,6 +1170,12 @@ The approval makes the grant. A wider scope sends the row back to
   answers a pairing code; step 2 carries it in `pairing_code`, the
   person approves the serve part, and the pairing completes by code
   (R-1.29).
+
+  The short way, with an ask (R-1.18b): on the laptop the person
+  creates `peer {name: "hosted", url, mount: off, serve: off}`, with no
+  scope; on the hosted engine the member writes `wants` on its row. The
+  laptop holds the ask for its person, and one Allow there makes the
+  serve grant (R-1.18d).
 
   The owner and the principals that act for the owner can then use the
   remote kinds. A scoped agent of the owner asks for the remote kinds in

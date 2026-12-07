@@ -526,6 +526,15 @@
     (revoke-worn! grant actor row ctx)
     gid))
 
+(defn regrant-to!
+  "Make the grant the row's `grant` field names from `wanted` as
+  `actor`, in the move's transaction, as a restate does (R-1.18,
+  R-1.18d); nothing wanted revokes it. → the new grant's id, or nil."
+  [prefix grant actor row wanted ctx]
+  (if (seq wanted)
+    (regrant! prefix grant actor row wanted ctx)
+    (do (revoke-worn! grant actor row ctx) nil)))
+
 (defn- worn-scope
   "The scope of the grant the row wears, when it is offered or accepted."
   [grant row ctx]

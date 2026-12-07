@@ -1,0 +1,200 @@
+(ns waymark10.peering-wants-test
+  "The ask of a mounting engine (docs/spec-peering.md R-1.18b to
+  R-1.18h): two engines in one JVM, paired by address. The owner on the
+  hosted engine (A) writes `wants`; the laptop (B) holds a wider ask for
+  its person's tap, and applies a narrower one at once."
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [waymark10.resource :as r]
+            [waymark10.server.engine :as engine]
+            [waymark10.server.held-calls :as held]
+            [waymark10.server.invoke :as inv]
+            [waymark10.server.peering.address :as address]
+            [waymark10.server.peering.asks :as asks]
+            [waymark10.server.peering.remote :as remote]
+            [waymark10.server.peers :as peers]
+            [waymark10.server.store :as store]
+            [waymark10.server.store.memory :as memory]
+            [waymark10.test.db]
+            [waymark10.types :as t]
+            [waymark10.wire :as wire]))
+
+(def ^:private colton (t/principal {:id "colton" :display "Colton"}))
+
+(def ^:private sam (t/principal {:id "sam" :display "Sam"}))
+
+(defn- kind [k plural]
+  (r/resource
+   {:kind k
+    :plural plural
+    :states [:open :closed]
+    :initial :open
+    :terminal #{:closed}
+    :summary "{data.title} · {state}"
+    :schema [:map [:title [:string {:min 1 :max 60}]]]
+    :filterable {:state #{:eq :in}}
+    :actions
+    {:close {:from #{:open} :to :closed
+             :safety {:idempotent true :reversible false :confirm false
+                      :one-way "Closing is acknowledged."}
+             :display {:label "Close" :order 1 :description "Close this one"}}}}))
+
+(def ^:private ticket (kind :ticket "tickets"))
+
+(def ^:private note (kind :note "notes"))
+
+(def ^:private counter (atom 0))
+
+(defn- engine-at []
+  (let [url (str "http://localhost:" (+ 8760 (swap! counter inc)))
+        eng (engine/engine {:storage (memory/storage) :resources [ticket note]
+                            :peering {:public-url url}})]
+    (swap! peers/handlers assoc url (engine/handler eng))
+    {:eng eng :url url}))
+
+(defn- grant!
+  "A live grant of `scope` on `eng` for `p`: the owner's bound (R-10.8)."
+  [eng p scope]
+  (let [g (:row (inv/create! eng :grant {:audience (:id p) :scope scope} {:principal sam}))]
+    (inv/invoke! eng :grant (str (:id g)) :accept {} {:principal p})))
+
+(defn- row-of [eng id] (peers/peer-row eng (str id)))
+
+(defn- data-of [eng id] (:data (row-of eng id)))
+
+(defn- state-of [eng id] (some-> (:state (row-of eng id)) name))
+
+(defn- holds [eng]
+  (let [st (:storage eng)]
+    (vec (store/with-tx st #(store/query-rows st % :held_call {} {:limit 50})))))
+
+(defn- held-asks [eng]
+  (filterv #(= "held" (some-> (:state %) name)) (holds eng)))
+
+(defn- restate! [eng id inp]
+  (inv/invoke! eng :peer (str id) :restate inp {:principal colton}))
+
+(defn- kinds-of
+  "The kinds of the other engine that hosted's row `hid` lists."
+  [eng hid]
+  (some-> (:surface (data-of eng hid)) str not-empty wire/read-json :discovery :kinds set))
+
+(defn- served-kinds
+  "The kinds the laptop's row `lid` publishes now."
+  [eng lid]
+  (set (get-in (remote/publication eng (row-of eng lid)) [:discovery :kinds])))
+
+(defn- pair!
+  "Hosted (A) mounts the laptop; the laptop (B) is `more` (serve off and
+  no scope unless it says). → {:hosted :laptop :hid :lid}."
+  [more]
+  (let [{hosted :eng hosted-url :url} (engine-at)
+        {laptop :eng laptop-url :url} (engine-at)
+        hid (str (:id (:row (inv/create! hosted :peer {:name "laptop" :url laptop-url :mount true :serve false}
+                                         {:principal colton}))))
+        _ (grant! laptop colton [{:kind "ticket" :actions ["close"]} {:kind "note" :actions ["close"]}])
+        lid (str (:id (:row (inv/create! laptop :peer (merge {:name "hosted" :url hosted-url
+                                                             :mount false :serve false}
+                                                            more)
+                                         {:principal colton}))))]
+    (is (= 200 (:status (address/greet! laptop lid))))
+    (is (some? (:peer_public_key (data-of hosted hid))) "paired")
+    {:hosted hosted :laptop laptop :hid hid :lid lid}))
+
+(deftest an-ask-is-held-for-the-owner-and-one-allow-gives-it
+  (let [{:keys [hosted laptop hid lid]} (pair! {})]
+    (testing "the owner on A writes wants; it reads sent"
+      (restate! hosted hid {:wants [{:kind "ticket" :actions []} {:kind "note" :actions []}]})
+      (is (= "sent" (:wants_state (data-of hosted hid)))))
+    (testing "B, serve off, holds ONE call for its owner and serves nothing"
+      (is (= 200 (:status (asks/send-wants! hosted hid))))
+      (is (= "waiting" (:wants_state (data-of hosted hid))))
+      (let [d (data-of laptop lid)]
+        (is (not (true? (:serve d))))
+        (is (nil? (:serve_grant d)))
+        (is (= #{"ticket" "note"} (set (map :kind (:asked_scope d)))))
+        (is (some? (:ask_hold d))))
+      (let [[h :as hs] (held-asks laptop)]
+        (is (= 1 (count hs)))
+        (is (= "peer.restate" (get-in h [:data :tool])))
+        (is (str/includes? (str (get-in h [:data :shown])) "Now it may: nothing"))))
+    (testing "the same ask again makes no second held call"
+      (asks/send-wants! hosted hid)
+      (is (= 1 (count (holds laptop)))))
+    (testing "one Allow: B serves it with no second approve, and A's discovery lists it"
+      (let [out (inv/invoke! laptop :held_call (str (:ask_hold (data-of laptop lid))) :allow {}
+                             {:principal colton})]
+        (held/forward! laptop (:row out)))
+      (is (= "live" (state-of laptop lid)))
+      (is (true? (:serve (data-of laptop lid))))
+      (is (some? (:serve_grant (data-of laptop lid))))
+      (is (= "colton" (:approved_by (data-of laptop lid))))
+      (remote/publish! laptop lid)
+      ;; the engine's own kinds every principal reads are listed too
+      (is (every? (kinds-of hosted hid) ["ticket" "note"]))
+      (asks/send-wants! hosted hid)
+      (is (= "given" (:wants_state (data-of hosted hid)))))
+    (testing "a narrower ask applies with no tap, and the kind given back leaves"
+      (let [grant-before (:serve_grant (data-of laptop lid))]
+        (restate! hosted hid {:wants [{:kind "ticket" :actions []}]})
+        (asks/send-wants! hosted hid)
+        (is (= "given" (:wants_state (data-of hosted hid))))
+        (is (= ["ticket"] (mapv :kind (:serve_scope (data-of laptop lid)))))
+        (is (not= grant-before (:serve_grant (data-of laptop lid))) "the serve grant is narrowed")
+        (is (empty? (held-asks laptop)) "no held call")
+        (is (contains? (served-kinds laptop lid) "ticket"))
+        (is (not (contains? (served-kinds laptop lid) "note")))))))
+
+(deftest a-wider-ask-waits-and-a-refuse-leaves-the-scope
+  (let [{:keys [hosted laptop hid lid]} (pair! {:serve true :serve_scope [{:kind "ticket" :actions []}]})
+        grant (:serve_grant (data-of laptop lid))]
+    (is (some? grant) "B serves tickets to read")
+    (testing "a wider ask on a live row: B serves the old scope until the tap"
+      (restate! hosted hid {:wants [{:kind "ticket" :actions ["close"]}]})
+      (asks/send-wants! hosted hid)
+      (is (= "waiting" (:wants_state (data-of hosted hid))))
+      (is (= grant (:serve_grant (data-of laptop lid))))
+      (is (= 1 (count (held-asks laptop))))
+      (is (str/includes? (str (get-in (first (held-asks laptop)) [:data :shown])) "Now it may: ticket")))
+    (testing "Refuse leaves it; the same ask again makes no second held call"
+      (inv/invoke! laptop :held_call (str (:ask_hold (data-of laptop lid))) :refuse
+                   {:reason "Not now."} {:principal colton})
+      (asks/send-wants! hosted hid)
+      (is (= "refused" (:wants_state (data-of hosted hid))))
+      (is (= grant (:serve_grant (data-of laptop lid))))
+      (is (= [{:kind "ticket" :actions []}]
+             (mapv #(update % :actions vec) (:serve_scope (data-of laptop lid)))))
+      (is (= 1 (count (holds laptop)))))
+    (testing "an ask for approval_request create is not held; A's refused holds B's sentence"
+      (restate! hosted hid {:wants [{:kind "approval_request" :actions ["create"]}]})
+      (asks/send-wants! hosted hid)
+      (is (= "refused" (:wants_state (data-of hosted hid))))
+      (is (str/includes? (str (:refused (data-of hosted hid))) "approval_request create"))
+      (is (= 1 (count (holds laptop)))))
+    (testing "a `*` entry with actions is not held"
+      (restate! hosted hid {:wants [{:kind "*" :actions ["close"]}]})
+      (asks/send-wants! hosted hid)
+      (is (= "refused" (:wants_state (data-of hosted hid))))
+      (is (str/includes? (str (:refused (data-of hosted hid))) "`*` entry"))
+      (is (= 1 (count (holds laptop)))))))
+
+(deftest wants-needs-mount
+  (let [{laptop :eng} (engine-at)]
+    (is (thrown? Exception
+                 (inv/create! laptop :peer {:name "other" :mount false :serve false
+                                            :wants [{:kind "ticket" :actions []}]}
+                              {:principal colton})))))
+
+(deftest the-long-poll-carries-the-ask
+  (let [{:keys [hosted laptop hid lid]} (pair! {})]
+    (restate! hosted hid {:url nil :wants [{:kind "ticket" :actions []}]})
+    (is (nil? (:url (data-of hosted hid))) "A does not dial; B polls it")
+    (is (nil? (asks/send-wants! hosted hid)) "no PUT without a url")
+    (testing "the answer to B's poll carries the ask, and B holds it"
+      (remote/poll-once! laptop lid 0)
+      (is (= 1 (count (held-asks laptop))))
+      (is (= ["ticket"] (mapv :kind (:asked_scope (data-of laptop lid))))))
+    (testing "B's next poll tells A where it is"
+      (remote/poll-once! laptop lid 0)
+      (is (= "waiting" (:wants_state (data-of hosted hid))))
+      (is (= 1 (count (holds laptop))) "the same ask makes no second held call"))))
