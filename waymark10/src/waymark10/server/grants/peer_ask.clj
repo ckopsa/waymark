@@ -16,7 +16,9 @@
   ;; an ask from peer:<id> would widen its serve grant past serve_scope
   ;; when anchored, or mint it a second grant when not. The literal
   ;; prefix, because outside-principal? lives in a namespace that
-  ;; requires grants
+  ;; requires grants. ONLY `peer:`, ON PURPOSE (R-1.25): an
+  ;; integration:<id> still files an ask anchored to its own grant and
+  ;; a person decides it; do not widen this to outside-principal?
   (if (str/starts-with? (str (:id (:principal ctx))) "peer:")
     (t/deny)
     (t/allow)))
