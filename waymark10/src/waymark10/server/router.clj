@@ -1047,6 +1047,19 @@
         (json-response 202 doc media-type
                        {"Location" (:self doc)})))))
 
+(defn- confirm-required
+  "The 409 a confirm door answers when the `waymark-confirm` header does
+  not carry its sentence: the sentence and the header's name ride the
+  answer, so a caller (or a peer's UI) can show it."
+  [aname sentence]
+  (p/problem :confirm-required 409 "Confirmation required"
+             {:detail (str "safety.confirm is true for " aname
+                           " — send its consequence sentence as the"
+                           " waymark-confirm header, exactly as written.")
+              :action aname
+              :consequence sentence
+              :acknowledge {:header "waymark-confirm" :value sentence}}))
+
 (defn- check-create-confirm!
   "A create door that declares safety.confirm (:create-safety) refuses
   until the `waymark-confirm` header carries the consequence sentence
@@ -1058,13 +1071,25 @@
     (let [sentence (confirm/create-consequence rdef body)
           aname (name (first (:create-action-names rdef)))]
       (when (not= sentence (get-in req [:headers "waymark-confirm"]))
-        (throw (p/problem :confirm-required 409 "Confirmation required"
-                          {:detail (str "safety.confirm is true for " aname
-                                        " — send its consequence sentence as the"
-                                        " waymark-confirm header, exactly as written.")
-                           :action aname
-                           :consequence sentence
-                           :acknowledge {:header "waymark-confirm" :value sentence}}))))))
+        (throw (confirm-required aname sentence))))))
+
+(defn- check-peer-row-confirm!
+  "A row door that declares safety.confirm, on a call a peer forwarded
+  (peer-calls/serve!), refuses until the `waymark-confirm` header
+  carries the consequence sentence the row states now: the engine that
+  owns a row guards it (docs/spec-peering.md R-5.5, ticket 5c0e7e65).
+  A rehearsal needs no sentence, as a local one does not, and a direct
+  call to a local row is not judged here. A row that is gone, or not in
+  a state the door leaves, is left to invoke's own refusal."
+  [eng req rdef door id dry-run]
+  (when (and (:waymark10/peer-call req) (not dry-run))
+    (when-some [defn' (get-in rdef [:actions door])]
+      (when (get-in defn' [:safety :confirm])
+        (when-some [row (row-by-id eng (:kind rdef) id)]
+          (when (contains? (:from defn') (:state row))
+            (let [sentence (confirm/row-consequence defn' (:state row))]
+              (when (not= sentence (get-in req [:headers "waymark-confirm"]))
+                (throw (confirm-required (name door) sentence))))))))))
 
 (defn- create
   "POST /api/{plural}: the kind's ordinary create. With `door`, one of
@@ -1504,6 +1529,9 @@
           ;; request that wears no live grant, and judged per tool by
           ;; the same `capability-entry` read this door's siblings make
           opts (invoke-opts eng req (gate/power-of gate-rpc (visibility-of req)))
+          ;; a peer's forwarded confirm door owes its sentence here,
+          ;; where the row lives (R-5.5); nothing is written without it
+          _ (check-peer-row-confirm! eng req rdef door id (:dry-run opts))
           ;; the intent seams (ephemeral, never law): a dry-run IS a
           ;; considering and a warning wall IS an ask — announced only
           ;; for named principals on a started engine, after the

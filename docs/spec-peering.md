@@ -1123,6 +1123,17 @@ routes only. R-5.9 names the change.
     engine. The remote router compares the sentence of the remote
     engine. The MCP confirm gate of the local engine reads the sentence
     from the remote envelope.
+  - **confirm is judged where the row lives.** The serving engine checks
+    every forwarded call to a row door with `safety.confirm`, as it
+    checks a forwarded create: the header `Waymark-Confirm` must carry
+    the consequence sentence that door states on that row now. When the
+    header is absent or different, the serving engine refuses with
+    `confirm-required` (409); the answer carries the sentence and the
+    name of the header, and nothing is written. So a raw HTTP call at
+    the mount (`/api/-/via/{peer}/…`) with no header is refused by the
+    serving engine. A rehearsal (`dry_run`) needs no sentence, as a
+    local one does not. A direct HTTP call to a local row is not
+    changed by this rule.
   - **warnings**: the remote warning 409 comes back whole. The
     `Waymark-Acknowledge` of the next try goes to the remote engine.
   - **fences**: `If-Match` goes to the remote engine. The etags are
