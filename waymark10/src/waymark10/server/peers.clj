@@ -56,6 +56,7 @@
             [waymark10.server.roles :as roles]
             [waymark10.server.secrets :as secrets]
             [waymark10.server.store :as store]
+            [waymark10.summary :as summary]
             [waymark10.time :refer [instant-of]]
             [waymark10.types :as t]
             [waymark10.wire :as wire])
@@ -396,20 +397,27 @@
 (def ^:private shown-once
   "Shown one time: this engine keeps only its hash. It stays good for 15 minutes; a code that is lost is not shown again, so retire this peer and make a new one.")
 
+(def ^:private no-own-url
+  "This engine has no public url (WAYMARK10_PUBLIC_URL), so this code carries none: the person on the other engine must write this engine's url in the peer's url beside the code.")
+
 (defn- with-code
   "The row with this engine's own pairing code, fresh (R-1.28): the row
   keeps the nonce's hash and the expiry, and the code rides the
-  create's answer, one time."
-  [row ctx]
-  (let [expires (str (.plus (now-of ctx) (Duration/ofMinutes code-minutes)))
-        n (nonce)
-        code (pairing-code {:url (public-url-of ctx) :peer (str (:id row))
-                            :key (get-in row [:data :own_public_key])
-                            :nonce n :expires expires})]
-    (-> (update row :data assoc
-                :pairing_nonce_hash (keys/hash-b64 n)
-                :pairing_expires_at expires)
-        (land/answer {:pairing_code code :expires_at expires :note shown-once}))))
+  create's answer, one time. A code that carries no url says so in
+  `url_note` (R-1.30d); `then` is one more sentence for the caller."
+  ([row ctx] (with-code row ctx nil))
+  ([row ctx then]
+   (let [expires (str (.plus (now-of ctx) (Duration/ofMinutes code-minutes)))
+         n (nonce)
+         code (pairing-code {:url (public-url-of ctx) :peer (str (:id row))
+                             :key (get-in row [:data :own_public_key])
+                             :nonce n :expires expires})]
+     (-> (update row :data assoc
+                 :pairing_nonce_hash (keys/hash-b64 n)
+                 :pairing_expires_at expires)
+         (land/answer (cond-> {:pairing_code code :expires_at expires :note shown-once}
+                        (nil? (public-url-of ctx)) (assoc :url_note no-own-url)
+                        then (assoc :then then)))))))
 
 (defn- take-code
   "What the other engine's code says, written: its key, its row, and its
@@ -445,6 +453,25 @@
   [data]
   (dissoc data :pairing_code))
 
+(defn- url-of
+  "The row's url, trimmed, or nil."
+  [row]
+  (some-> (get-in row [:data :url]) str str/trim not-empty))
+
+(defn- greeting
+  "Row `row` set to pair by address (R-1.30a): it says hello to its url
+  each minute for `greet-hours`, and `refused` says so."
+  [row ctx]
+  (update row :data assoc
+          :greet_until (str (.plus (now-of ctx) (Duration/ofHours greet-hours)))
+          :refused (str "This engine says hello to " (url-of row)
+                        " within a minute, and each minute for " greet-hours
+                        " hours, until that engine answers; a person there makes a peer with the url "
+                        (public-url-of ctx) ".")))
+
+(def ^:private code-without-url
+  "The code carries no url and this row names none, so this engine could not tell the other engine its key. Write the other engine's url with restate, or give this row's pairing code to the other engine with pair.")
+
 (defn- born
   "The peer's own birth step, after the expansion's: the owner, its key
   pair, and the pairing — the code it was given told to the engine that
@@ -463,18 +490,16 @@
         (cond
           ;; R-1.30a: both engines have an address, and the person wrote
           ;; the other's; the hellos of peering/address pair the two
-          (and (nil? code)
-               (some-> (get-in row [:data :url]) str str/trim not-empty)
-               (public-url-of ctx))
-          (update row :data assoc
-                  :greet_until (str (.plus (now-of ctx) (Duration/ofHours greet-hours)))
-                  :refused (str "This engine says hello to " (get-in row [:data :url])
-                                " within a minute, and each minute for " greet-hours
-                                " hours, until that engine answers; a person there makes a peer with the url "
-                                (public-url-of ctx) "."))
+          (and (nil? code) (url-of row) (public-url-of ctx))
+          (greeting row ctx)
 
           (nil? code)
           (with-code row ctx)
+
+          ;; R-1.30d: neither the code nor the form names the url
+          (nil? (url-of (take-code row code)))
+          (-> (with-code (take-code row code) ctx code-without-url)
+              (assoc-in [:data :refused] code-without-url))
 
           :else
           (let [row (take-code row code)
@@ -485,6 +510,64 @@
                   (assoc-in [:data :refused]
                             (str "The engine that made the code did not take this one's key ("
                                  (why resp) "); give it this row's pairing code with pair."))))))))))
+
+;; ── a changed url (R-1.18a) ────────────────────────────────────────────
+
+(def ^:private url-said
+  "How the sentence of a changed url opens, so a signed answer knows to
+  clear it."
+  "The url is now ")
+
+(defn- url-unanswered
+  "What `refused` says while the engine at a changed url has not
+  answered with this peer's key (R-1.18a)."
+  ([url] (url-unanswered url nil))
+  ([url why]
+   (str url-said url ", and the engine there has not answered with this peer's key"
+        (when why (str " (" why ")"))
+        "; this engine dials it, and the link reads connected at its first signed answer.")))
+
+(defn url-unproven?
+  "Does peer `row` wait for the first signed answer at a url a restate
+  changed? True while `refused` holds that sentence."
+  [row]
+  (let [d (:data row)]
+    (boolean (and (some? (:url_changed_at d))
+                  (str/starts-with? (str (:refused d)) url-said)))))
+
+(defn dial-refusal
+  "What `refused` says when a dial of peer `row` was refused (R-2.11):
+  at a changed url not yet proven, that the engine there did not answer
+  with this peer's key (R-1.18a)."
+  [row resp]
+  (if (url-unproven? row)
+    (url-unanswered (url-of row) (why resp))
+    (str "The other engine did not take this one's call (" (why resp) ").")))
+
+(defn- url-restated
+  "The peer's step after its `restate` (R-1.18a), given the row before
+  and the row the restate made. A changed url is recorded with when and
+  who. On a paired row the keys stay, so no second proof is asked: the
+  link reads never until the engine at the new url answers signed, and
+  `refused` says so until then. On a row not paired, on an engine with
+  a public address, the new url starts the pairing by address
+  (R-1.30a), as a create with a url does."
+  [before row ctx]
+  (let [url (url-of row)]
+    (if (= url (url-of before))
+      row
+      (let [row (update row :data assoc
+                        :url_changed_at (str (now-of ctx))
+                        :url_changed_by (maker ctx))]
+        (cond
+          (nil? url) row
+
+          (some? (get-in row [:data :peer_public_key]))
+          (update row :data assoc :seen_at nil :refused (url-unanswered url))
+
+          (public-url-of ctx) (greeting row ctx)
+
+          :else row)))))
 
 (defhandler pair-with [row inp ctx]
   ;; R-1.30: the code the other engine showed, given here by a person
@@ -875,6 +958,14 @@
    (engine-written :rotated_at "Rotated" "When this engine's key was last rotated." [:maybe :waymark/instant])
    (engine-written :seen_at "Last seen" "When the other engine last made a valid signed request here, or answered one of this engine's."
                    [:maybe :waymark/instant])
+   (engine-written :url_changed_at "Url changed" "When a restate last changed the url (R-1.18a)."
+                   [:maybe :waymark/instant])
+   [:url_changed_by {:optional true
+                     :x-ref {:principal true}
+                     :x-display {:raw true
+                                 :label "Url changed by"
+                                 :spelled-by-hand "The person whose restate last changed the url, written by that restate; never typed."}}
+    [:maybe [:string {:max 128}]]]
    [:surface {:optional true
               :x-display {:raw true
                           :label "Its surface"
@@ -900,7 +991,7 @@
    [:refused {:optional true
               :x-display {:widget "prose"
                           :label "What was refused"
-                          :help "The sentence of the last pairing or rotate the other engine did not take, or of the last publication this engine refused, or empty. Engine-written."}}
+                          :help "The sentence of the last pairing or rotate the other engine did not take, of a changed url whose engine has not answered with this peer's key, or of the last publication this engine refused, or empty. Engine-written."}}
     [:maybe [:string {:max 1000}]]]])
 
 (defn- reads-row?
@@ -921,6 +1012,19 @@
         (and (or (not= :agent t) (some? delegate))
              (roles/manager? (assoc (inv/render-hooks eng) :principal principal))))))
 
+(defn- summary-line
+  "The peer's line: a live or proposed row whose link reads never and
+  that holds a `refused` sentence leads its page with that sentence,
+  cut to the line's 140 characters (R-1.18a)."
+  [row]
+  (let [d (:data row)
+        r (some-> (:refused d) str str/trim not-empty)]
+    (when (and r
+               (contains? #{"live" "proposed"} (some-> (:state row) name))
+               (= "never" (link-of row (summary/now))))
+      (let [line (str (:name d) " · " (summary/state-label (:state row)) " · " r)]
+        (if (<= (count line) 140) line (str (subs line 0 139) "…"))))))
+
 (defresource peer
   {:kind :peer
    :plural "peers"
@@ -934,6 +1038,7 @@
                     :why "An integration hears webhook events and makes the calls the law declares."}]}
    :nav :system
    :summary "{data.name} · {state}"
+   :summary-fn summary-line
    :label-template "{data.name}"
    :computed {:link
               {:schema :string
@@ -959,7 +1064,8 @@
    :outside-principal
    {:prefix principal-prefix
     :scope {:field :serve_scope :author :person}
-    :restates [:narrowings]
+    :restates [:narrowings :url :mount]
+    :after-restate url-restated
     :grant :serve_grant
     :when :serve
     :decider :owner-bounded
@@ -967,7 +1073,8 @@
     :guards {:create {:before [a-peer-name-is-plain a-peer-url-is-https a-pairing-code-is-current]
                       :after [peer-name-is-free peer-limit-for-the-member peer-limit-for-the-engine
                               a-serve-scope-gives-no-ask]}
-             :restate {:after [peer-name-is-free peer-limit-for-the-engine narrowings-within-serve-scope
+             :restate {:before [a-peer-url-is-https]
+                       :after [peer-name-is-free peer-limit-for-the-engine narrowings-within-serve-scope
                                a-serve-scope-gives-no-ask]}}
     :shown approve-shown
     :words words}
@@ -1111,5 +1218,7 @@
             body (try (wire/read-json (str (:body resp))) (catch Exception _ (:body resp)))]
         (when (ok? resp)
           (seen! eng id (Instant/now))
+          ;; R-1.18a: the engine at a changed url answered signed
+          (when (url-unproven? row) (refused! eng id nil))
           (when (map? body) (swap! dark assoc (str id) (set (map str (:dark body))))))
         (assoc resp :body body)))))

@@ -252,7 +252,7 @@
                       h))]
          (if (peers/ok? resp)
            (recur 0 true)
-           (do (refused! eng id (str "The other engine did not take this one's call (" (peers/why resp) ")."))
+           (do (refused! eng id (peers/dial-refusal (peers/peer-row eng id) resp))
                (wait-out! eng id stop? (nth backoff-seconds (min fails (dec (count backoff-seconds)))))
                (recur (inc fails) false))))))))
 
