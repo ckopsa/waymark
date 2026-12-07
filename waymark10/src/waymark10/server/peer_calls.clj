@@ -267,6 +267,28 @@
       (do (relay-calls/forget! cid) (timed-out row))
       (landed got))))
 
+(defonce ^:private unanswered
+  ;; peer id → {:n how many calls forwarded through the long poll timed
+  ;; out in a row, :since when the first of them was sent} (R-2.14)
+  (atom {}))
+
+(defn- heard!
+  "R-2.14: count `answer`, of a call sent at `at` to peer `id` (`row` as
+  the forward read it) through the long poll. The third timeout in a
+  row tells the row; an answer ends the run and clears what it told."
+  [eng id row at answer]
+  (let [k (str id)]
+    (if (::timed-out answer)
+      (let [{:keys [n since]} (get (swap! unanswered update k
+                                          (fn [{:keys [n since]}]
+                                            {:n (inc (long (or n 0))) :since (or since at)}))
+                                   k)]
+        (when (>= (long n) (long peers/unanswered-calls))
+          (peers/unanswered! eng id since)))
+      (do (swap! unanswered dissoc k)
+          (when (get-in row [:data :unanswered_since])
+            (peers/answered! eng id))))))
+
 (defn- write?
   "Is `call` a write that may land twice: not a read, and not a dry run?"
   [call]
@@ -336,7 +358,11 @@
                   (attempts/key-of! (:storage eng) attempt
                                     (get-in call [:headers "idempotency-key"]) (now-of eng)))
               sent (cond-> call k (assoc-in [:headers "idempotency-key"] k))
+              at (now-of eng)
               answer (if (direct? row) (direct! eng row sent) (poll! row sent))
+              ;; R-2.14: a peer that polls and answers no call says so
+              _ (when-not (direct? row)
+                  (try (heard! eng id row at answer) (catch Exception _ nil)))
               ;; R-14.19, rule 3: the other engine serves this one no more
               _ (when (= :refused (not-served answer))
                   (when-some [f @not-served-hook] (future (f eng id))))]
