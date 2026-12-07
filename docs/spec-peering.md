@@ -314,8 +314,11 @@ gives `why` to the router (R-9.4). Piece 6 reads it.
   side refuses: the create of a peer refuses a name that is equal to
   an active domain, with a sentence that names the domain, and its
   restate refuses one that is equal to any domain (`peer-name-is-free`).
-  The create of a domain does not read the peers, so a domain made
-  later with the name of a live peer is not refused.
+  The other order refuses also: the create of a domain refuses a name
+  that a peer that is not retired holds, with a sentence that names the
+  peer (`domains/no-live-peer-holds-the-name`). Once that peer is
+  retired, a domain may take the name. No restate changes a domain's
+  name.
 - **R-1.3** `peer_public_key`: the Ed25519 public key of the other
   engine, as base64 of its 32 bytes. The engine refuses a value that
   does not decode. The pairing (§ 1.5) writes it.
