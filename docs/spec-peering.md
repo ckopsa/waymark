@@ -314,8 +314,11 @@ gives `why` to the router (R-9.4). Piece 6 reads it.
   side refuses: the create of a peer refuses a name that is equal to
   an active domain, with a sentence that names the domain, and its
   restate refuses one that is equal to any domain (`peer-name-is-free`).
-  The create of a domain does not read the peers, so a domain made
-  later with the name of a live peer is not refused.
+  The other order refuses also: the create of a domain refuses a name
+  that a peer that is not retired holds, with a sentence that names the
+  peer (`domains/no-live-peer-holds-the-name`). Once that peer is
+  retired, a domain may take the name. No restate changes a domain's
+  name.
 - **R-1.3** `peer_public_key`: the Ed25519 public key of the other
   engine, as base64 of its 32 bytes. The engine refuses a value that
   does not decode. The pairing (§ 1.5) writes it.
@@ -865,6 +868,16 @@ The approval makes the grant. A wider scope sends the row back to
     `restate` (R-1.18). It reads the literal `"peer:"`, because
     `outside-principal?` lives in a namespace that requires `grants`.
     An agent of a member still files an anchored ask.
+  - *Two rules side by side, on purpose* (decided 2026-12-06). An
+    `integration:<id>` principal files an `approval_request` that the
+    engine anchors to its own grant, as before, and a person decides
+    each time. A `peer:<id>` principal files none. The reason: the
+    scope of a peer changes only by a `restate` of its owner (R-1.18),
+    while an integration keeps the ask door, and its owner has
+    `rescope` also. Thus `a-peer-asks-for-nothing` reads only the
+    `peer:` prefix, and the test
+    `an-integration-files-an-ask-for-its-own-grant` keeps the
+    integration's door open.
   - `server/integrations.clj`: the guard `not-the-integration` keeps
     `integration-principal?`. Receipts are for integrations only.
   - `server/mirror.clj`, `stale-caller?`: it keeps the literal
@@ -971,6 +984,15 @@ The approval makes the grant. A wider scope sends the row back to
     nothing unless one row expects that address. The two routes take 10
     calls a minute from one source address and 60 a minute in all, on
     each engine; a call above either limit is refused with 429.
+  - The source address is the call's own address, unless that address
+    is a proxy the setting `WAYMARK10_TRUSTED_PROXIES` names (addresses
+    or CIDR ranges, split by commas; empty by default). Then the source
+    is the last address in `X-Forwarded-For` that the setting does not
+    name. When the call's own address is not named, `X-Forwarded-For`
+    is not read. With the setting empty nothing reads the header.
+  - The 5 seconds of a call in the exchange cover the whole call, the
+    headers and the body; a body that arrives later ends the call at the
+    limit. The answer is still read to at most 64 KB.
   - The proof call goes only to a url that a person of this engine wrote
     on a row. A hello cannot make this engine call an address that no
     person chose.

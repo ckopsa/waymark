@@ -55,6 +55,27 @@
                                   "restating one"
                                   "making one")}})))
 
+(g/defguard no-live-peer-holds-the-name
+  {:reads [:storage]
+   :vars [:name :peer]
+   :explain "The name `{name}` is held by the peer {peer}, which is not retired: one name means one thing on this engine. Retire that peer first, or choose another name."
+   :open "Retire the peer that holds this name, or create the domain under another name."}
+  [_row inp ctx]
+  ;; create only: no restate changes a domain's name. The other order,
+  ;; a peer named as a domain, is refused by peers/peer-name-is-free
+  ;; (docs/spec-peering.md R-1.2).
+  (let [nm (some-> (:name inp) str not-empty)
+        live (when-some [find' (:find ctx)]
+               (when nm
+                 (->> (try (find' :peer {:name nm} {:limit 10000})
+                           (catch Exception _ nil)) ; no peer kind here
+                      (remove #(= "retired" (some-> (:state %) name)))
+                      first)))]
+    (if live
+      (t/deny {:vars {:name nm
+                      :peer (str "`" nm "` (" (:id live) ")")}})
+      (t/allow))))
+
 (g/defguard no-seat-names-the-domain
   {:reads [:seat]
    :vars [:detail]
@@ -277,7 +298,7 @@
                 :name #{:eq}
                 :mayor #{:eq}}
    :sortable {:fields [:name] :default "name"}
-   :create-guards [roles/a-manager domain-waits-for-the-tap]
+   :create-guards [roles/a-manager no-live-peer-holds-the-name domain-waits-for-the-tap]
    :actions
    {:restate
     {:from #{:active} :to :active
