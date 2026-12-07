@@ -242,6 +242,45 @@
           (is (= "The server of this power on laptop is dark." (:reason e))))
         (finally (swap! peers/dark dissoc hid))))))
 
+(defn- door-of
+  "GET `uri` on `eng` as Colton wearing grant `gid`, its body read."
+  [eng gid uri]
+  (let [{:keys [status body]} ((engine/handler eng) {:request-method :get
+                                                     :uri uri
+                                                     :headers {"x-waymark-principal" "colton"
+                                                               "x-waymark-grant" gid
+                                                               "accept" "application/json"}})]
+    {:status status :body (some-> body wire/read-json)}))
+
+(deftest get-gate-lists-the-laptop-tools-waymark-powers-lists
+  (let [{:keys [hosted hid]} (served-pair)
+        row #(peers/peer-row hosted hid)
+        pub (-> (publication ["mail__read"] "serving")
+                (assoc-in [:discovery :doors :ask] {:powers ["mail.read"]})
+                (update-in [:powers :links "mail__read"] assoc
+                           :capability "mail.read" :href "/api/-/gate/mail__read"))
+        laptop-tools #(into {} (filter (fn [[k _]] (.startsWith (name k) "laptop~"))) %)]
+    (is (= "mirrored" (:outcome (surface/publish! hosted (row) pub (Instant/now)))))
+    (let [g (:row (inv/create! hosted :grant {:audience "colton"
+                                              :scope [{:kind "laptop~mail.read" :actions []}]}
+                               {:principal sam}))
+          gid (str (:id g))
+          _ (inv/invoke! hosted :grant gid :accept {} {:principal colton})
+          gate (door-of hosted gid "/api/-/gate")
+          powers (door-of hosted gid "/api/-/powers")]
+      (is (= 200 (:status gate)) (pr-str gate))
+      (is (= 200 (:status powers)) (pr-str powers))
+      (testing "GET /api/-/gate lists the held laptop power under laptop~"
+        (let [e (get-in gate [:body :links (keyword "laptop~mail__read")])]
+          (is (= "laptop~mail.read" (:capability e)) (pr-str (:body gate)))
+          (is (= "/api/-/via/laptop/-/gate/mail__read" (:href e)))))
+      (testing "the same laptop~ tools waymark_powers lists for that grant"
+        (is (seq (laptop-tools (get-in powers [:body :links]))))
+        (is (= (laptop-tools (get-in powers [:body :links]))
+               (laptop-tools (get-in gate [:body :links]))))
+        (is (= (laptop-tools (get-in powers [:body :actions]))
+               (laptop-tools (get-in gate [:body :actions]))))))))
+
 (deftest a-changed-surface-is-one-logged-move
   (let [{:keys [hosted hid]} (served-pair)
         row #(peers/peer-row hosted hid)

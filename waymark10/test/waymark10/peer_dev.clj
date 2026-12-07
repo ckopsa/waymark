@@ -81,15 +81,17 @@
 (defn start-address!
   "Two engines with public addresses and no peer, for the drive to
   connect with the form on each (ticket c00f64b9): east on `port`, west
-  on port + 1. West holds one ticket, and Colton may read every kind
-  there and create a peer, so the form shows on west too. Each 2 s, each engine says its hellos and publishes its
+  on port + 1. West holds one ticket. Colton holds no grant on either:
+  a person with no grant is judged by role, the whole engine here, so
+  the form shows on each and west's serve is within what Colton holds
+  (a grant would narrow Colton to it and hide the create). Each 2 s,
+  each engine says its hellos and publishes its
   surface to a peer it newly serves."
   [port]
   (let [east (address-engine! port)
         west (address-engine! (inc port))
         published (atom #{})]
     (inv/create! west :ticket {:title "Water the west garden"} {:principal colton})
-    (grant! west colton [{:kind "*" :actions []} {:kind "peer" :actions ["create"]}])
     (future
       (while true
         (Thread/sleep 2000)
