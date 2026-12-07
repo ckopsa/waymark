@@ -1668,6 +1668,26 @@ engine. The design filters at the source.
   `seq` is the log sequence of the serving engine. `wake` has only the
   fields that a local contributor named in `fields`, at most 8 fields
   and 256 bytes. A frame is at most 512 bytes.
+
+  `hidden_from`, a list, names the callers of the local engine who must
+  not hear the frame: each caller that a narrowing of the peer row names
+  (`narrowings[].caller`, written as the narrowing writes it) whose
+  narrowing does not read the row (R-14.32). A frame that no narrowing
+  hides has no `hidden_from`. It holds no actor id of the serving
+  engine, and it is not counted in the 512 bytes. A frame is sent one
+  time for each peer, and the listen set does not change: a listen
+  entry carries no caller. The local engine gives the frame to no
+  listener whose caller `hidden_from` names, matched as a narrowing
+  matches: the principal, or the principal it acts for. The caller of a
+  listener is the one `owner/caller-of` builds:
+
+  - a url subscription: the principal that owns it, which is the member
+    who made it, or the member that the agent who made it acts for;
+  - a seat wake: the seat, with the member that its grant is held for
+    when it has one;
+  - a listener of the engine itself (the ref wall, the stored record of
+    gone refs): no caller. It gets each frame. What it reads after that,
+    it reads as the caller of the local row that it serves.
 - **R-14.6** *Batches.* The serving engine sends frames in batches of
   at most 100 frames, or after 1 second, whichever is first. In poll
   mode it sends `POST /api/-/peers/{id}/events`. In direct mode the
@@ -1688,7 +1708,12 @@ engine. The design filters at the source.
   cursor. A subscription then wakes one time with `resync: true`, not
   one time for each lost transition; its body carries `ids`, the ids
   the catch-up found for each kind (at most 1 000 for one kind). The
-  local engine keeps the time of the cursor beside its seq: the `at` of
+  catch-up is read one time for each different caller among the
+  listeners of that kind (R-14.5), with that caller as `peer_caller`,
+  at most 8 reads at one time, and the serving engine narrows each read
+  (R-14.32). Each listener gets only the ids of the read of its own
+  caller; the listeners of the engine itself keep the one read with no
+  caller. The local engine keeps the time of the cursor beside its seq: the `at` of
   the newest frame it took, or the time of its first take. A gap mark
   is stored with the time before the batch that brought it.
   `updated_after` (an RFC 3339 time) is a built-in param of the
@@ -1903,7 +1928,12 @@ engine. The design filters at the source.
   `proposed`.
 - **R-14.32** At each request, the serving engine finds the narrowing
   that matches the caller and judges the call under the serve grant
-  narrowed by it. With no match, the serve grant applies whole.
+  narrowed by it. With no match, the serve grant applies whole. When it
+  makes a frame, it judges the row one time for each narrowing, under
+  the serve grant narrowed by it, and names in the frame's `hidden_from`
+  each caller whose narrowing does not read the row (R-14.5). The
+  serving engine trusts the local engine to apply that list, as it
+  trusts it to name `peer_caller` (R-14.34).
 - **R-14.33** *One policy layer.* The serving engine writes each
   narrowing and enforces it. The local engine writes no narrowing on a
   remote kind (R-8.2).
