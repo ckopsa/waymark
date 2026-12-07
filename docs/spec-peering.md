@@ -850,7 +850,9 @@ The approval makes the grant. A wider scope sends the row back to
 - **R-1.30a** *Pairing by address: the exchange.* A person on each
   engine creates one peer with `url` (the address of the other engine)
   and no `pairing_code`, in either order. The row keeps `greet_until`,
-  24 hours after its create, and `refused` says what it waits for.
+  24 hours after its create, and `own_url`, the address of this engine
+  for the person on the other engine to write there (R-12.9), and
+  `refused` says what it waits for.
   1. While the row is not paired, not retired and within its 24 hours,
      the engine POSTs a hello to `{url}/api/-/peers/greet` each minute,
      the first on the minute tick after the create:
@@ -1591,6 +1593,27 @@ routes only. R-5.9 names the change.
   (the current key and the one the last rotate replaced): each is a
   reference no person can use. The private key stays in its secret
   row and no page and no `waymark_show` ever shows it.
+- **R-12.8** *Connect to another engine.* The UI makes a `peer` with
+  one form in place of the generic create form. Its first field is
+  the address of the other engine (`url`), and it asks for no code.
+  Two choices follow in plain words, each off or on: "Use its kinds
+  and powers here" (`mount`, on at first) and "Let it use kinds of
+  this engine" (`serve`, off at first). With `serve` on, the form asks
+  what it gets (`serve_scope`): read only (`[{kind: "*"}]`) is the
+  first offer, and the scope form is the other. The form does not
+  submit with the two choices off. `audience` starts at `owner`. A
+  link "The other engine has no public address" opens the code path
+  of R-1.28: an empty code shows the code of this engine one time,
+  and a code given is the code of the other engine.
+- **R-12.9** *Where the pairing is.* The page of a peer says where
+  its pairing is in one sentence, from `refused` and the link: it
+  waits for the other engine to name this one, the other engine did
+  not answer, or paired and connected. While it waits, the page shows
+  `own_url`, the address to write on the other engine, with a copy
+  button. It says that the address was proven (`paired_by: address`)
+  and when, and shows the two public keys. A held call that proposes
+  a peer (`peer.create`) shows the same summary as the form: the
+  address, `mount`, `serve` and what it gets.
 
 ## 13. The relay, localfire, and the tables (M)
 

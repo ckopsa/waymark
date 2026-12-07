@@ -467,6 +467,7 @@
                (some-> (get-in row [:data :url]) str str/trim not-empty)
                (public-url-of ctx))
           (update row :data assoc
+                  :own_url (public-url-of ctx)
                   :greet_until (str (.plus (now-of ctx) (Duration/ofHours greet-hours)))
                   :refused (str "This engine says hello to " (get-in row [:data :url])
                                 " within a minute, and each minute for " greet-hours
@@ -834,6 +835,11 @@
                    [:maybe :waymark/instant])
    (engine-written :own_public_key "This engine's public key" "The public half of the key this engine signs with for this peer."
                    [:maybe [:string {:max 200}]])
+   [:own_url {:optional true
+              :x-display {:raw true
+                          :label "This engine's address"
+                          :help "The public address of this engine, for a person on the other engine to write there, when this row pairs by address (R-12.9). Engine-written."}}
+    [:maybe [:string {:max 400}]]]
    [:own_key {:optional true :kind :secret
               :x-display {:hidden true
                           :label "This engine's private key" :help "The secret row that holds it, a reference no person can use, so no page shows it (R-12.7). Engine-written."}}

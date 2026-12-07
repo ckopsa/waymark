@@ -18,6 +18,10 @@ const dlgStamp = t => new Date(t || Date.now())
 async function actionDialog({name, entry, doc, bulkIds, prefill, onDone,
                              idemKey: callerKey, suggest, given, invitation,
                              guided}) {
+  /* a peer's create is its own form, "Connect to another engine"
+     (195-peer-connect.js) */
+  if (isPeerCreate(name, entry) && !bulkIds && !guided)
+    return peerConnectDialog({entry, doc, prefill, onDone});
   const safety = entry.safety || {};
   const input = entry.input || null;
   /* the sentence as waymark10.confirm/consequence-of reads it, off this
