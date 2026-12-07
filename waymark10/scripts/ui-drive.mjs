@@ -2529,6 +2529,24 @@ async function peerAddressStory() {
                    !document.querySelector('[data-surface="peer-pairing.address"]')`));
   await shot("peer-address-paired");
 
+  /* east takes west's surface within a few seconds of the pairing (peer_dev
+     publishes each 2 s); the page reads its kinds when it loads, so it
+     loads after east's mount answers west's tickets */
+  {
+    const t0 = Date.now();
+    let last = null;
+    while (true) {
+      const r = await fetch(EAST + "/api/-/via/west/tickets", {headers: person});
+      if (r.ok) break;
+      last = {status: r.status, body: (await r.text()).slice(0, 300)};
+      if (Date.now() - t0 > 30000) {
+        const row = (await peersOn(EAST)).find(i => ((i.data || i).name) === "west");
+        throw new Error("timed out waiting for east's mount of west: " +
+          JSON.stringify({last, row: row && JSON.stringify(row).slice(0, 800)}));
+      }
+      await sleep(1000);
+    }
+  }
   /* east opens west's ticket list through the mount */
   await signIn(EAST);
   await evaljs(`location.hash = "/api/-/via/west/tickets"; true`);
