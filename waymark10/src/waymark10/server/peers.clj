@@ -480,7 +480,7 @@
   [data]
   (dissoc data :pairing_code))
 
-(defn- star-with-actions?
+(defn star-with-actions?
   "Is this a `*` scope entry that names actions? A `*` entry reads every
   kind and gives no action (R-1.18)."
   [e]
@@ -719,6 +719,59 @@
           gid (str (get-in res [:row :id]))]
       ((:invoke ctx) :grant gid :accept {} {:as engine-actor})
       (update row :data assoc :serve_grant gid :approved_by person :widened_by nil))))
+
+;; ── the ask of the other engine (R-1.18b to R-1.18h) ────────────────────
+
+(defn- wants-restated
+  "A changed `wants` is sent again: it reads `sent` until the other
+  engine answers (R-1.18c)."
+  [before row]
+  (if (= (get-in before [:data :wants]) (get-in row [:data :wants]))
+    row
+    (update row :data assoc
+            :wants_state (when (seq (get-in row [:data :wants])) "sent")
+            :wants_hash nil)))
+
+(defn- same-scope? [a b]
+  (let [norm (fn [s] (set (map (fn [{k :kind ds :actions}] [(some-> k name) (set (map name ds))]) s)))]
+    (= (norm a) (norm b))))
+
+(defn- ask-allowed
+  "The owner's restate to exactly what the other engine asked (the Allow
+  of its held ask, or the owner's own restate): the person who taps is
+  the approver, within what they hold, so the serve grant is made at
+  once (R-1.18d)."
+  [row ctx]
+  (let [d (:data row)
+        person (maker ctx)]
+    (if (and (:create ctx)
+             (= "proposed" (some-> (:state row) name))
+             (true? (:serve d))
+             (seq (:asked_scope d))
+             (same-scope? (:serve_scope d) (:asked_scope d))
+             (some? person)
+             (= (str person) (some-> (:owner d) str))
+             (not= "engine" (some-> (:audience d) name))
+             (some? (:peer_public_key d))
+             (op/within-the-person? row :serve_scope person ctx))
+      (let [gid (op/regrant-to! principal-prefix :serve_grant engine-actor row (vec (:serve_scope d)) ctx)]
+        (-> (update row :data assoc :serve_grant gid :approved_by (str person) :widened_by nil)
+            (assoc :state :live)))
+      row)))
+
+(defn- after-restate
+  "The peer's step after its `restate`: the url (R-1.18a), then the
+  wants it sends (R-1.18c), then the ask its owner allowed (R-1.18d)."
+  [before row ctx]
+  (ask-allowed (wants-restated before (url-restated before row ctx)) ctx))
+
+(defhandler give-back [row inp ctx]
+  ;; R-1.18d: the other engine asked for less; the grant narrows with no tap
+  (let [wanted (vec (:serve_scope inp))]
+    (cond-> (update row :data assoc :serve_scope wanted :widened_by nil)
+      (:create ctx)
+      (assoc-in [:data :serve_grant]
+                (op/regrant-to! principal-prefix :serve_grant engine-actor row wanted ctx)))))
 
 (def previous-key-hours
   "How long the key a rotate replaced is still accepted."
@@ -995,7 +1048,17 @@
       (t/deny {:vars {:caller (str (:caller wide))}})
       (t/allow))))
 
-(defn- gives-an-ask?
+(g/defguard wants-needs-mount
+  {:judges [:wants :mount]
+   :explain "wants names what this engine asks of the other engine, and it needs mount on."
+   :open "Turn mount on, or leave wants empty."}
+  [row inp _ctx]
+  ;; R-1.18b: the mounting engine is the one that asks
+  (if (and (seq (restated row inp :wants)) (not (true? (restated row inp :mount))))
+    (t/deny)
+    (t/allow)))
+
+(defn gives-an-ask?
   "Does this scope entry give approval_request create?"
   [{k :kind ds :actions}]
   (and (= "approval_request" (some-> k name))
@@ -1071,6 +1134,12 @@
                   :x-display {:label "What it may do here"
                               :help "The scope of the serve grant the approve makes. A person writes it."}}
     [:maybe grants/scope-schema]]
+   [:wants {:optional true
+            :x-display {:label "What this engine wants from it"
+                        :help "The kinds and actions of the other engine this engine asks it to serve, without the peer~ prefix. The other engine's person allows a wider ask; a narrower one applies there at once (R-1.18b). Needs mount on."}}
+    [:maybe [:vector [:map {:closed true}
+                      [:kind [:string {:min 1 :max 100}]]
+                      [:actions {:optional true} [:maybe [:vector [:string {:min 1 :max 100}]]]]]]]]
    [:audience {:optional true
                :x-display {:label "Who uses it"
                            :help "owner: its owner and those acting for them. engine: every member, as an administrator approves."
@@ -1191,6 +1260,18 @@
                                  :label "Its refused listen entries"
                                  :help "The entries of that listen set whose filter this engine cannot judge for the other engine, in JSON: a field the kind does not make filterable, or one the serve grant hides (R-14.4a). Engine-written."}}
     [:maybe [:string {:max 100000}]]]
+   (engine-written :wants_state "Where its ask is" "sent; waiting, while the other engine holds it for its person; given, once its serve scope covers it; or refused, with its sentence in refused (R-1.18f)."
+                   [:maybe [:enum "sent" "waiting" "given" "refused"]])
+   (engine-written :wants_hash "Its answered ask" "The hash of the wants the other engine last answered."
+                   [:maybe [:string {:max 100}]])
+   (engine-written :asked_scope "What it asks for here" "The scope entries the other engine last asked this one to serve it (R-1.18d)."
+                   [:maybe grants/scope-schema])
+   (engine-written :asked_at "Asked" "When the other engine last asked." [:maybe :waymark/instant])
+   (engine-written :asked_hash "Its ask's hash" "The hash of that list." [:maybe [:string {:max 100}]])
+   (engine-written :ask_hold "Its held ask" "The held call that waits for the owner's tap on that ask."
+                   [:maybe [:string {:max 100}]])
+   (engine-written :ask_refused "Its refused ask" "The hash of the last ask a person refused: the same ask again makes no new held call (R-1.18e)."
+                   [:maybe [:string {:max 100}]])
    [:refused {:optional true
               :x-display {:widget "prose"
                           :label "What was refused"
@@ -1274,17 +1355,18 @@
    :outside-principal
    {:prefix principal-prefix
     :scope {:field :serve_scope :author :person}
-    :restates [:narrowings :url :mount]
-    :after-restate url-restated
+    :restates [:narrowings :url :mount :wants]
+    :after-restate after-restate
     :grant :serve_grant
     :when :serve
     :decider :owner-bounded
     :manager-doors true
     :guards {:create {:before [a-peer-name-is-plain a-peer-url-is-https a-pairing-code-is-current
-                               a-star-entry-reads-only]
+                               a-star-entry-reads-only wants-needs-mount]
                       :after [peer-name-is-free peer-limit-for-the-member peer-limit-for-the-engine
                               a-serve-scope-gives-no-ask]}
-             :restate {:before [a-peer-url-is-https a-star-entry-reads-only a-star-narrowing-reads-only]
+             :restate {:before [a-peer-url-is-https a-star-entry-reads-only a-star-narrowing-reads-only
+                                wants-needs-mount]
                        :after [peer-name-is-free peer-limit-for-the-engine narrowings-within-serve-scope
                                a-serve-scope-gives-no-ask]}}
     :shown approve-shown
@@ -1383,7 +1465,20 @@
      :safety {:idempotent true :reversible false :confirm false
               :one-way "The pending key is dropped; the old key still signs."}
      :handler lapse-the-rotate
-     :display {:label "Rotate lapsed"}}}
+     :display {:label "Rotate lapsed"}}
+
+    :give_back
+    {:from #{:live :paused} :to :same
+     :input [:map [:serve_scope grants/scope-schema]]
+     :waives #{:edit-shape}
+     :guards [the-engine-writes-the-pairing]
+     :touches [{:kind :grant :action :create}
+               {:kind :grant :action :accept}
+               {:kind :grant :action :revoke}]
+     :safety {:idempotent true :reversible false :confirm false
+              :one-way "The other engine asked for less; it may do only that here until the owner restates serve_scope."}
+     :handler give-back
+     :display {:label "Given back"}}}
    :deviations
    ["R-1.30a says the first hello goes when the row is made. It goes on the engine's next minute tick, within 60 seconds, because the create's row is not written until the create returns."]})
 
@@ -1453,6 +1548,19 @@
         (assoc resp :body body)))))
 
 ;; ── the rotate that waits (R-1.31) ──────────────────────────────────────
+
+(defn stamp!
+  "Merge `m` into peer `id`'s data when it says something new: a stamp,
+  as `refused!` is (R-1.18c to R-1.18f). → true when it wrote."
+  [eng id m]
+  (let [st (:storage eng)]
+    (store/with-tx st
+      (fn [tx]
+        (when-some [row (store/load-row st tx :peer (str id) {:for-update true})]
+          (let [data (merge (:data row) m)]
+            (when-not (= data (:data row))
+              (store/maintain! :stamp st tx :peer (str id) data (:next-flip-at row))
+              true)))))))
 
 (defn- clock ^Instant [eng]
   (or (when-some [f (:now-fn eng)] (instant-of (f))) (Instant/now)))
