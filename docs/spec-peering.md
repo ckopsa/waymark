@@ -672,6 +672,24 @@ The approval makes the grant. A wider scope sends the row back to
   never changes B. A local grant on a remote kind (R-8.1 to R-8.3) is a
   different thing and stays: `wants` says what B serves to A; a grant
   on A says which callers of A may use it.
+- **R-1.18i** *Who changes `wants`: the door `want`.* `restate` keeps
+  `a-person-holds-it`, so no agent restates `wants`. The door `want`
+  (from `proposed`, `live`, `paused`; to the same state) takes `wants`
+  alone, with the schema of the field and its judge of mount
+  (`a-want-needs-mount`, as `wants-needs-mount`, R-1.18b), and does what `restate` does for a changed `wants`: it reads
+  `sent`, its hash is cleared and the ask is sent again (R-1.18c). It
+  changes no other field. Its guard is `a-wider-want-is-the-owners`. The
+  owner, a person, passes. An agent that acts for the owner (R-10.6)
+  passes at once when the new list is NARROWER than or EQUAL to the
+  stored `wants`: each new entry is within a stored entry of the same
+  kind, its actions a subset. When any part is wider, or the stored
+  `wants` is empty and the new list is not, the call is HELD for the
+  owner's tap, with the sentence "Ask <peer name> for more: <what is
+  new>.", and the Allow runs it exactly as written. Narrower is judged
+  against the stored `wants`, not against what the other engine serves
+  now. Each other caller is refused: a manager who is not the owner, an
+  agent that acts for another person, and each outside principal
+  (`peer:`, `integration:`).
 - **R-1.19** With `:when`, a row whose `:when` field is off is born
   `live` and has no grant. Example: a peer with only the mount part.
 - **R-1.20** *One home for each action.* This rule of `:flow` and
@@ -1748,7 +1766,9 @@ routes only. R-5.9 names the change.
   is not the owner cannot restate it, use it, or change its
   `audience`. A pause by a manager who is not the owner stays until a
   manager resumes it; the owner cannot resume it. The row records who
-  paused it in `paused_by`. These rules are the option `:manager-doors`
+  paused it in `paused_by`. The owner, or an agent that acts for the
+  owner, changes `wants` with `want` (R-1.18i); a manager who is not the
+  owner cannot. These rules are the option `:manager-doors`
   of `:outside-principal`, and its guards `the-owner-or-a-manager`,
   `a-managers-pause-is-a-managers` and `only-the-owner-restates`
   (R-1.17f). `peer` sets the option; `integration` does not, so its

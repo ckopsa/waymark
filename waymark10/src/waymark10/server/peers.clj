@@ -48,6 +48,7 @@
   (:require [clojure.string :as str]
             [waymark10.client :as client]
             [waymark10.guards :as g]
+            [waymark10.holds :as holds]
             [waymark10.resource :refer [defresource defhandler]]
             [waymark10.server.grants :as grants]
             [waymark10.server.invoke :as inv]
@@ -765,6 +766,10 @@
   [before row ctx]
   (ask-allowed (wants-restated before (url-restated before row ctx)) ctx))
 
+(defhandler want-these [row inp _ctx]
+  ;; R-1.18i: `wants` alone, sent again as a restate of it is (R-1.18c)
+  (wants-restated row (assoc-in row [:data :wants] (vec (:wants inp)))))
+
 (defhandler give-back [row inp ctx]
   ;; R-1.18d: the other engine asked for less; the grant narrows with no tap
   (let [wanted (vec (:serve_scope inp))]
@@ -1061,6 +1066,17 @@
     (t/deny)
     (t/allow)))
 
+(g/defguard a-want-needs-mount
+  ;; wants-needs-mount for the door `want` (R-1.18i), whose input holds
+  ;; no mount: it reads the row's
+  {:needs-input true
+   :explain "wants names what this engine asks of the other engine, and it needs mount on."
+   :open "Turn mount on with restate, or leave wants empty."}
+  [row inp _ctx]
+  (if (and (seq (:wants inp)) (not (true? (get-in row [:data :mount]))))
+    (t/deny)
+    (t/allow)))
+
 (defn gives-an-ask?
   "Does this scope entry give approval_request create?"
   [{k :kind ds :actions}]
@@ -1077,6 +1093,63 @@
   (if (some gives-an-ask? (restated row inp :serve_scope))
     (t/deny)
     (t/allow)))
+
+(defn- want-entry [e]
+  [(some-> (:kind e) name) (set (map name (:actions e)))])
+
+(defn wants-beyond
+  "The parts of `wants` that ask for more than `stored` (R-1.18i): each
+  entry whose kind no stored entry names, and each action no stored
+  entry of its kind holds, as {:kind :actions}. Empty when `wants` is
+  narrower than or equal to `stored`."
+  [stored wants]
+  (let [held (reduce (fn [m e] (let [[k ds] (want-entry e)] (update m k (fnil into #{}) ds)))
+                     {} stored)]
+    (into []
+          (keep (fn [e]
+                  (let [[k ds] (want-entry e)]
+                    (if-some [have (get held k)]
+                      (when-some [more (not-empty (remove have ds))]
+                        {:kind k :actions (vec (sort more))})
+                      {:kind k :actions (vec (sort ds))}))))
+          wants)))
+
+(defn- want-shown
+  "The held call's sentence: what a wider `want` asks anew."
+  [row inp]
+  (str "Ask " (get-in row [:data :name]) " for more: "
+       (str/join ", " (map (fn [{:keys [kind actions]}]
+                             (if (seq actions) (str kind " (" (str/join ", " actions) ")") kind))
+                           (wants-beyond (get-in row [:data :wants]) (:wants inp))))
+       "."))
+
+(def ^:private want-refused
+  "A peer's wants are changed by its owner, or by an agent that acts for its owner; a manager who is not the owner, an agent that acts for another person, and a peer or an integration cannot change them.")
+
+(g/defguard a-wider-want-is-the-owners
+  {:hold true
+   :reads [:principal :within]
+   :needs-input true
+   :vars [:shown]
+   :explain "A wider want is a wider ask of the other engine, and it is the owner's to make; the call is held for the owner's tap. {shown}"
+   :open "No door clears this one. An agent's wider want waits as a held_call for the owner's tap, and the owner's Allow runs it exactly as written. A narrower want runs at once."
+   :refused want-refused}
+  [row inp ctx]
+  ;; R-1.18i: the owner, or an agent that acts for the owner; a
+  ;; narrower or equal list runs at once, a wider one waits on the owner
+  (let [p (:principal ctx)
+        owner' (some-> (get-in row [:data :owner]) str not-empty)
+        refuse #(t/deny {:vars {:shown ""} :evidence {:refused want-refused}})]
+    (cond
+      (nil? owner') (refuse)
+      (op/outside-principal? p) (refuse)
+      (= :human (:type p)) (if (= owner' (some-> (:id p) str)) (t/allow) (refuse))
+      (not= :agent (:type p)) (refuse)
+      (holds/approved-hold? ctx :peer :want (:id row)) (t/allow)
+      (not (contains? (owner/people-of {:principal p}) owner')) (refuse)
+      (empty? (wants-beyond (get-in row [:data :wants]) (:wants inp))) (t/allow)
+      :else (let [s (want-shown row inp)]
+              (t/deny {:vars {:shown s} :evidence {:shown s}})))))
 
 (g/defguard a-star-entry-reads-only
   {:judges [:serve_scope]
@@ -1112,6 +1185,13 @@
 (defn- engine-written [k label help schema]
   [k {:optional true :x-display {:label label :help (str help " Engine-written.")}} schema])
 
+(def ^:private wants-schema
+  "What this engine asks of the other engine (R-1.18b): `wants` on the
+  row, and the input of `want` (R-1.18i)."
+  [:maybe [:vector [:map {:closed true}
+                    [:kind [:string {:min 1 :max 100}]]
+                    [:actions {:optional true} [:maybe [:vector [:string {:min 1 :max 100}]]]]]]])
+
 (def ^:private own-fields
   "What a person writes, at the create."
   [[:name {:examples ["laptop"]
@@ -1140,9 +1220,7 @@
    [:wants {:optional true
             :x-display {:label "What this engine wants from it"
                         :help "The kinds and actions of the other engine this engine asks it to serve, without the peer~ prefix. The other engine's person allows a wider ask; a narrower one applies there at once (R-1.18b). Needs mount on."}}
-    [:maybe [:vector [:map {:closed true}
-                      [:kind [:string {:min 1 :max 100}]]
-                      [:actions {:optional true} [:maybe [:vector [:string {:min 1 :max 100}]]]]]]]]
+    wants-schema]
    [:audience {:optional true
                :x-display {:label "Who uses it"
                            :help "owner: its owner and those acting for them. engine: every member, as an administrator approves."
@@ -1390,6 +1468,19 @@
      :handler pair-with
      :display {:label "Pair" :order 5
                :description "Give it the code the other engine showed"}}
+
+    :want
+    {:from #{:proposed :live :paused} :to :same
+     :input [:map [:wants {:x-display {:label "What this engine wants from it"
+                                       :help "The kinds and actions of the other engine this engine asks it to serve. A narrower list applies at once; a wider one from an agent waits for the owner's tap (R-1.18i)."}}
+                   wants-schema]]
+     ;; NOT restate: an agent that acts for the owner passes here
+     :waives #{:edit-shape}
+     :guards [a-wider-want-is-the-owners a-want-needs-mount]
+     :safety {:idempotent true :reversible true :confirm false}
+     :handler want-these
+     :display {:label "Change what it wants" :order 8
+               :description "Say which kinds and actions this engine asks the other engine to serve"}}
 
     :rotate
     {:from #{:live :paused} :to :same
