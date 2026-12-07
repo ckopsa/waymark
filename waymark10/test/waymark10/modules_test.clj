@@ -365,6 +365,8 @@
                ;; …and piece 8: the listen set a subscribing engine
                ;; publishes to the peer that serves it
                "/api/-/peers/:id/listen"
+               ;; …and the ask a mounting engine sends (R-1.18c)
+               "/api/-/peers/:id/wants"
                ;; …and piece 5a: the link's poll, one call's answer,
                ;; the direct forward and the events both ways
                "/api/-/peers/:id/calls"

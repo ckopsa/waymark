@@ -1049,7 +1049,10 @@
       (t/allow))))
 
 (g/defguard wants-needs-mount
-  {:judges [:wants :mount]
+  ;; it grades mount against wants: `wants` is the other engine's names,
+  ;; which no schema here can publish (R-1.18g), so mount is the field
+  ;; it judges
+  {:judges [:mount]
    :explain "wants names what this engine asks of the other engine, and it needs mount on."
    :open "Turn mount on, or leave wants empty."}
   [row inp _ctx]
