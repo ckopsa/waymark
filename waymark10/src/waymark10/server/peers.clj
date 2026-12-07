@@ -749,6 +749,23 @@
       (t/deny {:vars {:caller (str (:caller wide))}})
       (t/allow))))
 
+(defn- gives-an-ask?
+  "Does this scope entry give approval_request create?"
+  [{k :kind ds :actions}]
+  (and (= "approval_request" (some-> k name))
+       (boolean (some #(= "create" (some-> % name)) ds))))
+
+(g/defguard a-serve-scope-gives-no-ask
+  {:judges [:serve_scope]
+   :explain "serve_scope names approval_request create. A peer has no use for it: it cannot ask to widen its own serve grant, and the owner of the peer changes the serve scope with restate."
+   :open "Take approval_request create out of serve_scope."}
+  [row inp _ctx]
+  ;; R-1.18: the serve scope changes only by a person's restate, so a
+  ;; peer is never given the door that asks for more
+  (if (some gives-an-ask? (restated row inp :serve_scope))
+    (t/deny)
+    (t/allow)))
+
 (defn narrowing-for
   "The narrowing of peer `row` that names the local caller `pc` (R-14.32):
   the one whose `caller` is its principal, else the one whose `caller`
@@ -948,8 +965,10 @@
     :decider :owner-bounded
     :manager-doors true
     :guards {:create {:before [a-peer-name-is-plain a-peer-url-is-https a-pairing-code-is-current]
-                      :after [peer-name-is-free peer-limit-for-the-member peer-limit-for-the-engine]}
-             :restate {:after [peer-name-is-free peer-limit-for-the-engine narrowings-within-serve-scope]}}
+                      :after [peer-name-is-free peer-limit-for-the-member peer-limit-for-the-engine
+                              a-serve-scope-gives-no-ask]}
+             :restate {:after [peer-name-is-free peer-limit-for-the-engine narrowings-within-serve-scope
+                               a-serve-scope-gives-no-ask]}}
     :shown approve-shown
     :words words}
    :actions
