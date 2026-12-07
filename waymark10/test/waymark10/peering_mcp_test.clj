@@ -36,7 +36,7 @@
     :terminal #{:closed}
     :summary "{data.title} · {state}"
     :schema [:map [:title [:string {:min 1 :max 60}]]]
-    :filterable {:state #{:eq :in}}
+    :filterable {:state #{:eq :in} :title #{:eq :in}}
     :actions
     {:close {:from #{:open} :to :closed
              :safety {:idempotent true :reversible false :confirm false
@@ -151,6 +151,45 @@
 
 (deftest the-tools-read-remote-rows-in-direct-mode
   (check-reads (paired true)))
+
+(defn- tool-polled
+  "`tool`, for a call that forwards more than once (waymark_resolve
+  reads the vocabulary, then the rows): in poll mode the laptop polls
+  until the answer lands, as a live laptop would."
+  [{:keys [hosted laptop lid direct?]} p gid tname args]
+  (let [session {:principal p :visibility (grants/visibility hosted gid p)}
+        answer (future (mcp/call-tool hosted (mcp/door hosted) session tname args))]
+    (loop [n 0]
+      (or (deref answer 500 nil)
+          (when (< n 20)
+            (when-not direct? (remote/poll-once! laptop lid 5))
+            (recur (inc n)))))))
+
+(defn- check-resolve
+  "waymark_resolve on `laptop~ticket` (ticket 9d060f2c, R-5.4): the
+  vocabulary is read off the query input the mount advertises, and the
+  lookup's reads go through the mount."
+  [m]
+  (let [{:keys [tid named]} m
+        kind "laptop~ticket"]
+    (testing "a key field answers matched and unmatched"
+      (let [d (doc (tool-polled m colton named "waymark_resolve"
+                                {:kind kind :by "title" :values ["Fix the gate" "No such ticket"]}))]
+        (is (= "title" (:by d)) (pr-str d))
+        (is (= tid (get-in d [:matched (keyword "Fix the gate") :id])) (pr-str d))
+        (is (= ["No such ticket"] (:unmatched d)) (pr-str d))))
+    (testing "a field that is not a key is refused naming the mount's vocabulary"
+      (let [d (doc (tool-polled m colton named "waymark_resolve"
+                                {:kind kind :by "nonesuch" :values ["x"]}))]
+        (is (= "not-resolvable" (problem-type d)) (pr-str d))
+        (is (= ["title"] (:resolvable d)) (pr-str d))
+        (is (str/includes? (str (:detail d)) "\"title\"") (pr-str d))))))
+
+(deftest waymark-resolve-reads-remote-rows-in-poll-mode
+  (check-resolve (paired false)))
+
+(deftest waymark-resolve-reads-remote-rows-in-direct-mode
+  (check-resolve (paired true)))
 
 (deftest who-does-not-see-the-kind-finds-it-absent
   (let [{:keys [local sams tid] :as m} (paired false)
