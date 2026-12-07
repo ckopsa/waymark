@@ -283,6 +283,13 @@
         (is (str/includes? detail "laptop has published nothing to this engine yet") (pr-str a))
         (is (not (str/includes? detail "No kind")))))))
 
+(defn- pairing-of
+  "A peer row's data without the fields :publish writes: the pairing's
+  publish-soon! may land the laptop's surface on the hosted row at any
+  moment, and that write is not the greet's."
+  [row]
+  (dissoc (:data row) :surface :surface_hash :surface_at :refused))
+
 (deftest a-lost-answer-is-given-again
   (let [{hosted :eng hosted-url :url hh :handler} (engine-at)
         {laptop :eng laptop-url :url} (engine-at)
@@ -306,8 +313,7 @@
       (testing "the next hello pairs the laptop, with no proof call and no write on the hosted row"
         (is (= 200 (:status (address/greet! laptop lid))))
         (is (empty? @seen) "no proof call goes out")
-        (is (= (:version before) (:version (row-of hosted hid))))
-        (is (= (:data before) (:data (row-of hosted hid)))))
+        (is (= (pairing-of before) (pairing-of (row-of hosted hid)))))
       (testing "a hello with the paired key and row id and a bad signature gets the one refusal"
         (let [pub (get-in (row-of laptop lid) [:data :own_public_key])
               ^KeyPair other (peers/new-key-pair)
@@ -321,7 +327,7 @@
           (is (= 403 (:status resp)))
           (is (= address/not-expected (get-in resp [:body :detail])))
           (is (empty? @seen) "no proof call goes out")))
-      (is (= (:version before) (:version (row-of hosted hid))) "the hosted row has no new write"))
+      (is (= (pairing-of before) (pairing-of (row-of hosted hid))) "the hosted row's pairing has no new write"))
     (swap! peers/handlers assoc hosted-url hh)
     (check-paired hosted laptop hid lid)))
 
