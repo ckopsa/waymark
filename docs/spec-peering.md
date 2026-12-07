@@ -540,6 +540,32 @@ The approval makes the grant. A wider scope sends the row back to
   to `widened_by`. A `restate` that makes the scope narrower applies at
   once and narrows the grant. A `restate` that turns `serve` on from
   off is a wider scope.
+- **R-1.18a** *A peer's `url` and `mount` after the create.* A mistake
+  at the create does not cost a retire and a new pairing: `restate` of
+  a peer also takes `url` and `mount` (`:restates`), and is a person's
+  door as before (the owner; R-10.9). The url is judged as the create
+  judges it (`a-peer-url-is-https`).
+  - A changed `mount` takes effect at the next discovery: on lists the
+    kinds and powers the peer published, off removes them, and a scope
+    entry that names them confers nothing while it is off.
+  - A changed `url` on a row that holds the other engine's key keeps
+    both keys, and asks for NO second proof of the address, and the
+    proof route does not change. Each request and each answer between
+    the two is signed, so an engine at the new address that does not
+    hold the peer's key cannot answer as the peer: the signature is
+    the proof. The engine dials the new url from then on. `seen_at` is
+    cleared, so the link reads never until the first signed answer
+    there connects it; until then `refused` says that the engine at the
+    new url has not answered with the peer's key, and why when a dial
+    was refused.
+  - The row records when the url was changed (`url_changed_at`) and
+    who changed it (`url_changed_by`).
+  - A restate that sets `url` on a row that holds no key of the other
+    engine, on an engine with a public address, starts the pairing by
+    address of R-1.30a, as a create with `url` does.
+  - A row that is `live` or `proposed`, whose link reads never and that
+    holds a `refused` sentence, leads its page with that sentence: its
+    summary line carries it, cut at 140 characters.
 - **R-1.19** With `:when`, a row whose `:when` field is off is born
   `live` and has no grant. Example: a peer with only the mount part.
 - **R-1.20** *One home for each action.* This rule of `:flow` and
@@ -912,6 +938,14 @@ The approval makes the grant. A wider scope sends the row back to
   approve. These keep the approve step: a peer with audience `engine`
   that a person who is not a manager made (R-10.9); a row paired by
   code; a restate that adds to `serve_scope` (`widened_by`).
+- **R-1.30d** *A code with no url.* An engine with no public address
+  (no `WAYMARK10_PUBLIC_URL`) makes a code that carries no url, and its
+  answer says so in `url_note`: the person on the other engine must
+  write this engine's url. A create whose code carries no url and whose
+  form has no `url` cannot tell the key; its answer says so in `then`,
+  and `refused` holds the same sentence, with the two ways forward:
+  write the other engine's url with `restate` (R-1.18a), or give this
+  row's own code to the other engine with `pair`.
 - **R-1.31** *`rotate`.* The door makes a new key pair on this engine.
   The sequence:
   1. Engine A makes the new pair. It keeps the old private key as
@@ -1509,6 +1543,14 @@ routes only. R-5.9 names the change.
   `a-managers-pause-is-a-managers` and `only-the-owner-restates`
   (R-1.17f). `peer` sets the option; `integration` does not, so its
   doors stay equal to today's (R-1.23).
+- **R-10.9a** **Changing a peer's address.** The owner changes `url`,
+  `mount` and `serve` with `restate` (R-1.18a); a manager who is not
+  the owner cannot, and a member who is neither cannot. A changed url
+  needs no second proof of the address: the keys do not change, every
+  request and every answer is signed with them, and an engine at the
+  new address that does not hold the peer's key cannot answer as the
+  peer. Until the engine at the new url answers signed, the link reads
+  never and `refused` says why.
 - **R-10.10** **The later case: a team peer.** A third value of
   `audience`, `team`, is a later case. These rules keep it possible:
   the owner rule is one function, `admits?(peer, caller)`, with one
