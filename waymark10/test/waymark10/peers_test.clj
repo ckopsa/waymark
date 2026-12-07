@@ -53,6 +53,12 @@
 (defn- state-of [eng id]
   (some-> (:state (row-of eng id)) name))
 
+(defn- secret-state
+  "The state of the secret row `sid` on `eng`, or nil when there is none."
+  [eng sid]
+  (let [st (:storage eng)]
+    (some-> (store/with-tx st #(store/load-row st % :secret (str sid) {})) :state name)))
+
 (defn- refusal [thunk]
   (try (thunk) nil
        (catch clojure.lang.ExceptionInfo e (ex-data e))))
@@ -212,7 +218,15 @@
       (is (= old (get-in h [:data :previous_peer_key])) "the old key is kept for 24 hours")
       (is (some? (get-in l [:data :previous_key]))))
     (testing "the new key signs"
-      (is (= 200 (:status (peers/hello! laptop lid)))))))
+      (is (= 200 (:status (peers/hello! laptop lid)))))
+    (testing "a later rotate retires the secret of the key it no longer keeps (ticket a1a5a520)"
+      (let [dropped (get-in (row-of laptop lid) [:data :previous_key])]
+        (is (= "active" (secret-state laptop dropped)))
+        (inv/invoke! laptop :peer lid :rotate {} {:principal colton :idempotency-key (str "rotate/again/" lid)})
+        (is (not= dropped (get-in (row-of laptop lid) [:data :previous_key])))
+        (is (= "retired" (secret-state laptop dropped)))
+        (is (nil? (:value (secrets/value-of laptop dropped))) "its value is gone")
+        (is (= "active" (secret-state laptop (get-in (row-of laptop lid) [:data :previous_key]))))))))
 
 (defn- rotate! [eng id n]
   (inv/invoke! eng :peer id :rotate {} {:principal colton :idempotency-key (str "rotate/" n "/" id)}))
@@ -280,8 +294,11 @@
   (let [clock (atom (Instant/now))
         {:keys [hosted laptop hid lid]} (paired-pair clock)
         _ (inv/invoke! laptop :peer lid :approve {} {:principal colton})
-        old (get-in (row-of hosted hid) [:data :own_public_key])]
-    (rotate! hosted hid 1)
+        old (get-in (row-of hosted hid) [:data :own_public_key])
+        own (get-in (row-of hosted hid) [:data :own_key])
+        pending (do (rotate! hosted hid 1)
+                    (get-in (row-of hosted hid) [:data :pending_key]))]
+    (is (= "active" (secret-state hosted pending)))
     (testing "within 7 days the sweep leaves it pending"
       (swap! clock #(.plus ^Instant % (Duration/ofDays 6)))
       (peers/sweep-rotates! hosted)
@@ -295,6 +312,10 @@
         (is (= old (:own_public_key d)))
         (is (nil? (peers/rotate-message hosted (row-of hosted hid))) "no poll carries it")
         (is (= old (get-in (row-of laptop lid) [:data :peer_public_key])) "the two sides still agree on the old key")))
+    (testing "the dropped key's secret row is retired, and holds no value (ticket a1a5a520)"
+      (is (= "retired" (secret-state hosted pending)))
+      (is (nil? (:value (secrets/value-of hosted pending))))
+      (is (= "active" (secret-state hosted own)) "the key that still signs keeps its secret"))
     (testing "and a person may rotate again"
       (rotate! hosted hid 2)
       (is (string? (get-in (row-of hosted hid) [:data :pending_public_key]))))))
