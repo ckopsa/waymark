@@ -813,8 +813,12 @@
                 (op/regrant-to! principal-prefix :serve_grant engine-actor row wanted ctx)))))
 
 (defhandler want-these [row inp _ctx]
-  ;; R-1.18m: `wants` alone, sent again as a restate of it is (R-1.18c)
-  (wants-restated row (assoc-in row [:data :wants] (vec (:wants inp)))))
+  ;; R-1.18m: `wants` alone, and the ask goes on the wire each time the
+  ;; door runs, also when the list is equal to the stored one (R-1.18c)
+  (let [wants (vec (:wants inp))]
+    (update row :data assoc :wants wants
+            :wants_state (when (seq wants) "sent")
+            :wants_hash nil)))
 
 (defhandler give-back [row inp ctx]
   ;; R-1.18d: the other engine asked for less; the grant narrows with no tap
