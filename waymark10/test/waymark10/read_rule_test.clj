@@ -226,4 +226,17 @@
         (is (nil? (walks/record-frame! eng ow nil moved))
             "the four-argument call judges the walk's own recorder")
         (is (some? (walks/record-frame! eng kw keeper nil closed)))
-        (is (some? (walks/record-frame! eng kw nil moved)))))))
+        (is (some? (walks/record-frame! eng kw nil moved)))
+        (testing "and its export (ticket 2171a429)"
+          (inv/invoke! eng :walk (str kw) :seal {} {:principal keeper})
+          (let [selves (fn [& exporter]
+                         (->> (apply walks/export eng kw nil exporter)
+                              str/split-lines
+                              rest
+                              (map wire/read-json)
+                              (keep :self)
+                              set))]
+            (is (contains? (selves keeper) self))
+            (is (not (contains? (selves owner) self)))
+            (is (not (contains? (selves) self))
+                "the three-argument export judges the rule too")))))))
