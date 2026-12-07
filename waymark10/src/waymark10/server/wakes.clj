@@ -2360,6 +2360,7 @@
   transitions whose `tell` names seats (`told-of`), which the `:wakes`
   consumer heard until it stopped (E-5.4)."
   [{:kinds ["sitting"] :actions ["close" "expire" "abandon"]}
+   {:kinds ["grant"] :actions ["revoke" "expire"]}
    {:kinds ["integration_event"] :actions ["mark_refused"]}
    {:kinds ["measure_reading"] :actions ["missed"]}])
 
@@ -2412,10 +2413,12 @@
   sitting expired is woken exactly as one whose sitting closed. A
   refused receipt or a missed reading → the seats its `tell` names,
   woken as the `:wakes` consumer woke them until it stopped (E-5.4).
-  Anything else → nothing. Never throws, as `handle-transition!` never
-  does: a throw parks the member."
+  A dead grant's chat cursors go (ticket 0f2f9136). Anything else →
+  nothing. Never throws, as `handle-transition!` never does: a throw
+  parks the member."
   [eng t]
   (try
+    (seat-inbox/drop-grant-chat-cursors! eng t)
     (if (and (= :sitting (:kind t))
              (contains? #{:close :expire :abandon} (:action t)))
       (do (seat-inbox/drop-sitting-cursor! eng (:resource-id t))
@@ -2494,7 +2497,7 @@
     (fn [t]
       (wakes t)
       ;; a `tell` is the consumer's own here, so it is not woken twice
-      (when (= :sitting (:kind t))
+      (when (contains? #{:sitting :grant} (:kind t))
         (handle-sitting-end! eng t)))))
 
 ;; ── the tick ────────────────────────────────────────────────────────

@@ -362,6 +362,10 @@
   (cursor-delete! [st tx consumer]
     "Drop the consumer's cursor row; absent is a no-op. For a cursor
     whose owner is gone, as a closed sitting's inbox cursor is.")
+  (cursor-delete-prefix! [st tx prefix]
+    "Drop every cursor row whose consumer name starts with `prefix`;
+    none is a no-op. For the cursors of an owner that kept several, as
+    a revoked grant's chat cursors are, one per delegate.")
   (claim-job-lease! [st tx job-id holder ttl-seconds]
     "Claim-or-steal the job's lease: insert, extend our own, or take
     over one whose expiry has passed — a live other holder refuses.

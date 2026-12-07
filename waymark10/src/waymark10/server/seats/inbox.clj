@@ -571,3 +571,20 @@
       (binding [*out* *err*]
         (println "waymark10 inbox: sitting" sitting-id
                  "kept its inbox cursor —" (ex-message e))))))
+
+(defn drop-grant-chat-cursors!
+  "Transition `t` revoked or expired a grant: the store cursors its
+  chats' inbox pulls kept (routes/seats `chat-cursor`, one per delegate,
+  `chat-inbox:<grant> <delegate>`) have no reader left, so their rows
+  are dropped (ticket 0f2f9136). Any other transition, or none kept, is
+  a no-op. Never throws."
+  [eng {:keys [kind action resource-id]}]
+  (when (and (= :grant kind) (contains? #{:revoke :expire} action))
+    (try
+      (let [st (:storage eng)
+            prefix (str "chat-inbox:" resource-id " ")]
+        (store/with-tx st #(store/cursor-delete-prefix! st % prefix)))
+      (catch Exception e
+        (binding [*out* *err*]
+          (println "waymark10 inbox: grant" resource-id
+                   "kept its chat inbox cursors —" (ex-message e)))))))
