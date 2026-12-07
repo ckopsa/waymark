@@ -39,6 +39,16 @@
            :explain "The ticket is not ready."
            :remedies [:ticket/ready]}))
 
+;; a door that waits for a person on the laptop: every call is held for
+;; Olive (ticket eb2e8aa4)
+(def ^:private olive-signs
+  (g/guard {:name :peering-mcp-olive-signs
+            :hold true
+            :reads [:principal]
+            :explain "Olive signs a ticket off on the laptop."
+            :check (fn [_row _inp _ctx]
+                     (t/deny {:evidence {:member "olive" :name "Olive"}}))}))
+
 ;; created by `file`, not `create`: the mount judges a remote create by
 ;; the verb its kind publishes (R-5.9)
 (def ^:private ticket
@@ -62,6 +72,10 @@
              :safety {:idempotent true :reversible false :confirm true
                       :consequence scrapped}}
      :ready {:from #{:open} :to :open :safety fx/routine}
+     :sign {:from #{:open} :to :closed
+            :guards [olive-signs]
+            :safety {:idempotent true :reversible false :confirm false
+                     :one-way "Signing off is final."}}
      :ship {:from #{:open} :to :closed
             :guards [ticket-ready]
             :safety {:idempotent true :reversible false :confirm false
@@ -336,6 +350,28 @@
 
 (deftest the-tools-write-remote-rows-in-direct-mode
   (check-writes true))
+
+(defn- check-held
+  "Ticket eb2e8aa4: a door held for a person on the laptop answers 202
+  `held` there, and waymark_invoke through the mount passes it through
+  as held, naming the peer; the row does not move."
+  [direct?]
+  (let [[{:keys [laptop tid] :as m} gid] (writer direct? ["sign"] ["sign"])
+        _ (inv/create! laptop :member {:display "Olive" :actor_type "human"}
+                       {:principal members/registrar :id "olive"})
+        out (invoke m gid {:id tid :action "sign" :why "Ready to sign off"})
+        d (doc out)]
+    (is (not (:isError out)) (pr-str out))
+    (is (true? (:held d)) (pr-str d))
+    (is (= "laptop" (:peer d)) (pr-str d))
+    (is (some? (:held_call d)) (pr-str d))
+    (is (= "open" (state-of laptop tid)) "the row has not moved")))
+
+(deftest a-held-door-on-the-peer-answers-held-in-poll-mode
+  (check-held false))
+
+(deftest a-held-door-on-the-peer-answers-held-in-direct-mode
+  (check-held true))
 
 (deftest bulk-and-at-on-a-remote-kind-are-refused
   (let [[{:keys [laptop tid] :as m} gid] (writer true doors)]
