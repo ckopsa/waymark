@@ -800,7 +800,10 @@ The approval makes the grant. A wider scope sends the row back to
   `teams`, `walks`, `wants`, `webhooks`. Each of these lines branches on
   `:system`, `:agent` or `:human`. An `:agent` with no `acts-for` gets
   the narrow branch in each. Thus none of them changes. The search was
-  a pattern search. Piece 2 checks each line again.
+  a pattern search. Piece 2 checks each line again. *Checked* on
+  2026-12-07, line by line: each gives `peer:<id>` the narrow branch or
+  leaves it to its grant, as a seat's own principal. The test
+  `a-bare-peer-gets-the-narrow-branch` pins the answer.
 - **R-1.25** These lines read the id prefix of an outside principal:
   - `server/integrations.clj`: `principal-prefix`, `principal-id`,
     `principal` and `integration-principal?`. They move to the expansion
