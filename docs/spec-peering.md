@@ -613,9 +613,14 @@ The approval makes the grant. A wider scope sends the row back to
   A (A's row has no `url`), A puts it in the answer to B's long poll, as
   `wants`, the same way `rotate` travels (R-1.31), and B tells its state
   on its next long poll with `wants_hash`, `wants_state` and
-  `wants_refused`. The same hash two times makes no second held call on
-  B, but it does not stop a narrowing: B judges each ask against the
-  `serve_scope` of that moment (R-1.18d).
+  `wants_refused`. Each answer to B's long poll of A (`GET
+  /api/-/peers/{id}/calls`, R-2.4) carries A's ask while A mounts and
+  wants something, also when B answered its hash before, so B takes A's
+  ask again at the end of each poll: within `poll-seconds` (30 seconds),
+  or sooner when a call is handed over. A's minute tick sends it again
+  only while it is not answered or is held. The same hash two times
+  makes no second held call on B, but it does not stop a narrowing: B
+  judges each ask against the `serve_scope` of that moment (R-1.18d).
 - **R-1.18d** *Engine B records the ask, and never widens by itself beyond the ceiling that a person wrote.*
   B writes the list to the engine-written field `asked_scope` of its
   peer row, with `asked_at` and `asked_hash`. Then B compares the list
@@ -627,10 +632,12 @@ The approval makes the grant. A wider scope sends the row back to
     `give_back`, by the engine actor, and narrows the serve grant as a
     narrower restate does (R-1.18). A peer can give back access with no
     tap. The log names the door and the engine actor. The state is
-    `given`. When B's person makes `serve_scope` wider by their own
-    restate after B took the ask, B serves it until A asks again: A
-    does not take it back by itself, and its owner's `want` of the same
-    list narrows it.
+    `given`. While engine A holds a `wants`, B serves no more than A
+    asks for. When B's person makes `serve_scope` wider than the ask by
+    their own restate after B took it, B serves the wider scope only
+    until A's ask reaches B again: A's next ask (the answer to B's next
+    long poll of A, within 30 seconds, R-1.18c; or a run of A's `want`
+    door) gives the extra part back with `give_back`, with no tap.
   - *Wider in any part, or `serve` is off, and not within the ceiling
     (R-1.18k):* B changes nothing. B makes
     ONE `held_call` for the owner of its peer row, and writes its id to
@@ -1966,7 +1973,9 @@ routes only. R-5.9 names the change.
   (R-1.18m) with `wants` as it stands. The door sends the ask also when
   the list is unchanged, and B narrows to it at once (R-1.18c,
   R-1.18d), also when B took that list before and its person made the
-  scope wider since.
+  scope wider since. The line shows in the time before A's next ask
+  reaches B, and while the link is away: once A's ask reaches B, B
+  gives the extra part back by itself (R-1.18d).
 - **R-12.12** *What it may give itself.* The form of R-12.8 and the
   page of the peer have the part "What it may give itself": off (the
   default), a list of kinds with actions (`ask_ceiling`, by the create
