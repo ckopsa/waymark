@@ -70,6 +70,7 @@
             [waymark10.server.grants :as grants]
             [waymark10.server.invoke :as inv]
             [waymark10.server.problems :as p]
+            [waymark10.server.read-rule :as read-rule]
             [waymark10.server.store :as store]
             [waymark10.server.xlsx :as xlsx]
             [waymark10.summary :as summary]
@@ -216,7 +217,8 @@
   column's :label is its header when present. `for=review` writes the
   read-only workbook: the same rows, no reserved columns."
   ([eng rdef params] (export eng rdef params nil))
-  ([eng rdef params vis]
+  ([eng rdef params vis] (export eng rdef params vis nil))
+  ([eng rdef params vis principal]
    (let [ws (spec-of rdef)
          review (review? params)
          {:keys [conds sort]} (collections/parse-query
@@ -237,6 +239,10 @@
          conds (if-some [fconds (when (and vis (:conds-of vis))
                                   ((:conds-of vis) (:kind rdef)))]
                  (into conds fconds)
+                 conds)
+         ;; the kind's read rule narrows the file as it does the page
+         conds (if-some [c (read-rule/id-cond eng rdef principal)]
+                 (conj conds c)
                  conds)
          st (:storage eng)
          rows (store/with-tx st

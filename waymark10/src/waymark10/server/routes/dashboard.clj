@@ -30,7 +30,8 @@
           row (or (store/with-tx st #(store/load-row st % dash/slot-kind id {}))
                   (throw (p/not-found dash/slot-kind id)))]
       (router/json-response
-       200 (measure/report eng row (router/visibility-of req))))))
+       200 (measure/report eng row (router/visibility-of req)
+                           (router/principal-of req))))))
 
 (defn- tiles-get [eng]
   (fn [{{:keys [id]} :path-params :as req}]

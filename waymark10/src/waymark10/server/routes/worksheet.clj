@@ -28,7 +28,8 @@
       ;; rides into the query and the columns exactly as it rides
       ;; the collection envelope
       (worksheet/export eng rdef (router/query-params req)
-                        (router/visibility-of req)))))
+                        (router/visibility-of req)
+                        (router/principal-of req)))))
 
 (defn- worksheet-post
   "POST /api/:plural/-/worksheet — the edited workbook back, raw

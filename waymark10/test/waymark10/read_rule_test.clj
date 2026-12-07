@@ -2,14 +2,22 @@
   "A kind-level row read rule (ticket 59a3ff4e): `:read-rule` hides a
   row from an unscoped person and from a grant-holder alike, in a
   query, its total, its facets, a row GET and a history — and shows it
-  to the caller the rule admits. Memory storage, the real ring handler,
-  no database."
+  to the caller the rule admits; and (ticket 84a5e76d) on the as-of
+  reads, the bulk where, the worksheet, a measure and in-flight.
+  Memory storage, the real ring handler, no database."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [waymark10.resource :as r]
+            [waymark10.server.collections :as collections]
             [waymark10.server.engine :as engine]
+            [waymark10.server.in-flight :as in-flight]
+            [waymark10.server.invoke :as inv]
+            [waymark10.server.measure :as measure]
             [waymark10.server.store.memory :as memory]
-            [waymark10.wire :as wire]))
+            [waymark10.server.worksheet :as worksheet]
+            [waymark10.server.xlsx :as xlsx]
+            [waymark10.wire :as wire])
+  (:import (java.time Instant)))
 
 (def ^:private note
   "A note a `keeper` may keep to themselves: kept, only the keeper
@@ -26,6 +34,8 @@
              [:keeper {:optional true} [:maybe [:string {:max 60}]]]]
     :filterable {:state #{:eq :in}}
     :faceted [:state]
+    :expected-age {:open 3600}
+    :worksheet {:columns [{:field :name}]}
     :read-rule (fn [_eng principal row]
                  (let [k (get-in row [:data :keeper])]
                    (or (nil? k) (= k (:id principal)))))
@@ -119,3 +129,52 @@
         (is (= 2 (:facet s)))
         (is (= 200 (:get s)))
         (is (= 200 (:history s)))))))
+
+(deftest the-rule-holds-on-the-other-read-paths
+  (let [[eng kept] (boot)
+        rdef (get (inv/resources eng) :rr_note)
+        owner {:id "owner"}
+        keeper {:id "keeper"}
+        as-of (str "as-of=" (Instant/now))]
+    (testing "the as-of collection and the as-of row"
+      (let [ids (fn [headers]
+                  (let [r (call! eng :get "/api/rr_notes" :query as-of
+                                 :headers headers)]
+                    (is (= 200 (:status r)) (:text r))
+                    (set (map (comp str :id) (get-in r [:doc :data :items])))))]
+        (is (= 1 (count (ids as-owner))))
+        (is (not (contains? (ids as-owner) kept)))
+        (is (contains? (ids as-keeper) kept)))
+      (is (= 404 (:status (call! eng :get (str "/api/rr_notes/" kept)
+                                 :query as-of :headers as-owner))))
+      (is (= 200 (:status (call! eng :get (str "/api/rr_notes/" kept)
+                                 :query as-of :headers as-keeper)))))
+    (testing "the bulk where"
+      (let [ids (fn [p] (set (collections/where-ids eng rdef :close {} nil p 10)))]
+        (is (= 1 (count (ids owner))))
+        (is (not (contains? (ids owner) kept)))
+        (is (contains? (ids keeper) kept))))
+    (testing "the worksheet export"
+      (let [names (fn [p]
+                    (set (map #(nth % 3)
+                              (rest (xlsx/read-sheet
+                                     (:body (worksheet/export eng rdef {} nil p)))))))]
+        (is (= #{"plain"} (names owner)))
+        (is (= #{"plain" "kept"} (names keeper)))))
+    (testing "in-flight"
+      (let [ids (fn [p]
+                  (set (map (comp str :id)
+                            (mapcat :rows (:groups (in-flight/read-all
+                                                    eng nil {:kind "rr_note"} p))))))]
+        (is (= 1 (count (ids owner))))
+        (is (not (contains? (ids owner) kept)))
+        (is (contains? (ids keeper) kept))))
+    (testing "a measure counts no transition of a hidden row"
+      (is (= 200 (:status (call! eng :post (str "/api/rr_notes/" kept "/-/close")
+                                 :body {} :headers as-keeper))))
+      (let [slot {:data {:target "rr_note"
+                         :measure {:stat "count" :at "transition:close"
+                                   :window_seconds 86400 :buckets 1}}}
+            n (fn [p] (:value (measure/report eng slot nil p)))]
+        (is (== 0 (n owner)))
+        (is (== 1 (n keeper)))))))

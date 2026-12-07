@@ -34,6 +34,7 @@
             [waymark10.server.grants :as grants]
             [waymark10.server.invoke :as inv]
             [waymark10.server.problems :as p]
+            [waymark10.server.read-rule :as read-rule]
             [waymark10.server.store :as store])
   (:import (java.time Instant)))
 
@@ -85,7 +86,7 @@
 (defn- row-report
   "An ad-hoc measure's document for one dashboard_slot row, read under
   vis — the per-request grant projection; nil for an unscoped caller."
-  [eng slot vis]
+  [eng slot vis principal]
   (let [data (:data slot)
         m (or (:measure data)
               (throw (p/problem :not-found 404 "Not found"
@@ -131,6 +132,10 @@
         conds (if-some [fconds (when (and vis (:conds-of vis))
                                  ((:conds-of vis) kind))]
                 (into conds fconds)
+                conds)
+        ;; a row the kind's read rule hides is not counted either
+        conds (if-some [c (read-rule/id-cond eng trdef principal)]
+                (conj conds c)
                 conds)
         st (:storage eng)
         points (if action
@@ -194,7 +199,8 @@
 (defn report
   "The measure document for one dashboard_slot row, read under vis —
   the per-request grant projection; nil for an unscoped caller."
-  [eng slot vis]
-  (if-some [token (some-> slot :data :measure :declared str)]
-    (declared-report eng token vis)
-    (row-report eng slot vis)))
+  ([eng slot vis] (report eng slot vis nil))
+  ([eng slot vis principal]
+   (if-some [token (some-> slot :data :measure :declared str)]
+     (declared-report eng token vis)
+     (row-report eng slot vis principal))))

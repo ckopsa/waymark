@@ -55,3 +55,30 @@
                     rows)]
       {:target :id :op :in :vis? true
        :values (if (seq ids) ids ["-none-"])})))
+
+(defn hidden-ids
+  "The ids, as strings, of the rows of `rdef` the rule hides from
+  `principal`; nil for a kind with none."
+  [eng rdef principal]
+  (when (:read-rule rdef)
+    (let [st (:storage eng)
+          rows (store/with-tx st
+                 #(store/query-rows st % (:kind rdef) {} {:all true}))]
+      (into #{}
+            (comp (remove #(readable? eng rdef principal
+                                      (inv/decode-row rdef %)))
+                  (map (comp str :id)))
+            rows))))
+
+(defn shown-fn
+  "(fn [kind id] bool) for a read that judges row by row and holds no
+  decoded row (ticket 84a5e76d): false for a row a kind's rule hides
+  from `principal`. Each kind's rows are read once, on its first ask;
+  an id the engine does not hold now is shown, as `check!` passes it."
+  [eng principal]
+  (let [rs (inv/resources eng)
+        hidden (memoize #(hidden-ids eng (get rs %) principal))]
+    (fn [kind id]
+      (let [k (keyword (name kind))]
+        (not (and (:read-rule (get rs k))
+                  (contains? (hidden k) (str id))))))))

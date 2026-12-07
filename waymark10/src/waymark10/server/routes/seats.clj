@@ -1685,7 +1685,8 @@
                                     [k v])))
                           in-flight/filter-keys)
             vis (router/visibility-of req)
-            doc (in-flight/read-all eng vis (in-flight/with-me eng principal filters))]
+            doc (in-flight/read-all eng vis (in-flight/with-me eng principal filters)
+                                    principal)]
         (router/json-response 200
                               (if (or (:kind filters)
                                       (:waymark10/peer-call req)
