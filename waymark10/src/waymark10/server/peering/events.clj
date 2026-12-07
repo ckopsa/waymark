@@ -130,6 +130,11 @@
   hears carries `found`, {full kind [id …]}. A name registered again
   replaces the one before."
   [k spec]
+  ;; the gap a contributor with `catch-up` hears carries `found-for`,
+  ;; (fn [caller]) → {full kind [id …]}: the catch-up as that caller
+  ;; (owner/caller-of; nil for a listener of the engine itself) reads
+  ;; it. A contributor gives no frame to a listener whose caller
+  ;; `hidden?` names (R-14.5, R-14.32).
   (swap! contributors assoc k spec)
   k)
 
@@ -433,12 +438,23 @@
           (not-empty
            (vec (distinct (keep #(when (collections/row-matches? rdef row (:filter %)) (:key %)) fw)))))))))
 
+(defn- hidden-from
+  "R-14.32: the callers, as their narrowings write them, whose narrowing
+  does not read row `id` of `kind`; nil when none. `vis` carries the
+  narrowed visibilities (peer-calls/serve-visibility)."
+  [vis kind id]
+  (not-empty
+   (vec (for [[c v] (some-> (:narrowed vis) deref)
+              :when (not (and v ((:kind? v) (keyword kind)) ((:row? v) (keyword kind) id)))]
+          c))))
+
 (defn- frame-of
   "Transition `t` as the frame of R-14.5 when the listen set `idx` names
   its kind and action and `vis`, the serve grant, reads its row; else
   nil. An entry with a filter names it only when the row, as it stands,
   matches, and the frame's `filters` name each such entry (§ 14.1). A
-  move through peer `me` carries its `peer_caller`. With `wake?` its
+  move through peer `me` carries its `peer_caller`, and a row a
+  narrowing hides names its callers in `hidden_from`. With `wake?` its
   wake fields are read."
   [eng vis idx me t wake?]
   (let [kind (text (:kind t))
@@ -452,12 +468,14 @@
             hits (matched-filters eng (:filtered want) kind id act)]
         (when (or plain hits)
           (let [pc (peer-caller-of me t)
+                hidden (hidden-from vis kind id)
                 f (cond-> {:seq (:id t) :kind kind :id id :action act
                            :from (text (:from-state t)) :to (text (:to-state t))
                            :at (some-> (instant-of (:at t)) str)}
                     (some? (:version t)) (assoc :version (text (:version t)))
                     hits (assoc :filters hits)
-                    pc (assoc :peer_caller pc))
+                    pc (assoc :peer_caller pc)
+                    hidden (assoc :hidden_from hidden))
                 w (when wake? (wake-of eng vis kind id (:fields want)))
                 f (cond-> f w (assoc :wake w))]
             (if (<= (bytes-of f) (long frame-bytes)) f (dissoc f :wake))))))))
@@ -684,6 +702,40 @@
 (defn- seq-in [f]
   (seq-of (if (:gap f) (get-in f [:gap :to]) (:seq f))))
 
+(defn- caller-names
+  "The principal ids a listener's `caller` (owner/caller-of) answers to:
+  its principal, the principal it acts for, and its seat's person."
+  [caller]
+  (let [p (:principal caller)
+        sp (:seat-person caller)]
+    (into #{} (keep #(some-> % str not-empty))
+          [(:id p) (:acts-for p) (if (delay? sp) @sp sp)])))
+
+(defn hidden?
+  "R-14.5, R-14.32: is what `heard` gives hidden from a listener whose
+  caller is `caller` (owner/caller-of)? Its frame's `hidden_from` names
+  that caller's principal or the principal it acts for, as a narrowing
+  matches. A listener of the engine itself, with no caller, hears each
+  frame."
+  [heard caller]
+  (boolean
+   (when caller
+     (when-some [hs (not-empty (set (get-in heard [:t :hidden-from])))]
+       (some hs (caller-names caller))))))
+
+(defn- sent-caller
+  "`caller` (owner/caller-of) as a forward names it to the serving
+  engine (R-9.2): {principal acts_for}; nil for no caller."
+  [caller]
+  (when caller
+    (let [p (:principal caller)
+          sp (:seat-person caller)]
+      (not-empty
+       (into {}
+             (keep (fn [[k v]] (when-some [s (some-> v str not-empty)] [k s])))
+             {:principal (:id p)
+              :acts_for (or (some-> (:acts-for p) str not-empty) (if (delay? sp) @sp sp))})))))
+
 (defn- heard-of
   "Frame `f` of peer `peer` as a contributor hears it."
   [peer f]
@@ -699,6 +751,7 @@
           (:version f) (assoc :version (text (:version f)))
           (seq (listed (:filters f))) (assoc :filters (listed (:filters f)))
           (map? (:peer_caller f)) (assoc :peer-caller (:peer_caller f))
+          (seq (listed (:hidden_from f))) (assoc :hidden-from (listed (:hidden_from f)))
           (map? (:wake f)) (assoc :wake (:wake f)))}))
 
 (defn refused!
@@ -750,8 +803,11 @@
   reads off its transition log → {full kind [id …]}. At most
   `catch-up-pages` pages of 100 are read for one kind. A gap with no
   `since`, a kind the publication gives no href, or an answer that is
-  not 200 gives no more ids, with a warning, and the wake runs on."
-  [eng row g]
+  not 200 gives no more ids, with a warning, and the wake runs on. With
+  `caller`, the local caller as a forward names it (R-9.2), the read is
+  that caller's, and the serving engine narrows it (R-14.32)."
+  ([eng row g] (catch-up eng row g nil))
+  ([eng row g caller]
   (let [forward! (or @forwarder
                      (fn [_ _ _] {:status 503 :body ""}))
         peer (str (get-in row [:data :name]))
@@ -770,10 +826,11 @@
                    [])
                (loop [n 1 ids []]
                  (let [resp (forward! eng (str (:id row))
-                                      {:method :get :path href
-                                       :query (str "updated_after=" (enc since)
-                                                   "&page%5Bsize%5D=100&page%5Bnumber%5D=" n)
-                                       :headers {"accept" "application/json"}})
+                                      (cond-> {:method :get :path href
+                                               :query (str "updated_after=" (enc since)
+                                                           "&page%5Bsize%5D=100&page%5Bnumber%5D=" n)
+                                               :headers {"accept" "application/json"}}
+                                        caller (assoc :caller caller)))
                        ok? (= 200 (:status resp))
                        items (when ok?
                                (get-in (wire/read-json (str (:body resp))) [:data :items]))
@@ -787,7 +844,7 @@
                                 " answered " (:status resp))
                          ids)
                      (and (= 100 (count items)) (< n (long catch-up-pages))) (recur (inc n) ids)
-                     :else ids))))]))))
+                     :else ids))))])))))
 
 (defn wake!
   "Run the wakes of the frames waiting for peer `row`, oldest first, and
@@ -803,11 +860,20 @@
         (let [batch (waiting st id 100)
               ran (reduce (fn [ran [s f]]
                             (if (try (let [heard (heard-of peer f)
-                                           found (delay (catch-up eng row (:gap heard)))]
+                                           reads (atom {})
+                                           ;; R-14.9: one read for each different caller,
+                                           ;; one at a time, so never more than 8 at once
+                                           found-for (fn [caller]
+                                                       (let [k (sent-caller caller)]
+                                                         (if (contains? @reads k)
+                                                           (get @reads k)
+                                                           (let [ids (catch-up eng row (:gap heard) k)]
+                                                             (swap! reads assoc k ids)
+                                                             ids))))]
                                        (doseq [[_ {w :wake! c :catch-up}] @contributors :when w]
                                          (w eng (cond-> heard
                                                   (and c (:gap heard))
-                                                  (assoc-in [:gap :found] @found)))))
+                                                  (assoc-in [:gap :found-for] found-for)))))
                                      true
                                      (catch Exception e
                                        (warn! "the wake of frame " s " from peer " id

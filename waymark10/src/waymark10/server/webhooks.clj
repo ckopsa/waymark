@@ -98,6 +98,7 @@
             [waymark10.server.listen :as listen]
             [waymark10.server.members :as members]
             [waymark10.server.peering.events :as peer-events]
+            [waymark10.server.peering.owner :as peer-owner]
             [waymark10.schema :as schema]
             [waymark10.server.render :as render]
             [waymark10.server.scope :as scope]
@@ -1277,34 +1278,51 @@
 (defn- remote-body
   "The delivery body of what a peer's frame gave (peering.events): a
   remote transition in the words of a local one, with its `peer` and
-  `seq`, or the one `resync` of a gap, with the `ids` its catch-up found
-  for each kind (R-14.9)."
-  [{:keys [peer t gap]}]
+  `seq`, or the one `resync` of a gap, with `found`, the `ids` its
+  catch-up found for each kind as the subscription's caller (R-14.9)."
+  [{:keys [peer t gap]} found]
   (if gap
     (cond-> {:peer peer :resync true :kinds (:kinds gap) :from (:from gap) :to (:to gap)}
-      (:found gap) (assoc :ids (:found gap)))
+      found (assoc :ids found))
     (cond-> {:peer peer :kind (:kind t) :id (:resource-id t) :action (:action t)
              :from (:from-state t) :to (:to-state t) :at (:at t) :seq (:id t)}
       (:wake t) (assoc :wake (:wake t)))))
 
+(defn- subscription-caller
+  "R-14.5: the caller of url subscription `sub`, as owner/caller-of names
+  one: the principal that owns it, the member who made it, with the
+  member it acts for when an agent made it. nil when it records no
+  owner."
+  [eng sub]
+  (when-some [o (some-> (:owner sub) str not-empty)]
+    (peer-owner/caller-of eng
+                          (or (try (members/principal-for eng o) (catch Exception _ nil))
+                              {:id o})
+                          nil)))
+
 (defn- wake-on-remote!
   "Deliver what a peer's frame gave to each active url subscription that
-  names its kind, one time each. A delivery that fails after its
-  attempts is logged and passed, as the skip policy passes one: the
-  frame is not kept for it."
+  names its kind, one time each, but to none whose caller the frame's
+  `hidden_from` names (R-14.32). A resync carries the ids of its own
+  caller's catch-up (R-14.9). A delivery that fails after its attempts
+  is logged and passed, as the skip policy passes one: the frame is not
+  kept for it."
   [eng heard]
   (when (contains? (inv/resources eng) :subscription)
     (let [client (http-client)
           opts (drain-opts eng {})
-          body (wire/write-json (remote-body heard))
+          found-for (get-in heard [:gap :found-for])
           event-id (str "peer:" (:peer heard) ":"
                         (or (get-in heard [:t :id]) (get-in heard [:gap :to])))]
       (doseq [sub (active-subscriptions eng)
               :when (peer-events/hears-any? (listen/from-subscription (:data sub)) heard)
+              :let [caller (subscription-caller eng sub)]
+              :when (not (peer-events/hidden? heard caller))
               :let [secret (signing-key eng sub)]
               :when (not= ::waiting secret)]
-        (when-some [failure (deliver-with-retries! client sub secret event-id body opts)]
-          (warn! "delivery of " event-id " to subscription " (:id sub) " failed: " failure))))))
+        (let [body (wire/write-json (remote-body heard (when found-for (found-for caller))))]
+          (when-some [failure (deliver-with-retries! client sub secret event-id body opts)]
+            (warn! "delivery of " event-id " to subscription " (:id sub) " failed: " failure)))))))
 
 (defn- note-refused!
   "Show on each active subscription with a filter on a kind of peer

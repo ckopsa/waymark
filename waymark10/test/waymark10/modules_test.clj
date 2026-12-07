@@ -374,6 +374,10 @@
                ;; …and piece 5c: the mount, a caller's read of a
                ;; peer's rows (spec-peering.md R-5.1)
                "/api/-/via/:peer/*path"
+               ;; …and pairing by address (R-1.30a): the greet a
+               ;; peer sends with no code, and the proof it asks for
+               "/api/-/peers/greet"
+               "/api/-/peers/proof"
                ;; …and piece 7: the merged powers read and one
                ;; power's call, local and remote (R-7.1)
                "/api/-/powers"

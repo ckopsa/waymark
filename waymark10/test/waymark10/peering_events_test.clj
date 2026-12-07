@@ -68,12 +68,13 @@
   "The hosted engine with peer `laptop`, which Colton owns and to which
   the laptop serves `ticket` under `serve-scope` (`scope` when none is
   given); direct when `direct?`."
-  [direct? & [serve-scope]]
+  [direct? & [serve-scope audience]]
   (let [serve-scope (or serve-scope scope)
         {hosted :eng hosted-url :url} (engine-at)
         {laptop :eng laptop-url :url} (engine-at)
         h (#(assoc (:row %) :answer (:answer %)) (inv/create! hosted :peer (cond-> {:name "laptop" :mount true :serve false}
-                                            direct? (assoc :url laptop-url))
+                                            direct? (assoc :url laptop-url)
+                                            audience (assoc :audience audience))
                              {:principal colton}))
         _ (grant! laptop colton scope)
         l (:row (inv/create! laptop :peer {:name "hosted" :url hosted-url
@@ -490,3 +491,97 @@
 
 (deftest in-poll-mode-a-gap-catches-up-the-rows-that-changed-through-the-link
   (a-gap-catches-up false))
+
+;; ── a narrowed caller hears no row its narrowing hides (R-14.5, R-14.32) ─
+
+(def ^:private ana (t/principal {:id "ana" :display "Ana"}))
+
+(defn- narrow-ana!
+  "Narrow what Ana, a caller of the hosted engine, reads of the laptop's
+  tickets to the red team's."
+  [laptop lid]
+  (inv/invoke! laptop :peer lid :restate
+               {:narrowings [{:caller "ana"
+                              :scope [{:kind "ticket" :actions ["close"] :filter {:team "red"}}]}]}
+               {:principal colton}))
+
+(defn- subscribe-as! [eng p url]
+  (:row (inv/create! eng :subscription {:url url :kinds ["laptop~ticket"] :actions ["close"]}
+                     {:principal p})))
+
+(defn- frame-for [frames id]
+  (some #(when (= id (:id %)) %) frames))
+
+(deftest a-narrowed-caller-does-not-hear-a-row-its-narrowing-hides
+  (doseq [direct? [true false]]
+    (testing (mode direct?)
+      (let [{:keys [hosted laptop lid] :as m} (paired direct? scope "engine")
+            hers (receiver!)
+            his (receiver!)]
+        (try
+          (narrow-ana! laptop lid)
+          (subscribe-as! hosted ana (:url hers))
+          (subscribe-as! hosted colton (:url his))
+          (link! m direct?)
+          (let [blue (ticket! laptop {:title "Blue" :team "blue"})]
+            (close! laptop blue)
+            (let [f (frame-for (pending m direct?) blue)]
+              (testing "the frame names the narrowed caller in hidden_from, and no actor of the laptop"
+                (is (= ["ana"] (:hidden_from f)) (pr-str f))
+                (is (not (str/includes? (wire/write-json f) "colton")) (pr-str f))))
+            (carry! m direct?)
+            (testing "the narrowed caller's subscription is not delivered; the other's is, from the same frame"
+              (is (= [] (bodies hers)))
+              (is (= [blue] (mapv :id (bodies his))))))
+          (let [red (ticket! laptop {:title "Red" :team "red"})]
+            (close! laptop red)
+            (testing "a frame that no narrowing hides has no hidden_from"
+              (let [f (frame-for (pending m direct?) red)]
+                (is (some? f))
+                (is (not (contains? f :hidden_from)) (pr-str f))))
+            (carry! m direct?)
+            (testing "a row inside the narrowing wakes the narrowed caller"
+              (is (= [red] (mapv :id (bodies hers))))))
+          (finally (http/server-stop! (:server hers))
+                   (http/server-stop! (:server his))))))))
+
+(defn- a-narrowed-catch-up [direct?]
+  (let [{:keys [hosted laptop hid lid] :as p} (paired direct? scope "engine")
+        hers (receiver!)
+        his (receiver!)]
+    (try
+      (narrow-ana! laptop lid)
+      (subscribe-as! hosted ana (:url hers))
+      (subscribe-as! hosted colton (:url his))
+      (is (peers/ok? (remote/publish! laptop lid true)))
+      (reckoning p (atom (not direct?))
+        (fn []
+          (if direct?
+            (do (remote/send-listen! hosted hid true)
+                (remote/pull-once! hosted hid 0))
+            (remote/push-once! laptop lid true))
+          (let [blue (ticket! laptop {:title "Blue" :team "blue"})]
+            (close! laptop blue)
+            (let [[row vis] (serving laptop lid)
+                  later (.plusSeconds (Instant/now) (* 25 3600))
+                  {:keys [frames cursor]} (peer-events/frames-after laptop row vis
+                                                                    (peer-events/cursor-of hosted hid) later)]
+              (is (some? (:gap (first frames))) (pr-str frames))
+              (peer-events/take-frames! hosted (peers/peer-row hosted hid) frames cursor)
+              (let [[b :as all] (bodies hers)]
+                (testing "the narrowed caller's resync does not hold the hidden row"
+                  (is (= 1 (count all)) (pr-str all))
+                  (is (true? (:resync b)))
+                  (is (not-any? #{blue} (get-in b [:ids (keyword "laptop~ticket")])) (pr-str b))))
+              (let [[b :as all] (bodies his)]
+                (testing "the resync of a caller with no narrowing holds it"
+                  (is (= 1 (count all)) (pr-str all))
+                  (is (= [blue] (get-in b [:ids (keyword "laptop~ticket")])) (pr-str b))))))))
+      (finally (http/server-stop! (:server hers))
+               (http/server-stop! (:server his))))))
+
+(deftest in-direct-mode-a-narrowed-caller-catches-up-only-what-it-reads
+  (a-narrowed-catch-up true))
+
+(deftest in-poll-mode-a-narrowed-caller-catches-up-only-what-it-reads
+  (a-narrowed-catch-up false))
