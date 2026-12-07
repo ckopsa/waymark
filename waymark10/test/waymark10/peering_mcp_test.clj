@@ -14,8 +14,10 @@
             [waymark10.server.invoke :as inv]
             [waymark10.server.mcp :as mcp]
             [waymark10.server.mcp.surface :as surface]
+            [waymark10.server.members :as members]
             [waymark10.server.peering.remote :as remote]
             [waymark10.server.peers :as peers]
+            [waymark10.server.roles :as roles]
             [waymark10.server.store :as store]
             [waymark10.server.store.memory :as memory]
             [waymark10.test.db]
@@ -189,6 +191,54 @@
     (testing "a second member is refused the peer of the first"
       (is (= none (problem-type (doc (tool m sam sams "waymark_get"
                                            {:kind "laptop~ticket" :id tid}))))))))
+
+(defn- owned!
+  "Give `eng` a factory domain Olive owns, so a person with no role is
+  no manager (`roles/manager?` passes everyone while it has no owner)."
+  [eng]
+  (let [olive (t/principal {:id "olive" :display "Olive"})]
+    (roles/ensure-factory-roles! eng)
+    (inv/create! eng :member {:display "olive" :actor_type "human"}
+                 {:principal members/registrar :id "olive"})
+    (let [d (:row (inv/create! eng :domain {:name "factory"
+                                            :charter "The engine's own work."
+                                            :budget_usd_per_week 40M}
+                               {:principal olive}))]
+      (inv/invoke! eng :domain (str (:id d)) :restate {:owner "olive"}
+                   {:principal olive
+                    :if-match (inv/etag :domain (str (:id d)) (:version d))}))))
+
+(deftest the-read-rule-leaves-a-second-members-surface-as-it-was
+  ;; ticket 41c3a815: the peer's :read-rule (`reads-row?`) hides the
+  ;; row; the owner rule of pieces 5b and 21b12881 already hides the
+  ;; kinds and powers, so a second member's discover and powers carry
+  ;; nothing of `laptop`, and the MCP get and query of `peer` miss it.
+  (let [{:keys [hosted hid named] :as m} (paired true)
+        _ (owned! hosted)
+        owners (grant! hosted colton [{:kind "laptop~ticket" :actions []}
+                                      {:kind "peer" :actions []}])
+        sams (grant! hosted sam [{:kind "laptop~ticket" :actions []}
+                                 {:kind "peer" :actions []}])
+        absent (problem-type (doc (tool m sam sams "waymark_get"
+                                        {:kind "peer" :id (str (random-uuid))})))]
+    (testing "the owner's discover carries the published kind"
+      (is (str/includes? (str (text (tool m colton named "waymark_discover" {})))
+                         "laptop~ticket")))
+    (testing "the second member's discover and powers carry nothing of it"
+      (let [d (str (text (tool m sam sams "waymark_discover" {})))
+            p (str (text (tool m sam sams "waymark_powers" {})))]
+        (is (not (str/blank? d)))
+        (is (not (str/includes? d "laptop~")) d)
+        (is (not (str/includes? p "laptop~")) p)))
+    (testing "the owner's MCP get and query of `peer` find the row"
+      (is (= "peer" (:kind (doc (tool m colton owners "waymark_get" {:kind "peer" :id hid})))))
+      (is (str/includes? (str (text (tool m colton owners "waymark_query" {:kind "peer"}))) hid)))
+    (testing "the second member's MCP get and query of `peer` miss it"
+      (is (some? absent))
+      (is (= absent (problem-type (doc (tool m sam sams "waymark_get" {:kind "peer" :id hid})))))
+      (let [q (str (text (tool m sam sams "waymark_query" {:kind "peer"})))]
+        (is (not (str/blank? q)))
+        (is (not (str/includes? q hid)) q)))))
 
 (defn- age!
   "Peer `id` on `eng` last heard from ten minutes ago."
