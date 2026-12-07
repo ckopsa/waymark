@@ -49,6 +49,10 @@
            ;; the generic UI's client-side
            ;; ENGINE_KINDS set retires
            :nav (name (:nav r :primary))}
+    ;; the create verb when it is not `create`: a peer's mount reads it
+    ;; to judge a POST to the collection (docs/spec-peering.md R-5.9)
+    (not= #{:create} (set (:create-action-names r)))
+    (assoc :create (mapv name (:create-action-names r)))
     (:domain r)
     (assoc :domain (name (:domain r)))
     ;; the entry an ask for this kind

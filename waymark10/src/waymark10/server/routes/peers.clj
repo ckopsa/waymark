@@ -350,9 +350,15 @@
         (when (some? (get-in req [:headers "x-waymark-as"]))
           (throw (p/problem :as-not-remote 422 "No cast member on a remote kind"
                             {:detail "`as` acts as a cast member of a clone on this engine; a remote kind's rows are on the other engine, so it does not cross (R-5.5)."})))
-        (let [door (door-in method path)]
-          (when-not (and door (or (nil? vis) (contains? (get-in (:surface vis) [full :actions]) door)))
-            (throw (p/no-such-action full (or door method))))))
+        (let [named (door-in method path)
+              ;; a POST to the collection is the kind's create verb, as
+              ;; its peer publishes it (R-5.9): `create` or its own name
+              door (if (= "create" named)
+                     (some #(when (owner/door-named? vis full %) %)
+                           (owner/create-verbs (owner/published find-rows full)))
+                     named)]
+          (when-not (and door (owner/door-named? vis full door))
+            (throw (p/no-such-action full (or named method))))))
       (rewrite/answer peer (rewrite/served pub)
                       (peer-calls/forward! eng (str (:id row))
                                            {:method method
