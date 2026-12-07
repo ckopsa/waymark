@@ -289,40 +289,49 @@
         hid (hosted-peer! hosted laptop-url)
         _ (grant! laptop colton scope)
         lid (str (:id (:row (laptop-peer! laptop hosted-url))))
-        dropped (atom 0)]
-    (swap! peers/handlers assoc hosted-url
-           (fn [req]
-             (let [resp (hh req)]
-               (if (and (= "/api/-/peers/greet" (:uri req)) (zero? (long @dropped)))
-                 (do (swap! dropped inc) {:status 504 :headers {} :body "lost"})
-                 resp))))
-    (testing "the first answer is lost: the hosted row is paired, the laptop's is not"
-      (is (not= 200 (:status (address/greet! laptop lid))))
-      (is (= 1 @dropped))
-      (is (= lid (get-in (row-of hosted hid) [:data :remote_id])))
-      (is (nil? (get-in (row-of laptop lid) [:data :peer_public_key]))))
-    (let [seen (calls-to! laptop-url)
-          before (row-of hosted hid)]
-      (testing "the next hello pairs the laptop, with no proof call and no write on the hosted row"
-        (is (= 200 (:status (address/greet! laptop lid))))
-        (is (empty? @seen) "no proof call goes out")
-        (is (= (:version before) (:version (row-of hosted hid))))
-        (is (= (:data before) (:data (row-of hosted hid)))))
-      (testing "a hello with the paired key and row id and a bad signature gets the one refusal"
-        (let [pub (get-in (row-of laptop lid) [:data :own_public_key])
-              ^KeyPair other (peers/new-key-pair)
-              n "a-nonce-of-the-test"
-              resp (greet-raw hh {:address laptop-url :peer lid :public_key pub :nonce n
-                                  :signature (peers/sign (.getPrivate other) (address/hello-text laptop-url lid pub n))})]
-          (is (= 403 (:status resp)))
-          (is (= address/not-expected (get-in resp [:body :detail])))))
-      (testing "a hello from another key for the paired row gets the one refusal"
-        (let [resp (greet-raw hh (forged-hello laptop-url lid))]
-          (is (= 403 (:status resp)))
-          (is (= address/not-expected (get-in resp [:body :detail])))
-          (is (empty? @seen) "no proof call goes out")))
-      (is (= (:version before) (:version (row-of hosted hid))) "the hosted row has no new write"))
-    (swap! peers/handlers assoc hosted-url hh)
+        dropped (atom 0)
+        hook @address/paired-hook]
+    ;; each pairing publishes on a future (remote/publish-soon!), whose
+    ;; PUT may land on the hosted row while the checks below look for no
+    ;; write: hold the hook back here, and publish both ways after them
+    (reset! address/paired-hook nil)
+    (try
+      (swap! peers/handlers assoc hosted-url
+             (fn [req]
+               (let [resp (hh req)]
+                 (if (and (= "/api/-/peers/greet" (:uri req)) (zero? (long @dropped)))
+                   (do (swap! dropped inc) {:status 504 :headers {} :body "lost"})
+                   resp))))
+      (testing "the first answer is lost: the hosted row is paired, the laptop's is not"
+        (is (not= 200 (:status (address/greet! laptop lid))))
+        (is (= 1 @dropped))
+        (is (= lid (get-in (row-of hosted hid) [:data :remote_id])))
+        (is (nil? (get-in (row-of laptop lid) [:data :peer_public_key]))))
+      (let [seen (calls-to! laptop-url)
+            before (row-of hosted hid)]
+        (testing "the next hello pairs the laptop, with no proof call and no write on the hosted row"
+          (is (= 200 (:status (address/greet! laptop lid))))
+          (is (empty? @seen) "no proof call goes out")
+          (is (= (:version before) (:version (row-of hosted hid))))
+          (is (= (:data before) (:data (row-of hosted hid)))))
+        (testing "a hello with the paired key and row id and a bad signature gets the one refusal"
+          (let [pub (get-in (row-of laptop lid) [:data :own_public_key])
+                ^KeyPair other (peers/new-key-pair)
+                n "a-nonce-of-the-test"
+                resp (greet-raw hh {:address laptop-url :peer lid :public_key pub :nonce n
+                                    :signature (peers/sign (.getPrivate other) (address/hello-text laptop-url lid pub n))})]
+            (is (= 403 (:status resp)))
+            (is (= address/not-expected (get-in resp [:body :detail])))))
+        (testing "a hello from another key for the paired row gets the one refusal"
+          (let [resp (greet-raw hh (forged-hello laptop-url lid))]
+            (is (= 403 (:status resp)))
+            (is (= address/not-expected (get-in resp [:body :detail])))
+            (is (empty? @seen) "no proof call goes out")))
+        (is (= (:version before) (:version (row-of hosted hid))) "the hosted row has no new write"))
+      (swap! peers/handlers assoc hosted-url hh)
+      (finally (reset! address/paired-hook hook)))
+    @(remote/publish-soon! hosted hid)
+    @(remote/publish-soon! laptop lid)
     (check-paired hosted laptop hid lid)))
 
 (deftest a-hello-no-row-expects-gets-the-one-refusal
