@@ -891,6 +891,16 @@ The approval makes the grant. A wider scope sends the row back to
      The engine that said hello checks that signature and writes the
      same. That answer came on the connection to the url its own person
      wrote, so the certificate proves it.
+     When that answer is lost (a timeout, a dropped connection), the
+     engine that said hello is not paired and says hello again. The
+     engine that gets it also matches ONE row, not retired, with
+     `paired_by: address`, whose `peer_public_key` and `remote_id` are
+     the hello's key and row id and whose `url` is the hello's address.
+     It checks the hello's signature with the key that row holds: when
+     it is good, it answers again as above, signed, with only its row's
+     public key and id, and makes no proof call and no write; when it is
+     not, the one fixed refusal. These hellos count against the rate
+     limit of R-1.30b as each other hello does.
   5. Each call goes to a row's url: https with the certificate checked,
      or http only for localhost and 127.0.0.1 (`a-peer-url-is-https`);
      no redirect; 5 seconds; an answer of at most 64 KB.
