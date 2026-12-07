@@ -434,17 +434,6 @@
   [rdef]
   (if (:remote rdef) (:schema-href rdef) (str "/api/schemas/" (name (:kind rdef)))))
 
-(defn local-only!
-  "Throw when `rdef` is a peer's kind: tool `tool` reads and acts on
-  local kinds only. The writes through the tools are piece 6 of
-  docs/spec-peering.md."
-  [rdef tool]
-  (when (:remote rdef)
-    (throw (p/problem :method-not-allowed 405 "Not a read"
-                      {:detail (str tool " on a peer's kind is not built yet: "
-                                    "waymark_schema, waymark_query, waymark_get, "
-                                    "waymark_history and waymark_resolve read it.")}))))
-
 (defn declared-action
   "The DECLARED action keyword for a name an agent typed. Both
   spellings are accepted: `.well-known` advertises action names

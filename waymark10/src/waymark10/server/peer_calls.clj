@@ -451,8 +451,18 @@
   the serve grant is narrowed by the narrowing that names that caller
   (R-14.32): its entries the serve grant covers, so it never widens
   (R-14.34), a `*` entry of the serve grant judged as the kinds it
-  reads. With no narrowing, the serve grant applies whole."
-  ([eng row] (serve-visibility eng row nil))
+  reads. With no narrowing, the serve grant applies whole. With no `pc`
+  it also carries `narrowed`, a delay of [caller visibility] for each
+  caller a narrowing names, as the narrowing writes it: the frames read
+  it to name who must not hear them (R-14.5, R-14.32)."
+  ([eng row]
+   (some-> (serve-visibility eng row nil)
+           (assoc :narrowed
+                  (delay (into []
+                               (comp (keep #(some-> (:caller %) str not-empty))
+                                     (distinct)
+                                     (map (fn [c] [c (serve-visibility eng row {:principal c})])))
+                               (get-in row [:data :narrowings]))))))
   ([eng row pc]
    (when (and (= "live" (some-> (:state row) name)) (true? (get-in row [:data :serve])))
      (when-some [gid (some-> (get-in row [:data :serve_grant]) str not-empty)]

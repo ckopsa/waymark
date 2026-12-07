@@ -31,6 +31,21 @@
       (get-in entry [:display :label])
       fallback))
 
+(defn row-consequence
+  "A row door's consequence sentence as the row states it in `state`,
+  read off its declaration `defn'`: the entry the envelope renders, read
+  through `consequence-of`. The scheduled run (R-3.3) and the router,
+  for a peer's forwarded confirm door (docs/spec-peering.md R-5.5),
+  both read it here."
+  [defn' state]
+  (let [{:keys [safety display]} defn'
+        consequence (:consequence safety)
+        said (if (map? consequence) (get consequence state) consequence)]
+    (consequence-of
+     {:display (cond-> display
+                 (and said (nil? (:description display)))
+                 (assoc :description said))})))
+
 ;; ── the create door (ticket 13e3b323) ─────────────────────────────────
 
 (defn create-confirm?

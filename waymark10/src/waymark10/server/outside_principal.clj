@@ -298,6 +298,23 @@
         held)
       held)))
 
+(defn within-the-person?
+  "Is the row's scope `field` within what person `pid` holds, read as
+  `serve-scope-within-owner` reads an approver (R-10.8)? A peer paired by
+  address gets its grant with no approve (R-1.30c), so the person whose
+  create stood for the approve is bounded here instead. true for a probe
+  ctx with no :find hook."
+  [row field pid ctx]
+  (let [ctx (assoc ctx :principal (t/principal {:id pid :display pid}))]
+    (if-some [held (serve-bound (distinct (keep identity [pid (member-id (:principal ctx) ctx)])) ctx)]
+      (nil? (scope-beyond (get-in row [:data field]) held))
+      true)))
+
+(defn manager-person?
+  "Does person `pid` pass as a manager (R-1.17f), judged as a person?"
+  [pid ctx]
+  (a-manager? (assoc ctx :principal (t/principal {:id pid :display pid}))))
+
 (def ^:private builders
   "Each expanded guard, by the name it has always had: a fn of the
   guard texts and {:kind :prefix :noun :shown}."
