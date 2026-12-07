@@ -651,7 +651,9 @@ The approval makes the grant. A wider scope sends the row back to
   engine-written fields `wants_state` and `wants_hash`: `sent`,
   `waiting` (B holds it for its person), `given` (B's `serve_scope` now
   covers it), or `refused` (with B's sentence in `refused`). B tells A
-  the state in its answer to the `PUT`, and on its next long poll. While
+  the state in its answer to the `PUT`, on its next long poll, and in
+  its publication's `wants` ({wants_hash, wants_state, refused}); A
+  writes it when `wants_hash` names its current ask. While
   the state is `waiting`, A sends the same ask again each minute, and
   B answers its state again.
 - **R-1.18g** *The words to ask with.* To write `wants`, the owner on A
@@ -660,8 +662,11 @@ The approval makes the grant. A wider scope sends the row back to
   with its action names, and nothing else (no rows and no fields), as
   `doors.ask` does for a local principal. A's schema for `wants` reads
   the `x-options` of its `kind` from there, and B also tells the state
-  of the ask in its publication. *Not built yet* (ticket d94e8306):
-  `wants` takes names as typed, and B judges them (R-1.18e).
+  of the ask in its publication (R-1.18f). With `serve` off, that
+  publication is `ask` and `wants` alone, with no discovery and no
+  powers. *The picker is not built yet:* no `x-options` source reads a
+  peer's publication, so `wants` takes names as typed, and B judges
+  them (R-1.18e).
 - **R-1.18h** *What it does not change.* The approval is on engine B, by
   B's person. Engine A cannot approve its own access, and a tap on A
   never changes B. A local grant on a remote kind (R-8.1 to R-8.3) is a

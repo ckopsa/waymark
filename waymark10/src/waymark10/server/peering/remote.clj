@@ -106,9 +106,23 @@
   ;; peer id → {:hash} of the last publication the other engine took
   (atom {}))
 
-(defn publication
-  "What peer `row` may read here, as R-4.1 shapes it; nil when it serves
-  nothing."
+(defn ask-vocabulary
+  "Each kind name of this engine with its action names, and nothing else
+  (no rows and no fields), as `doors.ask` names them (R-1.18g)."
+  [eng]
+  (->> (inv/resources eng)
+       (map (fn [[k r]] {:kind (name k)
+                         :actions (vec (sort (distinct (map name (inv/action-names r)))))}))
+       (sort-by :kind)
+       vec))
+
+(defn- asked?
+  "Does peer `row` hold an ask of the other engine (R-1.18d)?"
+  [row]
+  (boolean (seq (get-in row [:data :asked_scope]))))
+
+(defn- served
+  "What peer `row` may read here, as R-4.1 shapes it, or nil."
   [eng row]
   (when (serving? row)
     (when-some [vis (visibility eng row)]
@@ -119,12 +133,29 @@
             tokens (->> [:links :actions]
                         (mapcat #(vals (get powers %)))
                         (keep #(when (map? %) (some-> (:capability %) str not-empty)))
-                        distinct sort vec)
-            pub {:protocol 1
-                 :waymark "10"
-                 :discovery (cond-> (discovery eng vis)
-                              (seq tokens) (assoc-in [:doors :ask :powers] tokens))
-                 :powers powers}]
+                        distinct sort vec)]
+        {:protocol 1
+         :waymark "10"
+         :discovery (cond-> (discovery eng vis)
+                      (seq tokens) (assoc-in [:doors :ask :powers] tokens))
+         :powers powers}))))
+
+(defn publication
+  "What peer `row` may read here, as R-4.1 shapes it; nil when it serves
+  nothing and holds no ask. When the row has `serve` on, or holds an
+  `asked_scope`, it carries `ask`, the words the other engine asks with,
+  and with an ask held, `wants`, where that ask is (R-1.18f, R-1.18g)."
+  [eng row]
+  ;; `serve` counts only once the row is live: a proposed row's serve part
+  ;; waits for the approve and publishes nothing (R-10.9)
+  (let [asking (when (or (serving? row) (asked? row))
+                 (cond-> {:ask (ask-vocabulary eng)}
+                   (asked? row) (merge (some->> (asks/published-state eng row)
+                                                (hash-map :wants)))))
+        pub (or (served eng row)
+                (when asking {:protocol 1 :waymark "10"}))]
+    (when pub
+      (let [pub (merge pub asking)]
         (assoc pub :hash (surface/hash-of pub))))))
 
 (defn publish!
@@ -159,7 +190,11 @@
   that changed."
   [eng]
   (doseq [row (peer-rows eng)
-          :when (serving? row)]
+          ;; a row that holds an ask publishes its words and its state
+          ;; while it serves nothing (R-1.18g)
+          :when (or (serving? row)
+                    (and (asked? row)
+                         (not (#{"paused" "retired"} (some-> (:state row) name)))))]
     (try (publish! eng (:id row)) (catch Exception _ nil))))
 
 (defn publish-soon!
