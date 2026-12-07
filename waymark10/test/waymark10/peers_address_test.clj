@@ -331,3 +331,89 @@
     (is (every? #{403} (butlast statuses)) "each hello within the limit gets the one refusal")
     (is (= 429 (peek statuses)) "the one above it is refused")
     (is (= 403 (:status (greet-raw bh {} "203.0.113.10"))) "another address is counted apart")))
+
+;; ── a code that did not complete (R-1.30) ─────────────────────────────────
+
+(defn- restate-url! [eng id url]
+  (inv/invoke! eng :peer (str id) :restate {:url url}
+               {:principal colton
+                :if-match (inv/etag :peer (str id) (:version (row-of eng id)))}))
+
+(defn- code-with-no-url
+  "Colton's peer `laptop` on `eng`, made with no url: its id and its
+  code, with the url taken out of the code. → [id code]."
+  [eng]
+  (let [res (inv/create! eng :peer {:name "laptop" :mount true :serve false} {:principal colton})
+        code (peers/read-code (get-in res [:answer :pairing_code]))]
+    [(str (:id (:row res))) (peers/pairing-code (dissoc code :url))]))
+
+(deftest a-code-that-did-not-complete-pairs-when-the-owners-write-the-urls
+  (let [{hosted :eng hosted-url :url} (engine-at)
+        {laptop :eng laptop-url :url} (engine-at)
+        [hid code] (code-with-no-url hosted)
+        lid (str (:id (:row (inv/create! laptop :peer {:name "hosted" :pairing_code code :mount false :serve false}
+                                          {:principal colton}))))]
+    (testing "neither the code nor the form names a url: the link does not connect"
+      (is (some? (get-in (row-of laptop lid) [:data :peer_public_key])))
+      (is (nil? (get-in (row-of laptop lid) [:data :paired_at])))
+      (is (not= "connected" (peers/link-of (row-of laptop lid) (Instant/now))))
+      (is (str/includes? (refused-of laptop lid) laptop-url) "it names the address to write there"))
+    (restate-url! laptop lid hosted-url)
+    (restate-url! hosted hid laptop-url)
+    (is (= 200 (:status (address/greet! laptop lid))) (refused-of laptop lid))
+    (let [h (row-of hosted hid)
+          l (row-of laptop lid)]
+      (testing "the two rows read paired by address, with no code"
+        (is (= "address" (get-in h [:data :paired_by])))
+        (is (= "address" (get-in l [:data :paired_by])))
+        (is (some? (get-in h [:data :paired_at])))
+        (is (some? (get-in l [:data :paired_at])))
+        (is (= lid (get-in h [:data :remote_id])))
+        (is (= hid (get-in l [:data :remote_id])))
+        (is (= (get-in l [:data :own_public_key]) (get-in h [:data :peer_public_key])))
+        (is (= (get-in h [:data :own_public_key]) (get-in l [:data :peer_public_key])))
+        (is (nil? (get-in l [:data :pairing_nonce_hash])))
+        (is (nil? (get-in h [:data :pairing_nonce_hash]))))
+      (testing "and connected"
+        (is (= "connected" (peers/link-of h (Instant/now))))
+        (is (= "connected" (peers/link-of l (Instant/now))))))))
+
+(deftest a-row-made-with-a-code-waits-for-the-approve-when-it-pairs-by-address
+  (let [{hosted :eng hosted-url :url} (engine-at)
+        {laptop :eng laptop-url :url} (engine-at)
+        _ (grant! laptop colton scope)
+        [hid code] (code-with-no-url hosted)
+        lid (str (:id (:row (inv/create! laptop :peer {:name "hosted" :pairing_code code :mount false
+                                                       :serve true :serve_scope scope}
+                                          {:principal colton}))))]
+    (restate-url! laptop lid hosted-url)
+    (restate-url! hosted hid laptop-url)
+    (is (= 200 (:status (address/greet! laptop lid))) (refused-of laptop lid))
+    (let [l (row-of laptop lid)]
+      (is (= "address" (get-in l [:data :paired_by])) "the pairing completes")
+      (is (= "proposed" (state-of laptop lid)) "its serve part waits for the approve (R-1.30c)")
+      (is (nil? (get-in l [:data :serve_grant])))
+      (is (nil? (get-in l [:data :approved_by])))
+      (is (str/includes? (refused-of laptop lid) "approve")))))
+
+(deftest a-paired-row-says-no-hello-and-keeps-its-key
+  (let [{hosted :eng hosted-url :url} (engine-at)
+        {laptop :eng laptop-url :url} (engine-at)
+        {other-url :url} (engine-at)
+        hid (hosted-peer! hosted laptop-url)
+        lid (hosted-peer! laptop hosted-url "hosted")]
+    (is (= 200 (:status (address/greet! laptop lid))))
+    (let [k (get-in (row-of laptop lid) [:data :peer_public_key])
+          hk (get-in (row-of hosted hid) [:data :peer_public_key])
+          seen (calls-to! hosted-url)]
+      (address/greet-each! laptop)
+      (is (zero? (:status (address/greet! laptop lid))))
+      (is (empty? @seen) "no hello goes out")
+      (testing "a hello with another key changes nothing"
+        (is (= 403 (:status (greet-raw (get @peers/handlers hosted-url) (forged-hello laptop-url lid)))))
+        (is (= hk (get-in (row-of hosted hid) [:data :peer_public_key]))))
+      (testing "a restate of its url asks no new pairing"
+        (restate-url! laptop lid other-url)
+        (is (str/includes? (refused-of laptop lid) "has not answered with this peer's key"))
+        (is (= k (get-in (row-of laptop lid) [:data :peer_public_key])))
+        (is (zero? (:status (address/greet! laptop lid))))))))

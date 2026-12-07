@@ -186,7 +186,8 @@
   (let [d (:data row)]
     (boolean (and row
                   (not= "retired" (some-> (:state row) name))
-                  (nil? (:peer_public_key d))
+                  ;; a key from a code that did not complete is no pairing (R-1.30)
+                  (nil? (:paired_at d))
                   (some-> (:url d) str not-empty)))))
 
 (defn waiting?
@@ -258,8 +259,12 @@
           (waits! eng id (str "The engine at " url " answered this engine's hello with no signature its key proves; this engine did not pair."))
 
           (= 403 status)
-          (waits! eng id (str "The engine at " url " does not expect this engine yet: a person there makes a peer with the url "
-                              me ". This engine says hello again each minute."))
+          (waits! eng id (if (:pairing_nonce_hash d)
+                           ;; a row that holds a code: the two ways to mend it (R-1.30)
+                           (str "The engine at " url " does not expect this engine yet. " (peers/mend-pairing me)
+                                " This engine says hello again each minute.")
+                           (str "The engine at " url " does not expect this engine yet: a person there makes a peer with the url "
+                                me ". This engine says hello again each minute.")))
 
           (zero? status)
           (waits! eng id (str "The engine at " url " did not answer (" (why resp) "). This engine says hello again each minute."))
