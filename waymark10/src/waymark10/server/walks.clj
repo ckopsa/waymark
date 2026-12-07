@@ -1179,6 +1179,11 @@
     (when-not (str/blank? s)
       (str/replace s #"^[A-Za-z][A-Za-z0-9+.\-]*://[^/?#]*" ""))))
 
+(defn- api-path
+  "A string that addresses this API, with its origin cut."
+  [s]
+  (str/replace s #"^[A-Za-z][A-Za-z0-9+.\-]*://[^/?#]*(?=/api/)" ""))
+
 (defn- clean
   "A line's part as the export carries it: never-recorded and
   never-exported keys dropped at any depth, a string that is a cast
@@ -1194,10 +1199,16 @@
                                           (or (contains? never-recorded n)
                                               (contains? never-exported n))))))
                       x)
-       (string? x) (or (get alias x)
-                       (str/replace x #"^[A-Za-z][A-Za-z0-9+.\-]*://[^/?#]*(?=/api/)" ""))
+       (string? x) (or (get alias x) (api-path x))
        :else x))
    part))
+
+(defn- api-paths
+  "A `ui` part with the origin cut from each string that addresses this
+  API, before presence redacts it: a focus recorded with its origin is
+  judged as the path it names, not dropped as a field name."
+  [ui]
+  (walk/postwalk #(if (string? %) (api-path %) %) ui))
 
 (defn- who-of
   "The principal a frame is by, read where its type carries it →
@@ -1434,7 +1445,8 @@
       "move" (when (and self (visible? self))
                {:type "move" :self self})
       "ui" (when (and self (or (visible? self) (own?)))
-             (let [f (redact-ui (assoc body :self self))]
+             (let [f (redact-ui (cond-> (assoc body :self self)
+                                  (map? (:ui body)) (update :ui api-paths)))]
                (if (and (map? (:ui f)) (not= "move" (:event f)))
                  {:type "ui" :self self :ui (:ui f)}
                  {:type "move" :self self})))
@@ -1542,8 +1554,8 @@
             ;; the kind read rule, for the exporter the caller names,
             ;; and for nil when it names none (ticket 2171a429): the
             ;; rule judges nil as any read naming no caller, never
-            ;; skipped — presence's own predicate skips it for nil, so
-            ;; a row self asks it here as well
+            ;; skipped; presence judges it for nil too (ticket
+            ;; 934be065), and a row self asks it here as well
             shown? (read-rule/shown-fn eng exporter)
             seen? (presence/self-visible? eng vis exporter)
             rules {:eng eng

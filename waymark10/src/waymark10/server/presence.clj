@@ -1154,6 +1154,13 @@
 
 ;; ── visibility (the concealment predicate) ──────────────────────────
 
+(def every-row
+  "The principal a read of the engine itself names when it must see
+  each row (ticket 934be065): the kind read rule is not judged for it.
+  nil is never this — nil is a caller that is not known, and the rule
+  is judged for nil, as read-rule/shown-fn judges it."
+  ::every-row)
+
 (defn self-visible?
   "The stream's concealment predicate for one request: nil visibility
   (an unscoped viewer) sees all; a scoped viewer sees a presence iff
@@ -1167,17 +1174,19 @@
   door selves like /api/-/events — their \"plural\" names no rdef)
   stays concealed from scoped viewers, exactly as before.
 
-  `principal`, when given and not nil, is the caller the kind read
-  rule judges each row self for (read-rule/live-shown-fn, ticket
-  17c700bd), asked afresh on every self and with nil visibility as
-  well. The two-argument call judges no rule."
-  ([eng vis] (self-visible? eng vis nil))
+  `principal` is the caller the kind read rule judges each row self
+  for (read-rule/live-shown-fn, ticket 17c700bd), asked afresh on
+  every self and with nil visibility as well; a nil principal is a
+  caller that is not known, and the rule is judged for nil (ticket
+  934be065). Only `every-row` judges no rule, and the two-argument
+  call names it."
+  ([eng vis] (self-visible? eng vis every-row))
   ([eng vis principal]
-  (let [shown? (if (some? principal)
-                 (read-rule/live-shown-fn eng principal)
-                 (constantly true))]
+  (let [shown? (if (= every-row principal)
+                 (constantly true)
+                 (read-rule/live-shown-fn eng principal))]
   (cond
-    (and (nil? vis) (nil? principal)) (constantly true)
+    (and (nil? vis) (= every-row principal)) (constantly true)
     (nil? vis) (fn [self]
                  (boolean (if-some [[rdef id] (row-of eng self)]
                             (shown? (:kind rdef) id)
@@ -1224,17 +1233,19 @@
   rows that are. A frame whose
   every part was redacted crosses as a plain move — it never says
   that something was hidden. nil vis (an unscoped follower) sees the
-  frame whole. `principal`, when given and not nil, is the follower
+  frame whole but for the kind read rule. `principal` is the follower
   the kind read rule judges each row for (ticket 17c700bd), nil
-  visibility included; the two-argument call judges no rule."
-  ([eng vis] (ui-redactor eng vis nil))
+  visibility included; a nil principal is a follower that is not
+  known, and the rule is judged for nil (ticket 934be065). Only
+  `every-row` judges no rule, and the two-argument call names it."
+  ([eng vis] (ui-redactor eng vis every-row))
   ([eng vis principal]
-  (if (and (nil? vis) (nil? principal))
+  (if (and (nil? vis) (= every-row principal))
     identity
     (let [visible? (self-visible? eng vis principal)
-          shown? (if (some? principal)
-                   (read-rule/live-shown-fn eng principal)
-                   (constantly true))
+          shown? (if (= every-row principal)
+                   (constantly true)
+                   (read-rule/live-shown-fn eng principal))
           row? (fn [k id]
                  (boolean (and (or (nil? vis) ((:row? vis) k id))
                                (shown? k id))))
