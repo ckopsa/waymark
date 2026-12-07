@@ -539,7 +539,11 @@ The approval makes the grant. A wider scope sends the row back to
   wider moves the row to `proposed`. The engine writes the difference
   to `widened_by`. A `restate` that makes the scope narrower applies at
   once and narrows the grant. A `restate` that turns `serve` on from
-  off is a wider scope.
+  off is a wider scope. The scope of a peer changes only this way: a
+  peer cannot file an `approval_request` that widens its serve grant
+  (R-1.25), and the guard `a-serve-scope-gives-no-ask` refuses a
+  `create` or a `restate` whose `serve_scope` names `approval_request`
+  with the action `create`. A peer has no use for it.
 - **R-1.19** With `:when`, a row whose `:when` field is off is born
   `live` and has no grant. Example: a peer with only the mount part.
 - **R-1.20** *One home for each action.* This rule of `:flow` and
@@ -810,6 +814,13 @@ The approval makes the grant. A wider scope sends the row back to
     `a-person-or-their-agent-proposes` and
     `a-person-or-their-agent-approves` use `outside-principal?`. Thus a
     peer cannot propose or approve an integration or a peer. *Changes.*
+  - `server/grants/peer_ask.clj`: the create guard of
+    `approval_request`, `a-peer-asks-for-nothing`, refuses an `approval_request` from a `peer:<id>` principal, with a
+    `grant_id` (its serve grant) and with none (which would mint it a
+    new grant). The owner of the peer changes the serve scope with
+    `restate` (R-1.18). It reads the literal `"peer:"`, because
+    `outside-principal?` lives in a namespace that requires `grants`.
+    An agent of a member still files an anchored ask.
   - `server/integrations.clj`: the guard `not-the-integration` keeps
     `integration-principal?`. Receipts are for integrations only.
   - `server/mirror.clj`, `stale-caller?`: it keeps the literal
