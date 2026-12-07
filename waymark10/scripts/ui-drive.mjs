@@ -2616,8 +2616,10 @@ function peerAskKit() {
   };
   const openPeer = async base => {
     const row = await peerOn(base);
-    await evaljs(`location.hash = ${JSON.stringify("/api/peers/" + row.id)}; true`);
-    await waitFor(`!!document.querySelector('[data-surface="peer-asks"]')`, "the peer's page", 8000);
+    const id = row.id || String(row.self || "").split("?")[0].split("/").pop();
+    await evaljs(`location.hash = ${JSON.stringify("/api/peers/" + id)}; true`);
+    await waitFor(`!!document.querySelector('[data-surface="peer-asks"]')`, "the peer's page", 15000,
+                  `({hash: location.hash, text: (document.querySelector("#view") || document.body).innerText.slice(0, 600)})`);
     return row;
   };
   /* the page is read again each second until the engines move it */
