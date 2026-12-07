@@ -48,12 +48,13 @@ on every law change. Instead, a **fixed small toolset over a dynamic surface**:
 | `waymark_resolve` | batch lookup: which rows of a kind carry these values in a key field |
 | `waymark_in_flight` | every open row the grant admits, grouped by who holds it (GET /api/-/in-flight) |
 | `waymark_inbox` | the sitter's seat inbox since its last pull — or, for a session with no sitting, the inbox of the seat its grant cites — at most 50 events (GET /api/-/sittings/inbox; [seat](spec-seat.md) R-12.38) |
+| `waymark_held` | every row a cue of the principal's held watches matches now, with the first door waiting on it (GET /api/-/watches/held) |
 | `waymark_sit` | sit in a seat with its key — this session becomes the seat's sitter ([seat](spec-seat.md) R-12.14) |
 | `waymark_powers` | the external powers (Gate's live tools) this grant admits right now |
 | `waymark_power` | invoke one of those powers by name, judged by the grant first |
 
-Thirteen tools: the spec's six, `waymark_pursue` beside invoke, the batch
-lookup, the in-flight read, the seat's inbox read, the seat door and the two power tools that are the MCP surface of the
+Fourteen tools: the spec's six, `waymark_pursue` beside invoke, the batch
+lookup, the in-flight read, the seat's inbox read, the held-watches read, the seat door and the two power tools that are the MCP surface of the
 Gate door. The list is the same for every caller and never moves with a grant
 or a law change. The *interesting*
 surface — which kinds, which actions, which fields — arrives as data through
