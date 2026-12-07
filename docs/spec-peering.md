@@ -1524,28 +1524,28 @@ routes only. R-5.9 names the change.
 | `waymark_power` | forwarded | the remote power door judges and holds (R-7.3) |
 | `waymark_sit` | refused | a seat is of one engine; sit a remote seat on the remote engine |
 
-**The engine features on a remote kind.** Each row gives one of three
+**The engine features on a remote kind.** Each row gives one of four
 answers: *forward* (the forward does it without a change), a section
-(a mechanism in this document does it), or *not possible* (with the
-reason).
+(a mechanism in this document does it), *not in this version* (refused
+with a sentence, R-14.35), or *not possible* (with the reason).
 
 | Feature | Answer |
 |---|---|
 | Subscriptions | § 14.1: the listen set and the event leg. A subscription on `laptop~ticket` adds its kind and actions to the listen set; a frame wakes it. |
 | Seat wakes | § 14.1: a seat `woken_by` a remote action adds it to the listen set. |
 | Watches | § 14.3 and § 14.4: the cue of a watch is a stored query, answered live. |
-| Notice rules | § 14.1: a rule on a remote kind listens for its actions. |
-| Notifiers | § 14.1: a notifier reads the frame and the wake fields. It reads the row live when it needs more. |
+| Notice rules | not in this version (R-14.35): a rule tells the member the moved row names, and a remote row names a member of the other engine. |
+| Notifiers | not in this version (R-14.35). |
 | Saved views | § 14.3: a stored query on the local engine. |
 | Dashboards | § 14.3: each tile is a stored query; tiles of an away peer show `away`. |
 | Refs: `blocked_by`, `parent`, each `x-ref` | § 14.2: tri-state read; `unknown` while away. |
 | Judgments and verdicts | forward: the remote engine judges; `basis`, `judgment` and `waiting_on` come back. A local guard over a remote row: § 14.2. |
 | Promises and their query checks | § 14.3: a check on a remote kind is a stored query. A promise on remote transitions: § 14.1. |
-| Measures | § 14.3: a measure over a remote kind counts with `rows=none`; the samples are local rows. |
+| Measures | not in this version (R-14.35): no kind stores measure samples for a remote kind, so a goal and a dashboard slot with a `:measure` on one are refused. |
 | Scheduled actions | forward for `at` on a remote invoke (R-5.5). A local scheduled action that targets a remote kind: § 14.2 (its validity reads the row; `unknown` skips it after its grace). |
-| Jobs | § 14.1 and § 14.3: a job reads frames or runs stored queries. |
-| Quests | § 14.1: a quest step on a remote kind listens for the action. |
-| Walkthroughs | § 14.1, as quests. |
+| Jobs | not in this version (R-14.35). |
+| Quests | not in this version (R-14.35). |
+| Walkthroughs | not in this version (R-14.35). |
 | Invitations | forward when the serve scope names `invitation`: the invitation is a row of the remote engine, and its guards judge `peer:<id>`. A person-only wall refuses the peer. To invite a person to a remote engine through a peer is thus not possible in principle: membership is the decision of a remote person. |
 | in_flight | § 14.4: fan-out. |
 | held | § 14.4: fan-out. |
@@ -1566,9 +1566,27 @@ engine. The design filters at the source.
 - **R-14.1** *The listen set.* The local engine calculates, for each
   peer, the set of `{kind, actions, fields}` that it listens for. Each
   local feature that can wake on a remote kind adds to it: live
-  subscriptions, seat `woken_by`, notice rules, notifiers, promises,
-  jobs, quests and walkthroughs, and the refs of § 14.2. `actions` is a
-  list of action names, or `*`.
+  subscriptions, seat `woken_by`, promises, and the refs of § 14.2.
+  R-14.35 names the features that do not take a remote kind in this
+  version. `actions` is a list of action names, or `*`.
+- **R-14.35** *What takes a remote kind in this version* (decided
+  2026-12-06). A local feature that has no clear meaning for a row of a
+  different engine stays off until a person needs it. It refuses with a
+  sentence; it never does nothing in silence.
+  - **Taken:** url subscriptions (piece 8), seat wakes, saved views and
+    dashboard tiles as stored queries (piece 10), promise checks, and
+    watch cues.
+  - **Refused in this version:** notice rules and notifiers (a notice
+    rule tells the member the moved row names; a remote row names a
+    member of the other engine, and this engine does not hold that
+    member); jobs, quests and walkthroughs; measures, and dashboard
+    slots with a `:measure` (no kind stores measure samples for a
+    remote kind).
+  - A create or a restate of one of the refused features that names
+    `{peer}~{kind}` is refused with a sentence that names the kind and
+    says that the feature does not take a kind of a peer in this
+    version. None of them registers a contributor with
+    `peer-events/register!`, so none adds to the listen set.
 - **R-14.2** One function, `listen-set`, calculates it. Each feature
   registers a contributor, with the local kinds whose rows hold its
   entries (`kinds`; `subscription` for webhooks). A thread on the
@@ -1833,9 +1851,10 @@ engine. The design filters at the source.
   local engine runs the tiles of each peer in parallel, each with a
   limit of 5 seconds. A count tile uses `rows=none`. A tile of an away
   peer shows `away` and `seen_at`.
-- **R-14.24** A promise check, a measure and a watch cue on a remote
-  kind are stored queries. A measure stores its samples as local rows.
-  A check that gets `unknown` records `unknown`, not a failure.
+- **R-14.24** A promise check and a watch cue on a remote kind are
+  stored queries. A measure does not take a remote kind in this
+  version (R-14.35). A check that gets `unknown` records `unknown`, not
+  a failure.
 - **R-14.25** When the published `filters` of a kind change and a
   stored query names a filter that is gone, the stored query answers a
   refusal that names the filter. The local engine shows it on the
@@ -1960,8 +1979,9 @@ two engines in one test JVM, each driving the other through the
    answers `held`.
 8. **Events.** The listen set and its contributors, the frame, the
    batches, the cursor, the replay and the gap, the back-pressure
-   (R-14.1 to R-14.13); subscriptions, seat wakes, notice rules,
-   notifiers, promises, jobs, quests and walkthroughs on remote kinds.
+   (R-14.1 to R-14.13); subscriptions, seat wakes and promises on
+   remote kinds. Notice rules, notifiers, jobs, quests and walkthroughs
+   refuse a remote kind in this version (R-14.35).
    Files: `server/peering/events.clj` (new), `server/peering/remote.clj`,
    a migration for `peer_event`, the contributor registration in each
    feature. *Done when* a local subscription on `laptop~ticket` wakes on
@@ -1978,8 +1998,8 @@ two engines in one test JVM, each driving the other through the
      with the retry remedy while the peer is away.
    - **9b.** The regrant frame, the text *"gone from laptop"* on the
      row page, and the cue in `held` (R-14.19).
-10. **Stored queries.** Views, tiles, checks, measures and watch cues on
-    remote kinds (R-14.21 to R-14.25). *Done when* a dashboard with a
+10. **Stored queries.** Views, tiles, checks and watch cues on remote
+    kinds (R-14.21 to R-14.25); a measure refuses one (R-14.35). *Done when* a dashboard with a
     local and a remote tile shows the remote tile as `away` while the
     peer is away.
 11. **The fan-out.** in_flight and held across peers (R-14.26 to
@@ -2200,5 +2220,5 @@ requirements also changed their meaning:
 - **R-12.1** was "the UI skips remote kinds". Now it is the kind
   source. **R-12.2** to **R-12.7** are new.
 - **R-13.3** to **R-13.6** are new.
-- **R-14.1** to **R-14.34** are new. Section 14 was a list of parts
+- **R-14.1** to **R-14.35** are new. Section 14 was a list of parts
   that the first version left out.

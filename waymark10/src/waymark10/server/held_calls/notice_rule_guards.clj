@@ -7,6 +7,7 @@
   (:require [clojure.string :as str]
             [waymark10.guards :as g]
             [waymark10.schema :as schema]
+            [waymark10.stored-query :as sq]
             [waymark10.types :as t]))
 
 (defn ref-named
@@ -30,24 +31,40 @@
     (let [kind (str (or (:kind inp) (get-in row [:data :kind])))
           hops (address-path (or (:address inp) (get-in row [:data :address])))
           field (str/join "." hops)
-          why (loop [k kind
-                     [h & more] hops
-                     first? true]
-                (let [rd (when-not (str/blank? k) (rdef-of k))
-                      ref (when rd (ref-named rd h))
-                      at (fn [s] (if first? s (str "reaches " k ", whose " h " " s)))]
-                  (cond
-                    (nil? rd) (if first?
-                                "names no kind this engine serves"
-                                (str "reaches " k ", a kind this engine does not serve"))
-                    (nil? ref) (at "is not a ref field of that kind")
-                    (:listed ref) (at "is a list of refs, and a rule addresses one member")
-                    (seq more) (recur (name (:kind ref)) more false)
-                    (not= :member (keyword (:kind ref)))
-                    (at (str "names a " (name (:kind ref)) ", not a member")))))]
+          ;; R-14.35: a remote row names a member of the other engine,
+          ;; and this engine does not hold that member
+          why (if (sq/remote? kind)
+                (str "names a member of the other engine, which this engine does not hold; "
+                     (sq/not-taken "a notice rule" kind))
+                (loop [k kind
+                       [h & more] hops
+                       first? true]
+                  (let [rd (when-not (str/blank? k) (rdef-of k))
+                        ref (when rd (ref-named rd h))
+                        at (fn [s] (if first? s (str "reaches " k ", whose " h " " s)))]
+                    (cond
+                      (nil? rd) (if first?
+                                  "names no kind this engine serves"
+                                  (str "reaches " k ", a kind this engine does not serve"))
+                      (nil? ref) (at "is not a ref field of that kind")
+                      (:listed ref) (at "is a list of refs, and a rule addresses one member")
+                      (seq more) (recur (name (:kind ref)) more false)
+                      (not= :member (keyword (:kind ref)))
+                      (at (str "names a " (name (:kind ref)) ", not a member"))))))]
       (if why
         (t/deny {:vars {:kind kind :field field :why why}})
         (t/allow)))
+    (t/allow)))
+
+(g/defguard hears-no-kind-of-a-peer
+  {:judges [:on]
+   :reads []
+   :vars [:kind]
+   :open "A notifier hears this engine's own transitions; a notifier on the peer's engine hears that engine's (docs/spec-peering.md R-14.35)."
+   :explain "{kind} is a kind of a peer, and a notifier does not take a kind of a peer in this version: it hears this engine's transitions only."}
+  [_row inp _ctx]
+  (if-some [k (some #(when (sq/remote? (:kind %)) (str (:kind %))) (:on inp))]
+    (t/deny {:vars {:kind k}})
     (t/allow)))
 
 (g/defguard at-names-a-datetime
