@@ -55,6 +55,7 @@
             [waymark10.server.invoke :as inv]
             [waymark10.server.presence :as presence]
             [waymark10.server.problems :as p]
+            [waymark10.server.read-rule :as read-rule]
             [waymark10.server.render :as render]
             [waymark10.server.store :as store]
             [waymark10.summary :as summary]
@@ -388,16 +389,38 @@
 (defn- sees-self?
   "Could the recorder GET this `self`? A row path asks `:row?`, a bare
   collection path asks whole-kind sight, and a path naming no served
-  kind is never seen. nil `sight` is an unscoped recorder."
-  [eng sight self]
+  kind is never seen. nil `sight` is an unscoped recorder. A row path
+  asks `shown?` as well, the kind read rule for the recorder (ticket
+  17c700bd)."
+  [eng sight shown? self]
   (let [[_ plural id] (re-matches #"/api/([^/?#]+)(?:/([^/?#]+))?(?:[?#].*)?"
                                   (str/trim (str self)))
         k (when (and plural (not= "-" plural)) (kind-of-plural eng plural))]
     (cond
       (nil? k) false
+      id (boolean (and (or (nil? sight) (some-> (:row? sight) (apply [k id])))
+                       (shown? k id)))
       (nil? sight) true
-      id (boolean (some-> (:row? sight) (apply [k id])))
       :else (boolean (some-> (:whole-kind? sight) (apply [k]))))))
+
+(declare write-frame!)
+
+(defn- recorder-of
+  "The principal a walk is recorded by, as its `recorder` names them."
+  [eng walk-id]
+  (let [st (:storage eng)]
+    (some->> (store/with-tx st (fn [tx] (store/load-row st tx kind (str walk-id) {})))
+             :data :recorder str (hash-map :id))))
+
+(defn record-frame!
+  "Write one frame of a recording walk (`write-frame!`). `principal` is
+  the recorder, whom the kind read rule judges each row the frame names
+  for (ticket 17c700bd); the four-argument call reads them from the
+  walk's own `recorder`."
+  ([eng walk-id sight frame]
+   (write-frame! eng walk-id (recorder-of eng walk-id) sight frame))
+  ([eng walk-id principal sight frame]
+   (write-frame! eng walk-id principal sight frame)))
 
 (defn- seal-at-ceiling!
   "Seal a walk that reached `frame-ceiling`, under the engine's hand
@@ -409,7 +432,7 @@
       (warn! "walk " id " could not be sealed at the frame ceiling ("
              (ex-message e) ")"))))
 
-(defn record-frame!
+(defn- write-frame!
   "Write one frame of a recording walk, as the recorder's stream
   received it. `sight` is the recorder's own visibility; `frame` is
   {:type :body}, and `(:self body)` names what the frame is about.
@@ -418,17 +441,18 @@
   see the frame's `self` and the frame is not their own create form or
   its refusal (`own-create?`). The frame that brings the walk to
   `frame-ceiling` is written, and the engine then seals the walk."
-  [eng walk-id sight {:keys [type body]}]
+  [eng walk-id principal sight {:keys [type body]}]
   (let [type (some-> type name)
         body (scrub (or body {}))
-        self (or (:self body) (get body "self"))]
+        self (or (:self body) (get body "self"))
+        shown? (read-rule/shown-fn eng principal)]
     (when (and (some #{type} frame-types)
-               (or (nil? self) (sees-self? eng sight self)
+               (or (nil? self) (sees-self? eng sight shown? self)
                    (own-create? eng sight type body))
                ;; a transition is the firehose's event projected by the
                ;; recorder's visibility, the export's own rule
                (or (not= "transition" type)
-                   (some? (events/visible-transition sight body))))
+                   (some? (events/visible-transition sight body shown?))))
       (let [st (:storage eng)
             ;; recording time, not engine time: a demo engine's shifted
             ;; clock (clock-shift) must not reorder the frames
@@ -515,32 +539,34 @@
                      [self nil])
       nil)))
 
-(defn ref-summaries
+(defn- summaries-under
   "render's :ref-summary hook under `sight`: a referenced row's
   {:href :summary} as the recorder may read it, nil when it may not.
-  The connector's staging labels a typed ref argument with it."
-  [eng sight]
+  The connector's staging labels a typed ref argument with it.
+  `shown?` is the kind read rule's (fn [kind id] bool)."
+  [eng sight shown?]
   (let [st (:storage eng)]
     (fn [k id]
       (let [id (str id)]
         (when-some [trdef (get (inv/resources eng) k)]
-          (when (or (nil? sight) ((:row? sight) k id))
+          (when (and (or (nil? sight) ((:row? sight) k id)) (shown? k id))
             (when-some [raw (store/with-tx st
                               (fn [tx] (store/load-row st tx k id {})))]
               {:href (str "/api/" (:plural trdef) "/" id)
                :summary (render/target-summary
                          trdef (inv/decode-row trdef raw) sight)})))))))
 
-(defn document-logs
+(defn- logs-under
   "render's :document-log hook under `sight` (docs/spec-documents.md
   §2): one attachment's {:added_by :added_at}, read from its own log —
   whose hand created it, and when its bytes were stored (when it was
   created, while they are not); nil when `sight` does not admit it or
-  it has no log."
-  [eng sight]
+  it has no log. `shown?` is the kind read rule's (fn [kind id] bool)."
+  [eng sight shown?]
   (let [st (:storage eng)]
     (fn [id]
-      (when (or (nil? sight) ((:row? sight) :attachment id))
+      (when (and (or (nil? sight) ((:row? sight) :attachment id))
+                 (shown? :attachment id))
         (let [ts (store/with-tx st #(store/transitions
                                      st % {:kind :attachment :resource-id id} {}))
               born (first ts)
@@ -548,6 +574,22 @@
           (when born
             {:added_by (get-in born [:actor :id])
              :added_at (str (:at (or stored born)))}))))))
+
+(defn ref-summaries
+  "render's :ref-summary hook under `sight` (`summaries-under`). With
+  `principal` the kind read rule judges each row for them as well
+  (ticket 17c700bd), afresh on every ask."
+  ([eng sight] (summaries-under eng sight (constantly true)))
+  ([eng sight principal]
+   (summaries-under eng sight (read-rule/live-shown-fn eng principal))))
+
+(defn document-logs
+  "render's :document-log hook under `sight` (`logs-under`). With
+  `principal` the kind read rule judges each attachment for them as
+  well (ticket 17c700bd), afresh on every ask."
+  ([eng sight] (logs-under eng sight (constantly true)))
+  ([eng sight principal]
+   (logs-under eng sight (read-rule/live-shown-fn eng principal))))
 
 (defn- doc-of
   "The document of `self` as `principal`'s own read under `sight`
@@ -573,8 +615,8 @@
       id (when-some [row (store/with-tx st
                            (fn [tx] (store/load-row st tx k id {})))]
            (render/envelope rdef (inv/decode-row rdef row)
-                            (assoc opts :ref-summary (ref-summaries eng sight)
-                                   :document-log (document-logs eng sight))))
+                            (assoc opts :ref-summary (ref-summaries eng sight principal)
+                                   :document-log (document-logs eng sight principal))))
       :else (collections/envelope eng rdef (or params {}) opts))))
 
 (defn- doc-frames
@@ -610,7 +652,7 @@
         d (:data row)]
     (when (and (= "recording" (some-> (:state row) name))
                (true? (:docs d))
-               (sees-self? eng sight self))
+               (sees-self? eng sight (read-rule/shown-fn eng principal) self))
       (when-some [doc (some-> (doc-of eng principal sight self params) scrub)]
         (let [text (wire/write-json doc)
               size (alength (.getBytes text "UTF-8"))
@@ -621,7 +663,7 @@
           (when (and (<= size (long doc-cap))
                      (not= sha (body-of prior :sha))
                      (<= (+ size (long total)) (long docs-cap)))
-            (record-frame! eng id sight
+            (record-frame! eng id principal sight
                            {:type "doc"
                             :body {:self self :n (count held) :bytes size
                                    :sha sha :doc doc}})))))))
@@ -695,15 +737,17 @@
   and `suggest` keeps only the keys the follower's `:arg?` admits. An
   invitation with `given` values carries them beside it, by that rule. A
   walkthrough's step carries {walkthrough, step, of} beside them
-  (docs/spec-walkthrough.md § 6)."
-  [eng sight t]
+  (docs/spec-walkthrough.md § 6). The kind read rule judges the
+  invitation for `principal`, the follower (ticket 17c700bd)."
+  [eng principal sight t]
   (when (and (= "invitation" (some-> (:kind t) name))
              (nil? (:from-state t))
              (:resource-id t))
     (let [st (:storage eng)
           id (str (:resource-id t))
           rdef (get (inv/resources eng) :invitation)]
-      (when (and rdef (or (nil? sight) ((:row? sight) :invitation id)))
+      (when (and rdef (or (nil? sight) ((:row? sight) :invitation id))
+                 ((read-rule/shown-fn eng principal) :invitation id))
         (when-some [row (store/with-tx st
                           (fn [tx] (store/load-row st tx :invitation id {})))]
           (let [d (:data (inv/decode-row rdef row))
@@ -806,7 +850,7 @@
                      (let [frames (frames)]
                        (doseq [id ids
                                frame frames]
-                         (when (record-frame! eng id sight frame)
+                         (when (record-frame! eng id follower sight frame)
                            (follow-with-doc! eng id follower sight frame)))))
                    (catch Exception e
                      (warn! "a " what " frame of " pid " was not recorded — "
@@ -830,14 +874,14 @@
              (write! "transition"
                      (fn []
                        (keep identity
-                             [(transition) (invitation-frame eng sight t)])))
+                             [(transition) (invitation-frame eng follower sight t)])))
 
              ;; keyed on the invitation's `author`, not on the hand that
              ;; made it: the engine opens a walkthrough's steps
              (invitation-birth? t)
              (write! "invitation"
                      (fn []
-                       (when-some [f (invitation-frame eng sight t)]
+                       (when-some [f (invitation-frame eng follower sight t)]
                          (when (and (= pid (str (get-in f [:body :author])))
                                     (= fid (str (get-in f [:body :subject]))))
                            [f]))))
@@ -870,7 +914,7 @@
   (when (contains? (inv/resources eng) kind)
     (let [pid (str (:id principal))
           rec (recorder eng principal sight pid)
-          redact (presence/ui-redactor eng (own-sight eng sight))]
+          redact (presence/ui-redactor eng (own-sight eng sight) principal)]
       (assoc rec :presence
              (fn [frame]
                (try
@@ -984,7 +1028,7 @@
                      (seq (:remedies d)) (assoc :remedies (p/wire-value (vec (:remedies d))))
                      errors (assoc :errors errors))]
           (into []
-                (keep #(record-frame! eng % sight {:type "refusal" :body body}))
+                (keep #(record-frame! eng % principal sight {:type "refusal" :body body}))
                 (recording-walks eng pid pid)))
         []))
     (catch Exception e
@@ -1041,7 +1085,7 @@
                             (events/transition-payload
                              eng (update t :kind keyword)))}]
           (into []
-                (keep #(record-frame! eng % sight frame))
+                (keep #(record-frame! eng % principal sight frame))
                 (recording-walks eng pid pid)))
         []))
     (catch Exception e
@@ -1104,7 +1148,7 @@
       (if (and (contains? (inv/resources eng) kind)
                (not= (:id t/anonymous) (:id principal)))
         (into []
-              (keep #(record-frame! eng % sight {:type "caption" :body body}))
+              (keep #(record-frame! eng % principal sight {:type "caption" :body body}))
               (recording-walks eng pid pid))
         []))
     (catch Exception e
@@ -1382,7 +1426,7 @@
   arguments the exporter's :arg? admits (`errors-seen`); `doc`
   presence's self rule and `export-doc`, and the principals its rows
   name ride as ::refs for the cast."
-  [{:keys [eng vis visible? own-create? redact-ui suggest given]} type body]
+  [{:keys [eng vis visible? shown? own-create? redact-ui suggest given]} type body]
   (let [self (path-of (:self body))
         ;; the recorder's own create form and its refusal (`export`)
         own? (fn [] (boolean (and own-create? (own-create? type body))))]
@@ -1395,13 +1439,14 @@
                  {:type "ui" :self self :ui (:ui f)}
                  {:type "move" :self self})))
       "transition" (when-some [p (events/visible-transition
-                                  vis (cond-> body self (assoc :self self)))]
+                                  vis (cond-> body self (assoc :self self)) shown?)]
                      (assoc (select-keys p [:kind :self :action :from :to
                                             :at :summary])
                             :type "transition"))
       "invitation" (let [id (:id body)]
                      (when (and id (or (nil? vis)
-                                       ((:row? vis) :invitation (str id))))
+                                       ((:row? vis) :invitation (str id)))
+                                (shown? :invitation (str id)))
                        (let [suggested (suggest (assoc body :self self))
                              given (given (assoc body :self self))]
                          (cond-> (assoc (select-keys body [:action :field :fields
@@ -1496,12 +1541,16 @@
                       (= (str (:id exporter)) (str (:recorder d)) (str (:followed d))))
             rules {:eng eng
                    :vis vis
-                   :visible? (presence/self-visible? eng vis)
+                   :visible? (presence/self-visible? eng vis exporter)
+                   ;; the kind read rule, for an exporter the caller names
+                   :shown? (if exporter
+                             (read-rule/shown-fn eng exporter)
+                             (constantly true))
                    :own-create? (if own?
                                   #(own-create? eng vis %1 %2)
                                   (constantly false))
                    :redact-ui (presence/ui-redactor
-                               eng (if own? (own-sight eng vis) vis))
+                               eng (if own? (own-sight eng vis) vis) exporter)
                    :suggest #(suggest-for eng vis %)
                    :given #(given-for eng vis %)}
             frames (->> (store/with-tx st

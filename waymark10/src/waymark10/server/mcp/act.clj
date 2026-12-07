@@ -92,9 +92,9 @@
           {:reg reg
            :principal principal
            :tap (:presence rec)
-           :visible? (presence/self-visible? eng (:visibility session))
+           :visible? (presence/self-visible? eng (:visibility session) principal)
            ;; a ref's row by its summary line, as the session may read it
-           :summary-of (let [read (walks/ref-summaries eng (:visibility session))]
+           :summary-of (let [read (walks/ref-summaries eng (:visibility session) principal)]
                          (fn [k id] (:summary (read k id))))})))
     (catch Exception _ nil)))
 

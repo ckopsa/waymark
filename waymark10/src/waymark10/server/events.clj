@@ -501,15 +501,29 @@
   `vis` admits the row its `self` names, nil otherwise. The rule is
   :row? on that row, the one router/check-row! holds the per-resource
   stream to. nil `vis` is an unscoped viewer and sees it whole. The
-  payload is `transition-payload`'s, read by wire key or by keyword."
-  [vis payload]
-  (let [field (fn [k] (or (get payload k) (get payload (keyword k))))
-        kind (some-> (field "kind") name keyword)
-        [_ id] (re-matches #"/api/[^/?#]+/([^/?#]+)" (str (field "self")))]
-    (cond
-      (nil? vis) payload
-      (and kind id ((:row? vis) kind id)) payload
-      :else nil)))
+  payload is `transition-payload`'s, read by wire key or by keyword.
+  `shown?`, when given, is the kind read rule's (fn [kind id] bool)
+  for the viewer (read-rule/shown-fn, ticket 17c700bd): ANDed with
+  :row?, and asked with nil `vis` as well."
+  ([vis payload] (visible-transition vis payload nil))
+  ([vis payload shown?]
+   (let [field (fn [k] (or (get payload k) (get payload (keyword k))))
+         kind (some-> (field "kind") name keyword)
+         [_ id] (re-matches #"/api/[^/?#]+/([^/?#]+)" (str (field "self")))]
+     (cond
+       (and shown? kind id (not (shown? kind id))) nil
+       (nil? vis) payload
+       (and kind id ((:row? vis) kind id)) payload
+       :else nil))))
+
+(defn shown-event?
+  "Does `shown?` — the kind read rule for the stream's caller
+  (read-rule/live-shown-fn, ticket 17c700bd) — show the row this
+  dispatcher event names? No `shown?`, or an event naming no row, is
+  shown."
+  [shown? evt]
+  (or (nil? shown?) (not (map? evt)) (nil? (:resource-id evt))
+      (boolean (shown? (:kind evt) (:resource-id evt)))))
 
 (defn derivation-payload
   "One observation as wire JSON — the derivation frame's data. self is
@@ -574,8 +588,9 @@
   unsubscribe (writer-detected disconnects and :on-close race; the
   cleanup gate keeps the hook single-shot) — the router uses the pair
   to register a per-resource stream AS presence. Hook failures warn
-  and never touch the stream."
-  [eng d {:keys [kinds resource since on-subscribe on-unsubscribe]} req]
+  and never touch the stream. :shown? drops the events of a row the
+  kind read rule hides from the caller (`shown-event?`)."
+  [eng d {:keys [kinds resource since on-subscribe on-unsubscribe shown?]} req]
   (let [hb-ms (:sse-heartbeat-ms eng 15000)
         sub (subscribe d {:kinds kinds :resource resource :since since
                           :classes #{:transition :derivation}})
@@ -609,8 +624,9 @@
                            (nil? evt) (when (and (http/send! ch ": hb\n\n" false)
                                                  (channel-alive? ch))
                                         (recur))
-                           :else (when (and (http/send! ch (frame eng evt) false)
-                                            (channel-alive? ch))
+                           :else (when (or (not (shown-event? shown? evt))
+                                           (and (http/send! ch (frame eng evt) false)
+                                                (channel-alive? ch)))
                                    (recur)))))
                      (finally (cleanup!))))
                  (str "waymark10-sse-" (:id sub)))]

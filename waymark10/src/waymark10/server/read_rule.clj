@@ -82,3 +82,11 @@
       (let [k (keyword (name kind))]
         (not (and (:read-rule (get rs k))
                   (contains? (hidden k) (str id))))))))
+
+(defn live-shown-fn
+  "`shown-fn` for a read that outlives one answer — a stream's
+  predicate, a walk's recorder, a session's hook (ticket 17c700bd):
+  each ask reads the kind's rows afresh, so a row the rule comes to
+  hide is hidden from then on."
+  [eng principal]
+  (fn [kind id] ((shown-fn eng principal) kind id)))
