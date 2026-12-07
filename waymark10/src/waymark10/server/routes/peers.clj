@@ -232,6 +232,8 @@
     ;; R-1.18c: the state of this row's ask, as the other engine took it
     (asks/poll-answered! eng id (query-param req "wants_hash") (query-param req "wants_state")
                          (query-param req "wants_refused"))
+    ;; R-2.15: an ask the other engine leaves unanswered says so
+    (peers/wants-heard! eng id (now-of eng))
     (let [calls (relay-calls/take! id (* 1000 (long (wait-of req))))
           row (peers/peer-row eng id)
           rotate (peers/rotate-message eng row)

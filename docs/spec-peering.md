@@ -738,7 +738,7 @@ The approval makes the grant. A wider scope sends the row back to
   alone, with the schema of the field and its judge of mount
   (`a-want-needs-mount`, as `wants-needs-mount`, R-1.18b), and sends the ask each time it runs, also when the list is equal to the stored `wants`: it reads
   `sent`, its hash is cleared and the ask is sent again (R-1.18c). It
-  changes no other field. Its guard is `a-wider-want-is-the-owners`. The
+  changes no other field but `wants_at`, the time it sent (R-2.15). Its guard is `a-wider-want-is-the-owners`. The
   owner, a person, passes. An agent that acts for the owner (R-10.6)
   passes at once when the new list is NARROWER than or EQUAL to the
   stored `wants`: each new entry is within a stored entry of the same
@@ -1356,6 +1356,33 @@ spec-relay.md § 2 with the key of the peer row.
   forwards in direct mode when it has the `url`. It forwards in poll
   mode when only the serving engine has a `url`. The two modes give the
   same answer to the caller.
+- **R-2.14** *A peer that polls and does not answer.* In poll mode,
+  when the last 3 calls forwarded to a peer all timed out (the 30
+  seconds of R-2.9) while its polls still arrive (a peer not heard from
+  is refused as away, R-2.10), the mounting engine writes
+  `unanswered_since`, the time the first of the three was sent, and in
+  `refused`: "<name> polls this engine but does not answer the calls it
+  is given; it may run an older version." Its `link` reads
+  `unanswering` while `unanswered_since` is set. One answered call
+  clears both. Calls are still forwarded: only an answered call can
+  clear it. The count is kept in memory; a restart starts it again, and
+  the row keeps what it says until a call is answered.
+- **R-2.15** *An ask that is not answered.* `want`, and a `restate`
+  that changes `wants`, write `wants_at`. On each poll of the peer, a
+  `wants` that has read `sent` for more than 10 minutes writes in
+  `refused`: "<name> has not answered what this engine asked of it; it
+  may run an older version." It does not replace the sentence of
+  R-2.14. When `wants_state` leaves `sent`, the sentence goes.
+- **R-2.16** *Versions.* When the poll or the ask needs a newer
+  protocol than the peer published (R-4.1), the sentences of R-2.14 and
+  R-2.15 say so in place of "it may run an older version". Today the
+  long poll, its `rotate` and `wants` keys, and the ask all run at
+  protocol 1, the only protocol a publication is taken at, so the
+  sentences name the version alone. A peer's polls are never refused
+  for its version. An engine that does not know `rotate` or `wants`
+  ignores them: its poll reads `calls` alone and answers each call
+  (found on 2026-12-07; the answer of `GET /api/-/peers/{id}/calls`
+  only gained keys, and the answer of a call kept its shape).
 
 ## 3. Names (C)
 
@@ -1441,6 +1468,7 @@ where a kind name goes:
     written; the kind names in `purpose` and `scope_default` get the
     prefix. One key is added:
     `peer: {"name": "laptop", "state": "connected" | "away", "seen_at": …}`.
+    A peer whose `link` reads `unanswering` (R-2.14) reads `away` here.
   - `domains` and `decisions`: those of the serving engine, with the
     prefix.
   - `doors.ask.powers`, `doors.ask.constraints` and
@@ -1996,6 +2024,12 @@ routes only. R-5.9 names the change.
   by side. A scope that the peer gave itself under the ceiling
   (R-1.18k) shows in the history of the row with the sentence of its
   log entry.
+- **R-12.14** *A link that is not what it seems.* `link` reads
+  `connected`, `away`, `never` or `unanswering` (R-2.14). While it reads
+  `unanswering`, or while `refused` holds the sentence of an unanswered
+  ask (R-2.15), the page of the peer leads with its `refused` sentence,
+  as a pairing that did not complete does (R-1.18a), and does not say
+  "Paired and connected."
 
 ## 13. The relay, localfire, and the tables (M)
 

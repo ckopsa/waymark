@@ -736,13 +736,15 @@
 
 (defn- wants-restated
   "A changed `wants` is sent again: it reads `sent` until the other
-  engine answers (R-1.18c)."
-  [before row]
+  engine answers (R-1.18c), and `wants_at` says since when (R-2.15)."
+  [before row ctx]
   (if (= (get-in before [:data :wants]) (get-in row [:data :wants]))
     row
-    (update row :data assoc
-            :wants_state (when (seq (get-in row [:data :wants])) "sent")
-            :wants_hash nil)))
+    (let [sent? (seq (get-in row [:data :wants]))]
+      (update row :data assoc
+              :wants_state (when sent? "sent")
+              :wants_at (when sent? (str (now-of ctx)))
+              :wants_hash nil))))
 
 (defn- same-scope? [a b]
   (let [norm (fn [s] (set (map (fn [{k :kind ds :actions}] [(some-> k name) (set (map name ds))]) s)))]
@@ -791,7 +793,7 @@
   wants it sends (R-1.18c), then the ceiling (R-1.18i), then the ask its
   owner allowed (R-1.18d)."
   [before row ctx]
-  (ask-allowed (ceiling-restated before (wants-restated before (url-restated before row ctx)) ctx)
+  (ask-allowed (ceiling-restated before (wants-restated before (url-restated before row ctx) ctx) ctx)
                ctx))
 
 (defhandler ceiling-opened [row _inp ctx]
@@ -812,12 +814,14 @@
       (assoc-in [:data :serve_grant]
                 (op/regrant-to! principal-prefix :serve_grant engine-actor row wanted ctx)))))
 
-(defhandler want-these [row inp _ctx]
+(defhandler want-these [row inp ctx]
   ;; R-1.18m: `wants` alone, and the ask goes on the wire each time the
-  ;; door runs, also when the list is equal to the stored one (R-1.18c)
+  ;; door runs, also when the list is equal to the stored one (R-1.18c);
+  ;; `wants_at` says when it went (R-2.15)
   (let [wants (vec (:wants inp))]
     (update row :data assoc :wants wants
             :wants_state (when (seq wants) "sent")
+            :wants_at (when (seq wants) (str (now-of ctx)))
             :wants_hash nil)))
 
 (defhandler give-back [row inp ctx]
@@ -934,11 +938,53 @@
 
 ;; ── the kind ───────────────────────────────────────────────────────────
 
+(def unanswered-calls
+  "How many calls forwarded through the long poll time out in a row,
+  the peer's polls still arriving, before its row says so (R-2.14)."
+  3)
+
+(def wants-unanswered-minutes
+  "How long an ask may read `sent`, the peer's polls arriving, before
+  its row says so (R-2.15)."
+  10)
+
+(defn- older-said
+  "Why a peer may not answer (R-2.16): the long poll, its `wants` and the
+  ask all run at protocol 1, the only protocol a publication is taken at
+  (R-4.1), so no peer published a protocol older than they need, and
+  the sentence names the version alone."
+  [_d]
+  "it may run an older version.")
+
+(defn unanswering-sentence
+  "R-2.14: what the row of a peer that polls and answers no call says."
+  [d]
+  (str (:name d) " polls this engine but does not answer the calls it is given; " (older-said d)))
+
+(defn wants-unanswered-sentence
+  "R-2.15: what the row of a peer that left this engine's ask unanswered says."
+  [d]
+  (str (:name d) " has not answered what this engine asked of it; " (older-said d)))
+
+(defn wants-unanswered?
+  "R-2.15: has peer `row`'s ask read `sent` for more than
+  `wants-unanswered-minutes` at `now`?"
+  [row now]
+  (let [d (:data row)
+        at (instant-of (:wants_at d))
+        now (or (instant-of now) (Instant/now))]
+    (boolean (and (= "sent" (:wants_state d)) at
+                  (.isBefore ^Instant at (.minusSeconds ^Instant now (* 60 (long wants-unanswered-minutes))))))))
+
 (defn link-of
   "Whether peer `row` is on at `at`: connected, away or never, in the
-  words and thresholds of the relay (R-1.6)."
+  words and thresholds of the relay (R-1.6); unanswering while it polls
+  and the calls it is given time out (R-2.14)."
   [row at]
-  (relays/relay-of row at))
+  (let [l (relays/relay-of row at)]
+    (if (and (= "connected" l) (some? (get-in row [:data :unanswered_since])))
+      "unanswering"
+      l)))
 
 (defn- link-field [row ctx]
   (link-of row (:now ctx)))
@@ -1471,6 +1517,10 @@
                    [:maybe [:enum "sent" "waiting" "given" "refused"]])
    (engine-written :wants_hash "Its answered ask" "The hash of the wants the other engine last answered."
                    [:maybe [:string {:max 100}]])
+   (engine-written :wants_at "Ask sent" "When `want`, or a restate that changed wants, last sent the ask; read sent for more than 10 minutes, the row says so (R-2.15)."
+                   [:maybe :waymark/instant])
+   (engine-written :unanswered_since "Unanswered since" "When the first of the last 3 calls forwarded through the long poll, all timed out, was sent; cleared by the next answered call (R-2.14)."
+                   [:maybe :waymark/instant])
    (engine-written :asked_scope "What it asks for here" "The scope entries the other engine last asked this one to serve it (R-1.18d)."
                    [:maybe grants/scope-schema])
    (engine-written :asked_at "Asked" "When the other engine last asked." [:maybe :waymark/instant])
@@ -1514,15 +1564,17 @@
              (roles/manager? (assoc (inv/render-hooks eng) :principal principal))))))
 
 (defn- summary-line
-  "The peer's line: a live or proposed row whose link reads never and
-  that holds a `refused` sentence leads its page with that sentence,
-  cut to the line's 140 characters (R-1.18a)."
+  "The peer's line: a live or proposed row whose link reads never or
+  unanswering and that holds a `refused` sentence, or that holds the
+  sentence of an unanswered ask, leads its page with that sentence, cut
+  to the line's 140 characters (R-1.18a, R-12.14)."
   [row]
   (let [d (:data row)
         r (some-> (:refused d) str str/trim not-empty)]
     (when (and r
                (contains? #{"live" "proposed"} (some-> (:state row) name))
-               (= "never" (link-of row (summary/now))))
+               (or (contains? #{"never" "unanswering"} (link-of row (summary/now)))
+                   (= r (wants-unanswered-sentence d))))
       (let [line (str (:name d) " · " (summary/state-label (:state row)) " · " r)]
         (if (<= (count line) 140) line (str (subs line 0 139) "…"))))))
 
@@ -1545,7 +1597,7 @@
               {:schema :string
                :x-display
                {:label "Its link"
-                :help "connected when the other engine was heard within a minute, away when longer ago, never when it has not been. Worked out at read time from Last seen."}
+                :help "connected when the other engine was heard within a minute, away when longer ago, never when it has not been; unanswering while it polls and the last 3 calls it was given timed out (R-2.14). Worked out at read time from Last seen and Unanswered since."}
                :fn link-field}
               :unpublished
               {:schema :string
@@ -1783,6 +1835,54 @@
                              (assoc (:data row) :refused sentence)
                              (:next-flip-at row))
             true))))))
+
+(defn- restamp!
+  "Write `(f data)` on peer `id` when it differs: a stamp, as `seen_at`
+  is. → true when it wrote."
+  [eng id f]
+  (let [st (:storage eng)]
+    (store/with-tx st
+      (fn [tx]
+        (when-some [row (store/load-row st tx :peer (str id) {:for-update true})]
+          (let [d (f (:data row))]
+            (when-not (= d (:data row))
+              (store/maintain! :stamp st tx :peer (str id) d (:next-flip-at row))
+              true)))))))
+
+(defn unanswered!
+  "R-2.14: the last `unanswered-calls` calls forwarded to peer `id`
+  through the long poll all timed out, the first sent at `since`: its
+  row says so, and its link reads unanswering. A run already told keeps
+  its first time."
+  [eng id since]
+  (restamp! eng id (fn [d]
+                     (if (:unanswered_since d)
+                       d
+                       (assoc d :unanswered_since (str since) :refused (unanswering-sentence d))))))
+
+(defn answered!
+  "R-2.14: a call forwarded to peer `id` was answered: the sentence and
+  the link word of a run of timeouts go."
+  [eng id]
+  (restamp! eng id (fn [d]
+                     (if-not (:unanswered_since d)
+                       d
+                       (cond-> (assoc d :unanswered_since nil)
+                         (= (:refused d) (unanswering-sentence d)) (assoc :refused nil))))))
+
+(defn wants-heard!
+  "R-2.15, on each poll of peer `id`: an ask that read `sent` for more
+  than `wants-unanswered-minutes` writes its sentence in `refused`, and
+  one no longer `sent` takes that sentence away. The sentence of
+  R-2.14 stands over it."
+  [eng id now]
+  (when-some [row (peer-row eng id)]
+    (let [d (:data row)
+          s (wants-unanswered-sentence d)]
+      (cond
+        (:unanswered_since d) nil
+        (wants-unanswered? row now) (refused! eng id s)
+        (= s (:refused d)) (refused! eng id nil)))))
 
 (defonce dark
   ;; peer id → #{tool …}: the dark doors its last hello named (R-4.12),

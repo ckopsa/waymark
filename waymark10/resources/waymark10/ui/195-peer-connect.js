@@ -220,11 +220,17 @@ function peerPairing(doc) {
   const paired = !!d.paired_at;
   const when = t => t ? new Date(t).toLocaleString() : "";
   const said = [];
+  /* a peer that polls and answers nothing, or leaves the ask
+     unanswered, leads with what it does not do (R-12.14) */
+  const leads = !!d.refused && (d.link === "unanswering"
+    || / has not answered what this engine asked of it;/.test(String(d.refused)));
+  if (leads) said.push(String(d.refused));
   if (paired)
-    said.push(d.link === "connected" ? "Paired and connected."
+    said.push(leads ? "Paired; its polls arrive."
+      : d.link === "connected" ? "Paired and connected."
       : d.link === "away" ? `Paired; the other engine is away, last seen ${when(d.seen_at)}.`
       : "Paired; the other engine has not been heard yet.");
-  if (d.refused) said.push(String(d.refused));
+  if (d.refused && !leads) said.push(String(d.refused));
   if (!said.length) said.push("Not paired yet.");
   const address = !paired && d.own_url
     ? el("div", {class: "field", "data-surface": "peer-pairing.address"},
