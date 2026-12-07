@@ -100,6 +100,7 @@
             [waymark10.server.events :as events]
             [waymark10.server.invoke :as inv]
             [waymark10.server.problems :as p]
+            [waymark10.server.read-rule :as read-rule]
             [waymark10.server.seams :as seams]
             [waymark10.server.store :as store]
             ;; the PostgresStorage record class, and the LISTEN
@@ -1164,10 +1165,24 @@
   sampling :row? — ids-narrowed sight of SOME rows is not sight of
   the collection. Everything else (non-/api/ selves, the workspace,
   door selves like /api/-/events — their \"plural\" names no rdef)
-  stays concealed from scoped viewers, exactly as before."
-  [eng vis]
-  (if (nil? vis)
-    (constantly true)
+  stays concealed from scoped viewers, exactly as before.
+
+  `principal`, when given and not nil, is the caller the kind read
+  rule judges each row self for (read-rule/live-shown-fn, ticket
+  17c700bd), asked afresh on every self and with nil visibility as
+  well. The two-argument call judges no rule."
+  ([eng vis] (self-visible? eng vis nil))
+  ([eng vis principal]
+  (let [shown? (if (some? principal)
+                 (read-rule/live-shown-fn eng principal)
+                 (constantly true))]
+  (cond
+    (and (nil? vis) (nil? principal)) (constantly true)
+    (nil? vis) (fn [self]
+                 (boolean (if-some [[rdef id] (row-of eng self)]
+                            (shown? (:kind rdef) id)
+                            true)))
+    :else
     (fn [self]
       (boolean
        (let [self (str self)
@@ -1180,7 +1195,8 @@
            ;; closure the request already resolved is the judge
            (and (= 4 (count parts)) (= "api" (nth parts 1)))
            (when-some [rdef (rdef-by-plural (nth parts 2))]
-             ((:row? vis) (:kind rdef) (nth parts 3)))
+             (and ((:row? vis) (:kind rdef) (nth parts 3))
+                  (shown? (:kind rdef) (nth parts 3))))
            ;; a collection self, exactly /api/{plural}: str/split
            ;; drops trailing empties, so /api/tasks/ would count 3 —
            ;; the ends-with guard keeps EXACTLY exact. A self with a
@@ -1190,7 +1206,7 @@
            (when-some [rdef (rdef-by-plural (nth parts 2))]
              (when-some [whole-kind? (:whole-kind? vis)]
                (whole-kind? (:kind rdef))))
-           :else nil))))))
+           :else nil))))))))
 
 (defn ui-redactor
   "One follower's redaction of a `ui` frame, judged under the
@@ -1208,11 +1224,21 @@
   rows that are. A frame whose
   every part was redacted crosses as a plain move — it never says
   that something was hidden. nil vis (an unscoped follower) sees the
-  frame whole."
-  [eng vis]
-  (if (nil? vis)
+  frame whole. `principal`, when given and not nil, is the follower
+  the kind read rule judges each row for (ticket 17c700bd), nil
+  visibility included; the two-argument call judges no rule."
+  ([eng vis] (ui-redactor eng vis nil))
+  ([eng vis principal]
+  (if (and (nil? vis) (nil? principal))
     identity
-    (let [visible? (self-visible? eng vis)
+    (let [visible? (self-visible? eng vis principal)
+          shown? (if (some? principal)
+                   (read-rule/live-shown-fn eng principal)
+                   (constantly true))
+          row? (fn [k id]
+                 (boolean (and (or (nil? vis) ((:row? vis) k id))
+                               (shown? k id))))
+          action? (or (:action? vis) (constantly true))
           arg? (or (:arg? vis) (constantly true))
           field? (or (:field? vis) (constantly true))]
       (fn [frame]
@@ -1224,13 +1250,13 @@
               action (some-> (:action dialog) name keyword)
               dialog' (when (and rdef action
                                  (if id
-                                   ((:row? vis) kind id)
+                                   (row? kind id)
                                    ;; a create's form: no row to ask
                                    ;; about, so whole-kind sight judges
                                    (and (visible? (:self dialog))
                                         (contains? (set (:create-action-names rdef))
                                                    action)))
-                                 ((:action? vis) kind action)
+                                 (action? kind action)
                                  (or (nil? id) (nil? (:action-on? vis))
                                      ((:action-on? vis) kind action id)))
                         dialog)
@@ -1253,7 +1279,7 @@
                          (when (visible? focus) focus)
                          (when (some #(= focus (name (key %))) fields') focus)))
               labels' (when (and dialog' (map? labels))
-                        (seen-labels eng dialog' fields' labels (:row? vis)))
+                        (seen-labels eng dialog' fields' labels row?))
               goal (when (map? quest) (get-in quest [:goal :self]))
               plan (when (map? quest) (get-in quest [:seen :body :preview :plan]))
               quest' (when (and (string? goal) (visible? goal))
@@ -1269,7 +1295,7 @@
             (assoc frame :ui (cond-> {:dialog dialog' :fields fields'
                                       :collection collection' :focus focus'}
                                labels' (assoc :labels labels')
-                               quest' (assoc :quest quest')))))))))
+                               quest' (assoc :quest quest'))))))))))
 
 ;; ── lifecycle ───────────────────────────────────────────────────────
 

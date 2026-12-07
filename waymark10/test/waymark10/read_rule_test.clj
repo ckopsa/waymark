@@ -3,19 +3,25 @@
   row from an unscoped person and from a grant-holder alike, in a
   query, its total, its facets, a row GET and a history — and shows it
   to the caller the rule admits; and (ticket 84a5e76d) on the as-of
-  reads, the bulk where, the worksheet, a measure and in-flight.
+  reads, the bulk where, the worksheet, a measure and in-flight; and
+  (ticket 17c700bd) on a live transition, presence and a walk frame.
   Memory storage, the real ring handler, no database."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [waymark10.resource :as r]
             [waymark10.server.collections :as collections]
             [waymark10.server.engine :as engine]
+            [waymark10.server.events :as events]
             [waymark10.server.in-flight :as in-flight]
             [waymark10.server.invoke :as inv]
             [waymark10.server.measure :as measure]
+            [waymark10.server.presence :as presence]
+            [waymark10.server.read-rule :as read-rule]
             [waymark10.server.store.memory :as memory]
+            [waymark10.server.walks :as walks]
             [waymark10.server.worksheet :as worksheet]
             [waymark10.server.xlsx :as xlsx]
+            [waymark10.types :as t]
             [waymark10.wire :as wire])
   (:import (java.time Instant)))
 
@@ -178,3 +184,46 @@
             n (fn [p] (:value (measure/report eng slot nil p)))]
         (is (== 0 (n owner)))
         (is (== 1 (n keeper)))))))
+
+(deftest the-rule-holds-on-the-streamed-reads
+  (let [[eng kept] (boot)
+        owner (t/principal {:id "owner"})
+        keeper (t/principal {:id "keeper"})
+        self (str "/api/rr_notes/" kept)]
+    (testing "a live transition, as a walk and the firehose judge it"
+      (let [payload {"kind" "rr_note" "self" self "action" "close"}
+            evt {:kind :rr_note :resource-id kept}]
+        (is (nil? (events/visible-transition
+                   nil payload (read-rule/live-shown-fn eng owner))))
+        (is (nil? (events/visible-transition
+                   {:row? (constantly true)} payload
+                   (read-rule/live-shown-fn eng owner))))
+        (is (= payload (events/visible-transition
+                        nil payload (read-rule/live-shown-fn eng keeper))))
+        (is (false? (events/shown-event? (read-rule/live-shown-fn eng owner) evt)))
+        (is (true? (events/shown-event? (read-rule/live-shown-fn eng keeper) evt)))))
+    (testing "presence and a guided-follow ui frame"
+      (is (false? ((presence/self-visible? eng nil owner) self)))
+      (is (false? ((presence/self-visible? eng {:row? (constantly true)} owner) self)))
+      (is (true? ((presence/self-visible? eng nil keeper) self)))
+      (is (true? ((presence/self-visible? eng nil owner) "/api/rr_notes")))
+      (let [f {:event "ui" :self self :ui {:dialog {:self self :action "close"}}}]
+        (is (nil? (:ui ((presence/ui-redactor eng nil owner) f))))
+        (is (= self (get-in ((presence/ui-redactor eng nil keeper) f)
+                            [:ui :dialog :self])))))
+    (testing "a walk frame"
+      (let [walk (fn [p]
+                   (:id (:row (inv/create! eng :walk
+                                           {:followed "planner" :title "Notes"}
+                                           {:principal p}))))
+            ow (walk owner)
+            kw (walk keeper)
+            moved {:type "move" :body {:self self}}
+            closed {:type "transition"
+                    :body {:kind "rr_note" :self self :action "close"}}]
+        (is (nil? (walks/record-frame! eng ow owner nil closed)))
+        (is (nil? (walks/record-frame! eng ow owner nil moved)))
+        (is (nil? (walks/record-frame! eng ow nil moved))
+            "the four-argument call judges the walk's own recorder")
+        (is (some? (walks/record-frame! eng kw keeper nil closed)))
+        (is (some? (walks/record-frame! eng kw nil moved)))))))

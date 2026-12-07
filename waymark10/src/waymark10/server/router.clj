@@ -1390,9 +1390,9 @@
   {:href :summary} under THIS request's visibility — nil when its
   grant does not admit the row, or no such row stands. It is the
   answer the client's own depth=summary GET of that row would get,
-  without the GET: the same `:row?` check-row! asks, the same
-  projected summary. One instance per request, so a target two fields
-  name is read once."
+  without the GET: the same `:row?` check-row! asks and the kind read
+  rule (ticket 17c700bd), the same projected summary. One instance per
+  request, so a target two fields name is read once."
   [eng req]
   (let [vis (visibility-of req)
         st (:storage eng)
@@ -1405,10 +1405,11 @@
                 raw (when (and trdef
                                (or (nil? vis) ((:row? vis) kind id)))
                       (store/with-tx st #(store/load-row st % kind id {})))
-                v (when raw
+                row (some->> raw (inv/decode-row trdef))
+                v (when (and row (read-rule/readable?
+                                  eng trdef (principal-of req) row))
                     {:href (str "/api/" (:plural trdef) "/" id)
-                     :summary (render/target-summary
-                               trdef (inv/decode-row trdef raw) vis)})]
+                     :summary (render/target-summary trdef row vis)})]
             (swap! seen assoc k v)
             v))))))
 
@@ -1420,7 +1421,7 @@
   grant does not admit it or it has no log. The walk's envelopes read
   the same hook (walks/document-logs) under the recorder's sight."
   [eng req]
-  (walks/document-logs eng (visibility-of req)))
+  (walks/document-logs eng (visibility-of req) (principal-of req)))
 
 (defn- get-one-live
   "The live row read: the envelope, as it has always been."
@@ -1904,7 +1905,9 @@
                     {:on-subscribe #(seams/watch-opened! reg principal self)
                      :on-unsubscribe #(seams/watch-closed! reg principal self)})]
         (events/sse-handler eng d (merge {:resource [(:kind rdef) id]
-                                          :since (last-event-id req)}
+                                          :since (last-event-id req)
+                                          :shown? (read-rule/live-shown-fn
+                                                   eng (principal-of req))}
                                          hooks)
                             req)))))
 
@@ -1920,22 +1923,25 @@
   re-derives the rule; both ask here, which is the whole point of
   this being a function and not a repeated `when`.
 
-  Otherwise {:dispatcher :kinds :since} — the ?kinds= projection and
-  the Last-Event-ID resume point, read exactly once."
+  Otherwise {:dispatcher :kinds :since :shown?} — the ?kinds=
+  projection, the Last-Event-ID resume point, read exactly once, and
+  the kind read rule for the caller (ticket 17c700bd)."
   [eng req]
   (when-not (visibility-of req)
     {:dispatcher (events-dispatcher eng)
+     :shown? (read-rule/live-shown-fn eng (principal-of req))
      :kinds (some->> (get (query-params req) "kinds") csv
                      (map keyword) set not-empty)
      :since (last-event-id req)}))
 
 (defn- firehose-events [eng]
   (fn [req]
-    (let [{:keys [dispatcher kinds since]}
+    (let [{:keys [dispatcher kinds since shown?]}
           (or (firehose-admission eng req)
               (throw (p/problem :not-found 404 "Not found"
                                 {:detail "No such route."})))]
-      (events/sse-handler eng dispatcher {:kinds kinds :since since} req))))
+      (events/sse-handler eng dispatcher {:kinds kinds :since since :shown? shown?}
+                          req))))
 
 ;; ── welcome home: the returning-inhabitant payload (waymark-4zj.2) ──
 ;;

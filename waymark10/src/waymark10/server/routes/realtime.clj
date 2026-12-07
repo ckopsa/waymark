@@ -108,9 +108,12 @@
     (let [reg (presence-registry eng)
           vis (router/visibility-of req)
           ui (some-> (get (router/query-params req) "ui") str/trim not-empty)]
-      (presence/sse-handler eng reg (presence/self-visible? eng vis) req
+      (presence/sse-handler eng reg
+                            (presence/self-visible? eng vis (router/principal-of req))
+                            req
                             (when ui
-                              {:ui ui :redact (presence/ui-redactor eng vis)
+                              {:ui ui :redact (presence/ui-redactor
+                                               eng vis (router/principal-of req))
                                :tap (:presence
                                      (walks/recorder
                                       eng (router/principal-of req) vis ui))})))))
@@ -173,7 +176,8 @@
     (let [reg (intents-registry eng)]
       (intents/sse-handler eng reg
                            (presence/self-visible?
-                            eng (router/visibility-of req))
+                            eng (router/visibility-of req)
+                            (router/principal-of req))
                            req))))
 
 (defn- intents-report
@@ -221,7 +225,8 @@
       (intents/answer! reg (router/principal-of req)
                        (select-keys body [:id :names])
                        (presence/self-visible?
-                        eng (router/visibility-of req)))
+                        eng (router/visibility-of req)
+                        (router/principal-of req)))
       {:status 204 :headers {}})))
 
 ;; ── the combined stream (waymark-p5tg) ──────────────────────────────
@@ -253,7 +258,7 @@
   [eng]
   (fn [req]
     (let [vis (router/visibility-of req)
-          visible? (presence/self-visible? eng vis)
+          visible? (presence/self-visible? eng vis (router/principal-of req))
           ui (some-> (get (router/query-params req) "ui") str/trim not-empty)
           rec (when ui
                 (walks/recorder eng (router/principal-of req) vis ui))]
@@ -263,7 +268,8 @@
                           (live/presence-source
                            (presence-registry eng) visible?
                            (when ui
-                             {:ui ui :redact (presence/ui-redactor eng vis)}))
+                             {:ui ui :redact (presence/ui-redactor
+                                              eng vis (router/principal-of req))}))
                           (:presence rec))
                          (live/intents-source (intents-registry eng) visible?)]
                         req))))

@@ -92,13 +92,17 @@
   concealment it gets there and a never-started engine gets the same
   503 thrown from the same place."
   [eng req]
-  (when-some [{:keys [dispatcher kinds since]} (router/firehose-admission eng req)]
+  (when-some [{:keys [dispatcher kinds since shown?]} (router/firehose-admission eng req)]
     (let [sub (events/subscribe dispatcher
                                 {:kinds kinds :since since
                                  :classes #{:transition :derivation}})]
       {:label :events
        :prelude (constantly nil)
-       :take (fn [ms] (events/take-event sub ms))
+       ;; a row the kind read rule hides is skipped (ticket 17c700bd)
+       :take (fn [ms]
+               (loop []
+                 (let [evt (events/take-event sub ms)]
+                   (if (events/shown-event? shown? evt) evt (recur)))))
        :closed ::events/closed
        :frame (fn [evt] (events/frame eng evt))
        :close! (fn [] (events/unsubscribe dispatcher sub))})))
