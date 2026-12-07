@@ -76,6 +76,17 @@
 (defn- restate! [eng id inp]
   (inv/invoke! eng :peer (str id) :restate inp {:principal colton}))
 
+(def ^:private mayor
+  (assoc (t/principal {:id "seat:mayor" :type :agent :display "mayor (seat)"})
+         :acts-for "colton"))
+
+(defn- want! [eng id wants p]
+  (inv/invoke! eng :peer (str id) :want {:wants wants} {:principal p}))
+
+(defn- live! [eng id]
+  (when (= "proposed" (state-of eng id))
+    (inv/invoke! eng :peer (str id) :approve {} {:principal colton})))
+
 (defn- kinds-of
   "The kinds of the other engine that hosted's row `hid` lists."
   [eng hid]
@@ -103,8 +114,19 @@
     (is (some? (:peer_public_key (data-of hosted hid))) "paired")
     {:hosted hosted :laptop laptop :hid hid :lid lid}))
 
+(defn- through
+  "A GET of the mount `path` on hosted `eng`, as Colton wearing `gid`."
+  [eng gid path]
+  (deref (future ((engine/handler eng) {:request-method :get
+                                       :uri (str "/api/-/via/laptop/" path)
+                                       :headers {"x-waymark-principal" (:id colton)
+                                                 "x-waymark-grant" gid
+                                                 "accept" "application/json"}}))
+         10000 nil))
+
 (deftest an-ask-is-held-for-the-owner-and-one-allow-gives-it
-  (let [{:keys [hosted laptop hid lid]} (pair! {})]
+  (let [{:keys [hosted laptop hid lid]} (pair! {})
+        gid (atom nil)]
     (testing "the owner on A writes wants; it reads sent"
       (restate! hosted hid {:wants [{:kind "ticket" :actions []} {:kind "note" :actions []}]})
       (is (= "sent" (:wants_state (data-of hosted hid)))))
@@ -134,6 +156,13 @@
       (remote/publish! laptop lid)
       ;; the engine's own kinds every principal reads are listed too
       (is (every? (kinds-of hosted hid) ["ticket" "note"]))
+      (let [g (:row (inv/create! hosted :grant {:audience (:id colton)
+                                                :scope [{:kind "laptop~ticket" :actions []}
+                                                        {:kind "laptop~note" :actions []}]}
+                                 {:principal sam}))]
+        (inv/invoke! hosted :grant (str (:id g)) :accept {} {:principal colton})
+        (reset! gid (str (:id g))))
+      (is (= 200 (:status (through hosted @gid "notes"))) "while given, A's router answers the kind")
       (asks/send-wants! hosted hid)
       (is (= "given" (:wants_state (data-of hosted hid)))))
     (testing "a narrower ask applies with no tap, and the kind given back leaves"
@@ -157,7 +186,11 @@
         (is ((:kind? vis) "ticket"))
         (is (not ((:kind? vis) "note")))
         (is (not ((:kind? vis) "held_call")) "an own-surface kind is not a peer's own"))
-      (is ((:kind? (grants/visibility laptop nil colton)) "held_call")))))
+      (is ((:kind? (grants/visibility laptop nil colton)) "held_call")))
+    (testing "a query of the kind given back, through A's router, answers not-found end to end"
+      (let [notes (through hosted @gid "notes")]
+        (is (= 404 (:status notes)) (pr-str notes)))
+      (is (= 200 (:status (through hosted @gid "tickets"))) "the kind still given answers"))))
 
 (deftest a-peer-serving-an-empty-scope-publishes-no-kinds
   (let [{:keys [laptop lid]} (pair! {:serve true :serve_scope []})]
@@ -208,6 +241,12 @@
       (is (= [{:kind "ticket" :actions []}]
              (mapv #(update % :actions vec) (:serve_scope (data-of laptop lid)))))
       (is (= 1 (count (holds laptop)))))
+    (testing "the owner's want of the same wider list again makes no new held call (R-1.18e)"
+      (want! hosted hid [{:kind "ticket" :actions ["close"]}] colton)
+      (asks/send-wants! hosted hid)
+      (is (= "refused" (:wants_state (data-of hosted hid))))
+      (is (= grant (:serve_grant (data-of laptop lid))))
+      (is (= 1 (count (holds laptop)))))
     (testing "an ask for approval_request create is not held; A's refused holds B's sentence"
       (restate! hosted hid {:wants [{:kind "approval_request" :actions ["create"]}]})
       (asks/send-wants! hosted hid)
@@ -220,6 +259,42 @@
       (is (= "refused" (:wants_state (data-of hosted hid))))
       (is (str/includes? (str (:refused (data-of hosted hid))) "`*` entry"))
       (is (= 1 (count (holds laptop)))))))
+
+(defn- asked-again-narrows
+  "A wants tickets and B gives them; B's person serves notes too; `p`
+  wants tickets again, and B narrows with no tap (R-1.18c, R-1.18d)."
+  [p]
+  (let [tickets [{:kind "ticket" :actions []}]
+        {:keys [hosted laptop hid lid]} (pair! {:serve true :serve_scope tickets})]
+    (live! laptop lid)
+    (testing "A wants tickets; B gives them"
+      (want! hosted hid tickets colton)
+      (asks/send-wants! hosted hid)
+      (is (= "given" (:wants_state (data-of hosted hid)))))
+    (testing "B's person serves notes too, by their own restate"
+      (restate! laptop lid {:serve true :serve_scope [{:kind "ticket" :actions []} {:kind "note" :actions []}]})
+      (live! laptop lid)
+      (is (= #{"ticket" "note"} (set (map :kind (:serve_scope (data-of laptop lid))))))
+      (is (= "live" (state-of laptop lid)))
+      (is (contains? (served-kinds laptop lid) "note") "B publishes notes to A"))
+    (testing "A asks again for exactly what it wants; B narrows with no tap"
+      (let [held-before (count (held-asks laptop))]
+        (want! hosted hid tickets p)
+        (is (empty? (held-asks hosted)) "no held call on A")
+        (is (= "sent" (:wants_state (data-of hosted hid))))
+        (asks/send-wants! hosted hid)
+        (is (= "given" (:wants_state (data-of hosted hid))))
+        (is (= ["ticket"] (mapv :kind (:serve_scope (data-of laptop lid)))))
+        (is (= held-before (count (held-asks laptop))) "no tap on B")
+        (is (not (contains? (served-kinds laptop lid) "note")) "B publishes no notes to A")
+        (remote/publish! laptop lid)
+        (is (not (contains? (kinds-of hosted hid) "note")) "notes leave A's discovery")))))
+
+(deftest the-owner-asks-again-and-b-narrows
+  (asked-again-narrows colton))
+
+(deftest an-agent-for-the-owner-asks-again-and-b-narrows
+  (asked-again-narrows mayor))
 
 (deftest wants-needs-mount
   (let [{laptop :eng} (engine-at)]
