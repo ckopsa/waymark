@@ -13,6 +13,7 @@
             [waymark10.server.members :as members]
             [waymark10.server.peers :as peers]
             [waymark10.server.roles :as roles]
+            [waymark10.server.secrets :as secrets]
             [waymark10.server.store :as store]
             [waymark10.server.store.memory :as memory]
             [waymark10.test.db]
@@ -336,6 +337,85 @@
                (refused-by (refusal #(inv/invoke! eng :peer id :restate {:serve false}
                                                   {:principal mara
                                                    :if-match (inv/etag :peer id (:version row))})))))))))
+
+;; ── who reads a peer's row (R-1.17f, R-10.9) ─────────────────────────
+
+(defn- call!
+  "A GET through the real handler, wearing `headers`: [status text doc]."
+  [eng uri headers]
+  (let [resp ((engine/handler eng) {:request-method :get :uri uri
+                                    :headers (merge {"content-type" "application/json"} headers)})
+        text (let [b (:body resp)] (cond (nil? b) "" (string? b) b :else (slurp b)))]
+    [(:status resp) text (when-not (str/blank? text) (wire/read-json text))]))
+
+(defn- as-person [id] {"x-waymark-principal" id})
+
+(defn- sight
+  "What `headers` reads of the peers: the ids its query lists, its
+  total, and the status of a get and a history of `id`."
+  [eng headers id]
+  (let [[_ _ coll] (call! eng "/api/peers" headers)]
+    {:ids (into #{} (map #(last (str/split (str (:self %)) #"/")))
+                (get-in coll [:data :items]))
+     :total (get-in coll [:data :total])
+     :get (first (call! eng (str "/api/peers/" id) headers))
+     :history (first (call! eng (str "/api/peers/" id "/-/history") headers))}))
+
+(defn- delegate!
+  "An agent `agent-id` acting for `person`, wearing a grant over the
+  whole `peer` kind (an agent with no grant reads no row): its headers."
+  [eng agent-id person]
+  (let [g (:row (inv/create! eng :grant {:audience agent-id :scope [{:kind "peer" :actions []}]}
+                             {:principal (t/principal {:id "mara" :display "Mara"})}))]
+    (inv/invoke! eng :grant (str (:id g)) :accept {}
+                 {:principal (assoc (t/principal {:id agent-id :display agent-id :type :agent})
+                                    :acts-for person)})
+    {"x-waymark-principal" agent-id "x-waymark-actor-type" "agent"
+     "x-waymark-acts-for" person "x-waymark-grant" (str (:id g))}))
+
+(deftest only-the-owner-those-acting-for-them-and-a-manager-read-a-peer
+  (let [{:keys [eng id]} (managed)
+        worn (delegate! eng "sam-agent" "sam")
+        colton-agent (delegate! eng "colton-agent" "colton")]
+    (member! eng "sam" {})
+    (testing "the owner reads the row"
+      (let [s (sight eng (as-person "colton") id)]
+        (is (contains? (:ids s) id))
+        (is (= 200 (:get s)))
+        (is (= 200 (:history s)))))
+    (testing "a delegate of the owner reads it"
+      (let [s (sight eng colton-agent id)]
+        (is (contains? (:ids s) id))
+        (is (= 200 (:get s)))))
+    (testing "another member with no grant does not find it"
+      (let [s (sight eng (as-person "sam") id)]
+        (is (not (contains? (:ids s) id)))
+        (is (= 0 (:total s)))
+        (is (= 404 (:get s)))
+        (is (= 404 (:history s)))))
+    (testing "nor with a grant that names `peer`"
+      (let [s (sight eng worn id)]
+        (is (not (contains? (:ids s) id)))
+        (is (= 404 (:get s)))
+        (is (= 404 (:history s)))))
+    (testing "a manager who is not the owner reads it, and no secret value"
+      (let [s (sight eng (as-person "mara") id)
+            [status text] (call! eng (str "/api/peers/" id) (as-person "mara"))
+            secret (some->> (get-in (row-of eng id) [:data :own_key]) (secrets/value-of eng) :value str)]
+        (is (contains? (:ids s) id))
+        (is (= 200 status))
+        (is (some? secret))
+        (is (not (str/includes? text secret)))))
+    (testing "each member reads a peer whose audience is `engine`"
+      (let [shared (str (:id (:row (inv/create! eng :peer {:name "house" :mount true :serve false
+                                                            :audience "engine"}
+                                                {:principal (t/principal {:id "mara" :display "Mara"})}))))
+            s (sight eng (as-person "sam") shared)]
+        (is (contains? (:ids s) shared))
+        (is (= 200 (:get s)))
+        (is (not (contains? (:ids s) id)))))
+    (testing "the engine's own read names no caller and reads the row"
+      (is (some? (row-of eng id))))))
 
 (defn- guard-names [rdef]
   (into #{} (map (comp name :name))

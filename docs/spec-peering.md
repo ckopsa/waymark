@@ -513,10 +513,20 @@ The approval makes the grant. A wider scope sends the row back to
     cannot change its `audience`. A manager who is not the owner also
     cannot use the peer: the owner rule (R-10.6,
     `peering.owner/admits?`) does not admit a manager.
-  - *What a manager reads.* The sight of the `peer` kind (its read
-    rule, in `server/peers.clj`) shows the row to its owner, to a
-    caller that acts for the owner (R-10.6), and to a manager. A
-    manager reads each field of the row: `name`, `url`, `mount`,
+  - *Who reads the row.* The `peer` kind declares a `:read-rule`
+    (`reads-row?` in `server/peers.clj`). It shows the row to its
+    owner, to a caller that acts for the owner (a delegate, a sitter
+    of a seat the owner holds, an agent whose `X-Waymark-Acts-For` is
+    the owner), and to a manager; it judges the first two with the
+    owner rule (R-10.6, `peering.owner/admits?` and `caller-of`), so
+    each member reads a peer whose `audience` is `engine`. A manager
+    is judged as above: a person, or a delegate as its person, and
+    never an agent that acts for no person. For each other caller the
+    row is absent: not in a query, its total or its facets, and
+    not-found on a get or a history. A grant that names `peer` does
+    not change this. The engine's own reads (the dialer, the publish
+    and pair routes, the sweep) name no caller and read each row.
+  - *What a manager reads.* A manager reads each field of the row: `name`, `url`, `mount`,
     `serve`, `serve_scope`, `serve_grant`, `audience`, `owner`, `note`,
     `peer_public_key`, `own_public_key`, `own_key`, `seen_at`, `link`,
     `surface`, `surface_hash`, `surface_at`, `remote_name`, `refused`,
@@ -1385,7 +1395,9 @@ routes only. R-5.9 names the change.
 - **R-10.9** **What a manager can do to a member's peer.** The
   administrator of this work is a manager: a person for whom
   `roles/manager?` is true (R-1.17f). A manager can read the row (not
-  the secret). A manager can `pause` it and `retire` it. A manager who
+  the secret); only the owner, those who act for the owner and a
+  manager read it, and each member reads a peer whose `audience` is
+  `engine` (R-1.17f, *Who reads the row*). A manager can `pause` it and `retire` it. A manager who
   is not the owner cannot restate it, use it, or change its
   `audience`. A pause by a manager who is not the owner stays until a
   manager resumes it; the owner cannot resume it. The row records who
