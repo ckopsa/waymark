@@ -292,6 +292,60 @@
     :is "The two public keys."}
    {:name "peer-proposal"
     :is "An agent's held proposal of a peer, in words."}
+   {:name "peer-connect.wants"
+    :is "What this engine wants from the other, with mount on."}
+   {:name "peer-connect.ceiling"
+    :is "What the other engine may give itself here, with serve on."}
+   {:name "peer-connect.ceiling-sentence"
+    :is "The sentence an everything ceiling must be confirmed with."}
+   {:name "peer-connect.ceiling-confirm"
+    :is "The box that confirms that sentence."}
+   {:name "peer-asks"
+    :is "The panel on a peer's page: what this engine wants, and what the other may do here."}
+   {:name "peer-wants"
+    :is "What this engine wants from the other engine."}
+   {:name "peer-wants.scope"
+    :is "The kinds and doors this engine wants, in words."}
+   {:name "peer-wants.state"
+    :is "Where this engine's ask is; data-state says none, sent, waiting, given or refused."}
+   {:name "peer-wants.more"
+    :is "The line that says the other engine serves more than this one wants."}
+   {:name "peer-wants.only"
+    :is "The Ask it to serve only these button."}
+   {:name "peer-wants.change"
+    :is "The Change what this engine wants button."}
+   {:name "peer-serve"
+    :is "What the other engine may do here."}
+   {:name "peer-serve.scope"
+    :is "What it may do here now, in words."}
+   {:name "peer-ask.asked"
+    :is "What the other engine asks for, when it differs from what it may do."}
+   {:name "peer-ask.held"
+    :is "The other engine's held ask, with its two doors."}
+   {:name "peer-ask.sentence"
+    :is "The held ask's sentence: what it asks to do here, and what it may do now."}
+   {:name "peer-ask.allow"
+    :is "The held ask's Allow button."}
+   {:name "peer-ask.refuse"
+    :is "The held ask's Refuse button."}
+   {:name "peer-ceiling"
+    :is "What the other engine may give itself here with no tap."}
+   {:name "peer-ceiling.scope"
+    :is "The ceiling in words; data-ceiling says all, list or off."}
+   {:name "peer-ceiling.by"
+    :is "Who wrote the ceiling, and when."}
+   {:name "peer-ceiling.wider"
+    :is "The line that says it may do more here than its ceiling gives."}
+   {:name "peer-ceiling.change"
+    :is "The Change what it may give itself button."}
+   {:name "peer-ceiling.all"
+    :is "The Everything on this engine button."}
+   {:name "peer-ceiling.close"
+    :is "The Only the list button, which closes an everything ceiling."}
+   {:name "peer-ask-held"
+    :is "A peer's held ask on the held call's own page."}
+   {:name "peer-ask-held.sentence"
+    :is "That held ask's sentence."}
    {:name "caption"
     :is "The caption band of a replay."}
    {:name "refusal"

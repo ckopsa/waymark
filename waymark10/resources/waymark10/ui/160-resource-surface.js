@@ -312,7 +312,11 @@ async function renderResource(view, doc, hints) {
   if (kind === "quest") panel.append(questPlan(doc));
   /* a peer's page says where its pairing is; an agent's held proposal
      of a peer says what it would connect (195-peer-connect.js) */
-  if (kind === "peer") panel.append(peerPairing(doc));
+  if (kind === "peer") panel.append(peerPairing(doc), peerAsks(doc));
+  /* a peer's held ask: what it asks to do here, and what it may do now */
+  if (kind === "held_call" && doc.data?.tool === "peer.restate" &&
+      / asks to do this here: /.test(String(doc.data?.shown || "")))
+    panel.append(peerAskHeld(doc));
   if (kind === "held_call" && doc.data?.tool === "peer.create")
     panel.append(peerProposal(doc));
   /* an open invitation addressed to this viewer: one tap lands on the

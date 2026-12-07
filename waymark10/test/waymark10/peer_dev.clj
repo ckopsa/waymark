@@ -16,6 +16,7 @@
             [waymark10.server.engine :as engine]
             [waymark10.server.invoke :as inv]
             [waymark10.server.peering.address :as address]
+            [waymark10.server.peering.asks :as asks]
             [waymark10.server.peering.remote :as remote]
             [waymark10.server.peers :as peers]
             [waymark10.server.store :as store]
@@ -51,6 +52,22 @@
                       :consequence scrap-sentence}
              :display {:label "Scrap" :order 2 :description scrap-sentence}}}}))
 
+(def ^:private note
+  (r/resource
+   {:kind :note
+    :plural "notes"
+    :states [:open :done]
+    :initial :open
+    :terminal #{:done}
+    :summary "{data.title} · {state}"
+    :schema [:map [:title [:string {:min 1 :max 200}]]]
+    :filterable {:state #{:eq :in}}
+    :actions
+    {:complete {:from #{:open} :to :done
+                :safety {:idempotent true :reversible false :confirm false
+                         :one-way "Completing is acknowledged."}
+                :display {:label "Complete" :order 1 :description "Complete this note"}}}}))
+
 (defn- grant!
   "A live grant of `scope` on `eng` for `p`."
   [eng p scope]
@@ -61,13 +78,14 @@
   "An engine at http://localhost:`port`, which is its public address
   (pairing by address, R-1.30a): served there, and reachable there in
   the JVM."
-  [port]
-  (let [url (str "http://localhost:" port)
-        eng (engine/engine {:storage (memory/storage) :resources [ticket]
-                            :peering {:public-url url}})]
-    (swap! peers/handlers assoc url (engine/handler eng))
-    (engine/start! eng port)
-    eng))
+  ([port] (address-engine! port [ticket]))
+  ([port resources]
+   (let [url (str "http://localhost:" port)
+         eng (engine/engine {:storage (memory/storage) :resources resources
+                             :peering {:public-url url}})]
+     (swap! peers/handlers assoc url (engine/handler eng))
+     (engine/start! eng port)
+     eng)))
 
 (defn- live-serving
   "The ids of the peer rows on `eng` that serve and are live."
@@ -105,6 +123,32 @@
     (println (str "west engine: http://localhost:" (inc port) "/api/-/ui"))
     [east west]))
 
+(defn start-asks!
+  "Two more engines with public addresses and no peer, for the drive's
+  stories of the ask (ticket 76df9f14): east on `port`, west on port +
+  1, each with `ticket` and `note`. West holds one of each. Each 2 s,
+  each engine says its hellos, publishes its surface to each live peer
+  it serves, and sends its ask again while the other engine has not
+  answered it or holds it for its person (asks/sweep!, the minute tick
+  of a deployment)."
+  [port]
+  (let [east (address-engine! port [ticket note])
+        west (address-engine! (inc port) [ticket note])]
+    (inv/create! west :ticket {:title "Water the west garden"} {:principal colton})
+    (inv/create! west :note {:title "Mind the west gate"} {:principal colton})
+    (future
+      (while true
+        (Thread/sleep 2000)
+        (doseq [eng [east west]]
+          (try (address/greet-each! eng)
+               (doseq [id (live-serving eng)]
+                 (remote/publish! eng id))
+               (asks/sweep! eng)
+               (catch Exception e (println "asks:" (ex-message e)))))))
+    (println (str "ask east engine: http://localhost:" port "/api/-/ui"))
+    (println (str "ask west engine: http://localhost:" (inc port) "/api/-/ui"))
+    [east west]))
+
 (defn start!
   "Pair the two engines, seed the laptop's tickets and serve both:
   the hosted engine on `port`, the laptop on port + 1. A hello every
@@ -135,6 +179,7 @@
     (inv/invoke! laptop :peer lid :approve {} {:principal colton})
     (remote/publish! laptop lid)
     (start-address! (+ port 2))
+    (start-asks! (+ port 4))
     (http/run-server (engine/handler laptop) {:port (inc port) :legacy-return-value? false})
     (engine/start! hosted port)
     (future
