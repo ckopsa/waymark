@@ -89,7 +89,7 @@
         west (address-engine! (inc port))
         published (atom #{})]
     (inv/create! west :ticket {:title "Water the west garden"} {:principal colton})
-    (grant! west colton [{:kind "*"}])
+    (grant! west colton [{:kind "*" :actions []}])
     (future
       (while true
         (Thread/sleep 2000)

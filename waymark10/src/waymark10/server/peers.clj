@@ -506,6 +506,7 @@
   each minute for `greet-hours`, and `refused` says so."
   [row ctx]
   (update row :data assoc
+          :own_url (public-url-of ctx)
           :greet_until (str (.plus (now-of ctx) (Duration/ofHours greet-hours)))
           :refused (str "This engine says hello to " (url-of row)
                         " within a minute, and each minute for " greet-hours
@@ -534,7 +535,7 @@
           ;; R-1.30a: both engines have an address, and the person wrote
           ;; the other's; the hellos of peering/address pair the two
           (and (nil? code) (url-of row) (public-url-of ctx))
-          (assoc-in (greeting row ctx) [:data :own_url] (public-url-of ctx))
+          (greeting row ctx)
 
           (nil? code)
           (with-code row ctx)

@@ -32,7 +32,7 @@ function scopeWords(scope) {
 }
 
 /* read only, on every kind the owner may read here: the first offer */
-const PEER_READ_ONLY = [{kind: "*"}];
+const PEER_READ_ONLY = [{kind: "*", actions: []}];
 
 function peerConnectDialog({entry, doc, prefill, onDone}) {
   prefill = prefill || {};
@@ -49,17 +49,17 @@ function peerConnectDialog({entry, doc, prefill, onDone}) {
   url.addEventListener("input", () => {
     if (!named) nm.value = peerNameOf(url.value.trim());
   });
-  const choice = (surface, label, help, on) => {
-    const box = el("input", {type: "checkbox", "data-surface": surface});
+  const choice = (attrs, label, help, on) => {
+    const box = el("input", {type: "checkbox", ...attrs});
     box.checked = !!on;
     return {box, node: el("div", {class: "field"},
       el("label", {}, box, " ", el("b", {}, label)),
       el("div", {class: "muted"}, help))};
   };
-  const mount = choice("peer-connect.mount", "Use its kinds and powers here",
+  const mount = choice({"data-surface": "peer-connect.mount"}, "Use its kinds and powers here",
     "This engine lists what the other engine publishes, and your calls go there.",
     prefill.mount ?? true);
-  const serve = choice("peer-connect.serve", "Let it use kinds of this engine",
+  const serve = choice({"data-surface": "peer-connect.serve"}, "Let it use kinds of this engine",
     "The other engine reads here, and does what you choose below, as you allow it.",
     prefill.serve ?? false);
   /* what it gets: read only first, the scope form the other way */
