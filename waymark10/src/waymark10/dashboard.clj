@@ -265,7 +265,8 @@
   (docs/spec-peering.md R-14.21): its :where is judged against the
   filters the peer publishes, read through find-rows (the ctx :find).
   This engine holds no declaration of that kind to judge a :view or a
-  :measure by, and the measure on a remote kind is not served yet."
+  :measure by, and a measure does not take a kind of a peer in this
+  version (R-14.35)."
   ([rdef-of read' data] (slot-problems rdef-of read' nil data))
   ([rdef-of read' find-rows data]
    (if (sq/remote? (:target data))
@@ -273,7 +274,7 @@
                                  (sq/published-filters find-rows (:target data))
                                  (sv/parse-where (:where data)))
        (some? (:measure data))
-       (conj (str "a measure on remote kind " (:target data) " is not served")))
+       (conj (sq/not-taken "a measure" (:target data))))
      (if-some [trdef (when-not (str/blank? (str (:target data)))
                        (rdef-of (str (:target data))))]
        (-> []

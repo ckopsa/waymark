@@ -34,6 +34,15 @@
   [target]
   (boolean (re-matches #"[^~\s]+~[^~.\s]+" (str target))))
 
+(defn not-taken
+  "The sentence a local feature that does not take a kind of a peer in
+  this version refuses with (docs/spec-peering.md R-14.35): it names
+  `kind` and `feature`. No period: each wall ends it as its own
+  sentence does."
+  [feature kind]
+  (str kind " is a kind of a peer, and " feature
+       " does not take a kind of a peer in this version"))
+
 (defn published-filters
   "The filter names remote kind `kind` publishes, read through
   `find-rows` (a guard ctx's :find), as a vector; nil when no standing

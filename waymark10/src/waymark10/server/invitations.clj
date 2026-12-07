@@ -50,6 +50,7 @@
             [waymark10.server.invoke :as inv]
             [waymark10.server.render :as render]
             [waymark10.server.store :as store]
+            [waymark10.stored-query :as sq]
             [waymark10.types :as t])
   (:import (java.time Instant)))
 
@@ -83,6 +84,16 @@
                                   (str/trim (str s)))]
     (when (and plural id (not= "-" plural))
       {:plural plural :id id})))
+
+(defn peer-self
+  "The kind of a peer `self` names, `{peer}~{plural}`, from
+  `/api/{peer}~{plural}/<id>` or the mount's
+  `/api/-/via/{peer}/{plural}/<id>`; nil for a row of this engine."
+  [s]
+  (let [s (str/trim (str s))]
+    (or (second (re-matches #"/api/([^/?#]+~[^/?#]+)/[^/?#]+" s))
+        (when-some [[_ p k] (re-matches #"/api/-/via/([^/?#]+)/([^/?#]+)/[^/?#]+" s)]
+          (str p "~" k)))))
 
 (defn- step-of
   "The step an invitation's input names, as far as it resolves:
@@ -207,6 +218,12 @@
         p (:principal ctx)
         gr (:grant ctx)]
     (cond
+      ;; R-14.35: an invitation, a quest's goal and a walkthrough's step
+      ;; wait on a row of this engine
+      (peer-self (:self inp))
+      (str "`self` names a row of "
+           (sq/not-taken "an invitation, a quest or a walkthrough" (peer-self (:self inp))) ".")
+
       (nil? step)
       "`self` must be a row's path, /api/<plural>/<id>, of a kind this engine serves."
 

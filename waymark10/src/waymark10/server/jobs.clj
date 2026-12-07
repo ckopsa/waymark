@@ -65,6 +65,7 @@
             [waymark10.server.problems :as p]
             [waymark10.server.seams :as seams]
             [waymark10.server.store :as store]
+            [waymark10.stored-query :as sq]
             [waymark10.types :as t])
   (:import (java.time Instant)))
 
@@ -114,6 +115,17 @@
    :reads [:principal]}
   [_ _ ctx]
   (if (system? ctx) (t/allow) (t/deny)))
+
+(g/defguard a-job-takes-no-kind-of-a-peer
+  ;; no :judges: it reads the token's shape, not a vocabulary a picker could list
+  {:reads []
+   :vars [:kind]
+   :explain "{kind} is a kind of a peer, and a job does not take a kind of a peer in this version: a call on a peer's kind runs on the peer's engine."
+   :open "Name a kind this engine serves; a bulk call on a peer's kind is forwarded whole, never deferred here (docs/spec-peering.md R-14.35)."}
+  [_row inp _ctx]
+  (if (sq/remote? (:kind inp))
+    (t/deny {:vars {:kind (str (:kind inp))}})
+    (t/allow)))
 
 (g/defguard ^:private worker-only-hidden
   {:name :worker-writes-the-job
@@ -233,7 +245,7 @@
    :filterable {:state #{:eq :in}
                 :kind #{:eq}}
    :faceted [:kind]
-   :create-guards [worker-only]
+   :create-guards [worker-only a-job-takes-no-kind-of-a-peer]
    :actions
    {:start {:from #{:queued} :to :running
             :guards [worker-only-hidden]
