@@ -378,18 +378,10 @@
 
       :else {:problem (str "`" kind-name "` has no action `" (name action) "`.")})))
 
-(defn- sentence-of
+(def ^:private sentence-of
   "A confirm door's consequence sentence as the row states it in
-  `state`: the entry the envelope renders, read through the one
-  accessor every confirm gate shares."
-  [defn' state]
-  (let [{:keys [safety display]} defn'
-        consequence (:consequence safety)
-        said (if (map? consequence) (get consequence state) consequence)]
-    (confirm/consequence-of
-     {:display (cond-> display
-                 (and said (nil? (:description display)))
-                 (assoc :description said))})))
+  `state` (confirm/row-consequence)."
+  confirm/row-consequence)
 
 (defn- confirm-problem
   "A confirm door demands its sentence at scheduling, as it does on an
