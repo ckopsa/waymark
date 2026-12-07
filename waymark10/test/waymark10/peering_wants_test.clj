@@ -10,6 +10,7 @@
             [waymark10.server.grants :as grants]
             [waymark10.server.held-calls :as held]
             [waymark10.server.invoke :as inv]
+            [waymark10.server.peer-surface :as surface]
             [waymark10.server.peering.address :as address]
             [waymark10.server.peering.asks :as asks]
             [waymark10.server.peering.remote :as remote]
@@ -161,6 +162,31 @@
 (deftest a-peer-serving-an-empty-scope-publishes-no-kinds
   (let [{:keys [laptop lid]} (pair! {:serve true :serve_scope []})]
     (is (empty? (served-kinds laptop lid)))))
+
+(deftest a-scope-the-owner-widens-reaches-the-other-engine-after-the-minute
+  ;; The pairing publishes B's first surface at once (R-1.30c), so a
+  ;; wider one sent the same minute is A's 429 (R-4.13): it is not lost,
+  ;; B's tick sends it again, and A then lists the kind it was given.
+  (let [{:keys [hosted laptop hid lid]} (pair! {:serve true :serve_scope [{:kind "ticket" :actions []}]})]
+    (testing "the pairing's own publication lands first"
+      (is (loop [n 0]
+            (cond (contains? (kinds-of hosted hid) "ticket") true
+                  (< n 40) (do (Thread/sleep 125) (recur (inc n)))
+                  :else false)))
+      (is (not (contains? (kinds-of hosted hid) "note"))))
+    (testing "B's owner widens serve_scope; B now publishes the note kind"
+      (restate! laptop lid {:serve_scope [{:kind "ticket" :actions []} {:kind "note" :actions []}]})
+      (when (= "proposed" (state-of laptop lid))
+        (inv/invoke! laptop :peer lid :approve {} {:principal colton}))
+      (is (= "live" (state-of laptop lid)))
+      (is (contains? (served-kinds laptop lid) "note")))
+    (testing "within the minute A answers 429 and keeps the surface it holds"
+      (is (= 429 (:status (remote/publish! laptop lid))))
+      (is (not (contains? (kinds-of hosted hid) "note"))))
+    (testing "after the minute the same publication is taken, and A lists note"
+      (swap! @#'surface/taken dissoc hid)
+      (is (= "mirrored" (get-in (remote/publish! laptop lid) [:body :outcome])))
+      (is (every? (kinds-of hosted hid) ["ticket" "note"])))))
 
 (deftest a-wider-ask-waits-and-a-refuse-leaves-the-scope
   (let [{:keys [hosted laptop hid lid]} (pair! {:serve true :serve_scope [{:kind "ticket" :actions []}]})
