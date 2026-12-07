@@ -86,20 +86,20 @@
   the form shows on each and west's serve is within what Colton holds
   (a grant would narrow Colton to it and hide the create). Each 2 s,
   each engine says its hellos and publishes its
-  surface to a peer it newly serves."
+  surface to each live peer it serves; publish! sends only when the
+  other engine has not yet taken that surface, so a push refused while
+  the other side was not yet live is sent again."
   [port]
   (let [east (address-engine! port)
-        west (address-engine! (inc port))
-        published (atom #{})]
+        west (address-engine! (inc port))]
     (inv/create! west :ticket {:title "Water the west garden"} {:principal colton})
     (future
       (while true
         (Thread/sleep 2000)
         (doseq [eng [east west]]
           (try (address/greet-each! eng)
-               (doseq [id (live-serving eng) :when (not (@published id))]
-                 (remote/publish! eng id)
-                 (swap! published conj id))
+               (doseq [id (live-serving eng)]
+                 (remote/publish! eng id))
                (catch Exception e (println "address:" (ex-message e)))))))
     (println (str "east engine: http://localhost:" port "/api/-/ui"))
     (println (str "west engine: http://localhost:" (inc port) "/api/-/ui"))
