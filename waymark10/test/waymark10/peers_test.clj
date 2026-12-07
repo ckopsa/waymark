@@ -292,6 +292,22 @@
       (is (= "peer-name-is-free" (refused-by r)))
       (is (re-find #"colton_laptop" (pr-str r)) "it offers {handle}_{name}"))))
 
+(deftest a-domain-cannot-take-the-name-of-a-live-peer
+  (let [eng (solo)
+        id (str (:id (peer! eng colton "laptop")))
+        domain! #(inv/create! eng :domain {:name "laptop"
+                                           :charter "The laptop's work."
+                                           :budget_usd_per_week 5M}
+                              {:principal colton})]
+    (testing "a domain with the name of a live peer is refused, naming the peer (R-1.2)"
+      (let [r (refusal domain!)]
+        (is (= "no-live-peer-holds-the-name" (refused-by r)))
+        (is (str/includes? (pr-str r) id) "the sentence names the peer")))
+    (testing "the same name is accepted once the peer is retired"
+      (inv/invoke! eng :peer id :retire {} {:principal colton})
+      (is (= "retired" (state-of eng id)))
+      (is (= "laptop" (get-in (:row (domain!)) [:data :name]))))))
+
 (defn- managed
   "An engine whose factory domain Olive owns, where Mara holds
   `manager` and Colton holds no role, with Colton's live peer `laptop`."

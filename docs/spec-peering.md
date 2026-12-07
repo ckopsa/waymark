@@ -310,7 +310,11 @@ gives `why` to the router (R-9.4). Piece 6 reads it.
 - **R-1.2** `name`: required; lowercase letters, digits and single
   underscores, at most 40 characters. It is unique among the peers that
   are not retired, on the whole engine (D-16). The engine refuses a
-  name that is equal to a kind or a domain of the engine.
+  name that is equal to a kind or a domain of the engine. The other
+  order refuses also: the create of a domain refuses a name that a
+  peer that is not retired holds, with a sentence that names the peer
+  (`domains/no-live-peer-holds-the-name`). Once that peer is retired,
+  a domain may take the name. No restate changes a domain's name.
 - **R-1.3** `peer_public_key`: the Ed25519 public key of the other
   engine, as base64 of its 32 bytes. The engine refuses a value that
   does not decode. The pairing (§ 1.5) writes it.
