@@ -1542,10 +1542,9 @@
             rules {:eng eng
                    :vis vis
                    :visible? (presence/self-visible? eng vis exporter)
-                   ;; the kind read rule, for an exporter the caller names
-                   :shown? (if exporter
-                             (read-rule/shown-fn eng exporter)
-                             (constantly true))
+                   ;; the kind read rule, for the exporter; nil is an
+                   ;; exporter that is not known, judged as such
+                   :shown? (read-rule/shown-fn eng exporter)
                    :own-create? (if own?
                                   #(own-create? eng vis %1 %2)
                                   (constantly false))

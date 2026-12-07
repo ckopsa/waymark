@@ -227,3 +227,30 @@
             "the four-argument call judges the walk's own recorder")
         (is (some? (walks/record-frame! eng kw keeper nil closed)))
         (is (some? (walks/record-frame! eng kw nil moved)))))))
+
+(deftest a-caller-that-is-not-known-is-judged-by-the-rule
+  (let [[eng kept] (boot)
+        keeper (t/principal {:id "keeper"})
+        self (str "/api/rr_notes/" kept)
+        f {:event "ui" :self "/api/rr_notes"
+           :ui {:dialog {:self self :action "close"}}}]
+    (testing "presence judges the rule for a nil principal"
+      (is (false? ((presence/self-visible? eng nil nil) self)))
+      (is (true? ((presence/self-visible? eng nil nil) "/api/rr_notes")))
+      (is (= "move" (:event ((presence/ui-redactor eng nil nil) f))))
+      (is (true? ((presence/self-visible? eng nil presence/every-row) self)))
+      (is (= f ((presence/ui-redactor eng nil presence/every-row) f))))
+    (testing "a walk export with no exporter leaves the hidden row's dialog out"
+      (let [w (str (:id (:row (inv/create! eng :walk
+                                           {:followed "planner" :title "Notes"}
+                                           {:principal keeper}))))
+            _ (is (some? (walks/record-frame!
+                          eng w keeper nil
+                          {:type "ui" :body (select-keys f [:self :ui])})))
+            _ (inv/invoke! eng :walk w :seal {} {:principal keeper})
+            lines (fn [text] (mapv wire/read-json (rest (str/split-lines text))))
+            dialogs (fn [ls] (keep #(get-in % [:ui :dialog :self]) ls))
+            anon (lines (walks/export eng w nil))]
+        (is (= ["move"] (mapv :type anon)) (pr-str anon))
+        (is (empty? (dialogs anon)))
+        (is (= [self] (dialogs (lines (walks/export eng w nil keeper)))))))))
