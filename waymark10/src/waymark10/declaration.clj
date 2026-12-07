@@ -178,6 +178,13 @@
    ;; silences check-owned-surface's warning and does nothing else;
    ;; never in the fingerprint — :own-surface's precedent
    :no-own-surface
+   ;; (fn [eng principal row] bool): which rows of this kind a caller
+   ;; reads, whatever their visibility, nil included (ticket
+   ;; 59a3ff4e). It only subtracts: waymark10.server.read-rule applies
+   ;; it to the row GET, the history and the collection's page, total
+   ;; and facets; the engine's own store reads never meet it. Never in
+   ;; the fingerprint — :own-surface's precedent
+   :read-rule
    ;; the states of this kind in which WORDS ARE NOT AN ANSWER
    ;; (waymark-vf8): {state {:door … :whose … :explain "… {door} …"}}.
    ;; A row sitting in such a state is waiting on an ACT by whoever

@@ -135,6 +135,7 @@
             [waymark10.server.peer-surface :as ps]
             [waymark10.server.problems :as p]
             [waymark10.server.quiet :as quiet]
+            [waymark10.server.read-rule :as read-rule]
             [waymark10.server.remedy-takers :as remedy-takers]
             [waymark10.server.render :as render]
             [waymark10.server.roles :as roles]
@@ -1331,6 +1332,7 @@
   (fn [{{:keys [plural id]} :path-params :as req}]
     (let [rdef (rdef-by-plural eng plural)
           _ (check-row! req rdef id)
+          _ (read-rule/check! eng rdef (principal-of req) id)
           ;; the row must BE there: history for an id this engine
           ;; never held is a 404 like any other missing row, not an
           ;; empty log that would read as "nothing ever happened"
@@ -1470,6 +1472,7 @@
   (fn [{{:keys [plural id]} :path-params :as req}]
     (let [rdef (rdef-by-plural eng plural)]
       (check-row! req rdef id)
+      (read-rule/check! eng rdef (principal-of req) id)
       (if-some [instant (history/as-of-instant (query-params req))]
         (as-of-one eng rdef id instant req)
         (get-one-live eng rdef plural id req)))))
