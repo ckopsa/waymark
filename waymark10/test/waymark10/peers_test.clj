@@ -292,6 +292,19 @@
       (is (= "peer-name-is-free" (refused-by r)))
       (is (re-find #"colton_laptop" (pr-str r)) "it offers {handle}_{name}"))))
 
+(deftest a-name-of-a-domain-is-refused-with-the-domain
+  (let [eng (solo)]
+    (inv/create! eng :domain {:name "garden"
+                              :charter "The yard's work."
+                              :budget_usd_per_week 10M}
+                 {:principal colton})
+    (testing "a peer named as an active domain is refused, and the sentence names the domain"
+      (let [r (refusal #(peer! eng colton "garden"))]
+        (is (= "a-peer-name-is-plain" (refused-by r)))
+        (is (re-find #"the domain garden" (pr-str r)))))
+    (testing "a peer with a free name is accepted"
+      (is (some? (peer! eng colton "greenhouse"))))))
+
 (defn- managed
   "An engine whose factory domain Olive owns, where Mara holds
   `manager` and Colton holds no role, with Colton's live peer `laptop`."
