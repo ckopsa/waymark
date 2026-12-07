@@ -39,7 +39,8 @@
   Built in piece 12: `:restates` (R-14.31), what `peer` sets. The
   fields of the kind's own :schema it names ride `restate` beside the
   scope, and are written as they arrive: they never move the row to
-  `proposed`, which only the scope does."
+  `proposed`, which only the scope does. `:after-restate` (R-1.18a)
+  finishes each restate: `peer` records a changed url there."
   (:require [clojure.string :as str]
             [waymark10.declaration :as declaration]
             [waymark10.guards :as g]
@@ -555,49 +556,56 @@
   on, sends the row to `proposed` with what is new in `widened_by`. A
   narrower scope applies at once and narrows the grant in the move's
   transaction; one with nothing left revokes it. A `:when` turned off
-  revokes the grant, and a proposed row is `live` with none."
-  [{:keys [prefix scope grant restates] when-field :when} actor]
-  (let [field (:field scope)]
+  revokes the grant, and a proposed row is `live` with none. The key's
+  `:after-restate`, when it names one, then finishes the move: a fn of
+  [the row before, the row this made, ctx] → the row (R-1.18a)."
+  [{:keys [prefix scope grant restates after-restate] when-field :when} actor]
+  (let [field (:field scope)
+        step
+        (fn [row inp ctx]
+          (let [st (keyword (:state row))
+                data (merge (:data row) (select-keys inp (cond-> (into [field] restates) when-field (conj when-field))))
+                row' (assoc row :data data)
+                wanted (vec (get data field))
+                worn (worn-scope grant row ctx)]
+            (cond
+              (and when-field (not (get data when-field)))
+              (do (revoke-worn! grant actor row ctx)
+                  (-> (update row' :data dissoc grant :widened_by)
+                      (assoc :state (if (= :proposed st) :live st))))
+
+              (nil? worn)
+              (cond-> (assoc row' :state :proposed)
+                (not= :proposed st) (assoc-in [:data :widened_by] wanted))
+
+              :else
+              (if-some [beyond (scope-beyond wanted [worn])]
+                (-> (assoc-in row' [:data :widened_by] beyond)
+                    (assoc :state :proposed))
+                (cond
+                  (= :proposed st) (-> (update row' :data dissoc :widened_by)
+                                       (assoc :state st))
+                  (empty? wanted) (do (revoke-worn! grant actor row ctx)
+                                      (-> (update row' :data dissoc grant :widened_by)
+                                          (assoc :state st)))
+                  ;; the same scope keeps the grant it wears
+                  (nil? (scope-beyond worn [wanted])) (-> (update row' :data dissoc :widened_by)
+                                                          (assoc :state st))
+                  :else (-> (update row' :data #(-> %
+                                                    (dissoc :widened_by)
+                                                    (assoc grant (regrant! prefix grant actor row wanted ctx))))
+                            (assoc :state st)))))))]
     (stated
      (fn [row inp ctx]
-       (let [st (keyword (:state row))
-             data (merge (:data row) (select-keys inp (cond-> (into [field] restates) when-field (conj when-field))))
-             row' (assoc row :data data)
-             wanted (vec (get data field))
-             worn (worn-scope grant row ctx)]
-         (cond
-           (and when-field (not (get data when-field)))
-           (do (revoke-worn! grant actor row ctx)
-               (-> (update row' :data dissoc grant :widened_by)
-                   (assoc :state (if (= :proposed st) :live st))))
-
-           (nil? worn)
-           (cond-> (assoc row' :state :proposed)
-             (not= :proposed st) (assoc-in [:data :widened_by] wanted))
-
-           :else
-           (if-some [beyond (scope-beyond wanted [worn])]
-             (-> (assoc-in row' [:data :widened_by] beyond)
-                 (assoc :state :proposed))
-             (cond
-               (= :proposed st) (-> (update row' :data dissoc :widened_by)
-                                    (assoc :state st))
-               (empty? wanted) (do (revoke-worn! grant actor row ctx)
-                                   (-> (update row' :data dissoc grant :widened_by)
-                                       (assoc :state st)))
-               ;; the same scope keeps the grant it wears
-               (nil? (scope-beyond worn [wanted])) (-> (update row' :data dissoc :widened_by)
-                                                       (assoc :state st))
-               :else (-> (update row' :data #(-> %
-                                                 (dissoc :widened_by)
-                                                 (assoc grant (regrant! prefix grant actor row wanted ctx))))
-                         (assoc :state st)))))))
-     (list 'restate-the-scope prefix field grant when-field (:id actor)))))
+       (let [out (step row inp ctx)]
+         (if after-restate (after-restate row out ctx) out)))
+     (apply list (cond-> ['restate-the-scope prefix field grant when-field (:id actor)]
+                   after-restate (conj (symbol (.getName (class after-restate)))))))))
 
 ;; ── the expansion ───────────────────────────────────────────────────
 
 (def ^:private parameters
-  #{:prefix :scope :grant :when :restates :decider :manager-doors :guards :before-grant :shown :words})
+  #{:prefix :scope :grant :when :restates :after-restate :decider :manager-doors :guards :before-grant :shown :words})
 
 (def ^:private door-guards
   "Each expanded door and its expanded guards, in their sequence."
@@ -691,6 +699,11 @@
                      (every? #(some #{%} (entry-names (:schema rmap))) (:restates op))
                      (not-any? #{(:field scope) (:when op)} (:restates op)))
         (no ":restates names fields of the kind's own :schema, other than the scope and :when")))
+    (when (contains? op :after-restate)
+      (when-not (= :person (:author scope))
+        (no ":after-restate finishes restate, which only :author :person makes"))
+      (when-not (fn? (:after-restate op))
+        (no ":after-restate is a function of [row-before row ctx]")))
     (when-not (contains? #{:four-eyes :owner-bounded} decider)
       (no ":decider " (pr-str decider) " is no decider; they are :four-eyes and :owner-bounded"))
     (when (and (contains? op :manager-doors) (not (boolean? (:manager-doors op))))
