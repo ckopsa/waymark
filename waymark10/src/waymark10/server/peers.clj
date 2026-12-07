@@ -25,10 +25,15 @@
   cannot be reached, the create answers its own code instead, and a
   person gives it to the first engine through `pair` (R-1.30).
 
-  `rotate` (R-1.31) makes a new pair and sends the new public key to
-  `/api/-/peers/{id}/key` there, signed by the old key, with the nonce
-  signed by the new one. The other engine keeps the old key 24 hours.
-  No person on the other engine takes a step.
+  `rotate` (R-1.31) makes a new pair and keeps it on the row as pending;
+  the old key signs until the other engine takes the new one. A row with
+  a `url` PUTs it to `/api/-/peers/{id}/key` there, signed by the old
+  key, with the nonce signed by the new one; a row with none puts it in
+  its answer to the other engine's next long poll, which confirms it on
+  the poll after. `sweep-rotates!` sends a pending one again each 5
+  minutes, and lapses it after 7 days with the sentence in `refused`.
+  The other engine keeps the old key 24 hours. No person on the other
+  engine takes a step.
 
   PAIRING BY ADDRESS (R-1.28, R-1.30a to R-1.30c). When this engine has
   a public address and the create names `url` and no code, no code is
@@ -307,18 +312,29 @@
 
 (g/defguard a-peer-name-is-plain
   {:judges [:name]
-   :explain "A peer's name is lowercase letters, digits and single underscores, at most 40, such as laptop, and no kind of this engine is named so."
+   :reads [:domain]
+   :vars [:detail]
+   :explain "A peer's name is lowercase letters, digits and single underscores, at most 40, such as laptop, and no kind or active domain of this engine is named so: {detail}."
    :remedies [:peer/create]}
   [_row inp ctx]
   (let [nm (:name inp)
         kinds (when-some [rdefs (:rdefs ctx)]
                 (into #{} (keep #(some-> (:kind %) name))
                       (try (rdefs) (catch Exception _ nil))))]
-    (if (or (nil? nm)
-            (and (string? nm) (re-matches plain-name nm)
-                 (not (contains? kinds nm))))
-      (t/allow)
-      (t/deny))))
+    (cond
+      (nil? nm) (t/allow)
+
+      (not (and (string? nm) (re-matches plain-name nm)))
+      (t/deny {:vars {:detail (str "`" nm "` is not plain")}})
+
+      (contains? kinds nm)
+      (t/deny {:vars {:detail (str "`" nm "` is a kind of this engine")}})
+
+      ;; R-1.2: the peer's side refuses; a domain's create reads no peer
+      (when-some [fd (:find ctx)] (seq (fd :domain {:name nm :state "active"} {:limit 1})))
+      (t/deny {:vars {:detail (str "`" nm "` is the name of the domain " nm " of this engine")}})
+
+      :else (t/allow))))
 
 (defn- url-fits? [u]
   (or (nil? u)
@@ -659,6 +675,29 @@
   "How long the key a rotate replaced is still accepted."
   24)
 
+(def rotate-retry-seconds
+  "How often a pending rotate is sent again while the other engine is away."
+  300)
+
+(def rotate-days
+  "How long a pending rotate waits for the other engine before it lapses."
+  7)
+
+(defn rotate-signed
+  "The string the old key signs in a rotate message: the new public key
+  and its nonce."
+  [public-key n]
+  (str "waymark-rotate\n" public-key "\n" n))
+
+(defn- lapsed?
+  "Has the rotate pending on `d` waited `rotate-days` at `now`?"
+  [d ^Instant now]
+  (let [since (instant-of (:pending_since d))]
+    (boolean (and since (not (.isAfter (.plus ^Instant since (Duration/ofDays rotate-days)) now))))))
+
+(def ^:private no-pending
+  {:pending_key nil :pending_public_key nil :pending_nonce nil :pending_since nil})
+
 (defhandler take-the-new-key [row inp ctx]
   (update row :data assoc
           :previous_peer_key (get-in row [:data :peer_public_key])
@@ -676,32 +715,60 @@
 (defn- refuse! [sentence]
   (throw (p/problem :invalid 422 "Not rotated" {:detail sentence})))
 
+(defn- promote
+  "The pending key becomes `own_key`, and the one it replaces
+  `previous_key`: the other engine took it at `at`."
+  [row at]
+  (let [d (:data row)]
+    (update row :data #(-> (merge % no-pending)
+                           (assoc :previous_key (:own_key d)
+                                  :own_key (:pending_key d)
+                                  :own_public_key (:pending_public_key d)
+                                  :rotated_at at :seen_at at :refused nil)))))
+
 (defhandler rotate-key [row _inp ctx]
-  ;; R-1.31: the new public key, signed by the old key, its nonce signed
-  ;; by the new one; the row takes the new key only when the other
-  ;; engine took it, so the old key signs until then
+  ;; R-1.31: the new key waits on the row as pending, and the old key
+  ;; signs, until the other engine takes it: a PUT now when the row has
+  ;; a url, else the answer to that engine's next long poll; the sweep
+  ;; sends it again, and lapses it after 7 days
   (if-not (:create ctx)
     row
     (let [d (:data row)
           url (some-> (:url d) str not-empty)
           old (own-private ctx row)]
-      (when-not url
-        (refuse! "This peer has no url, so this engine cannot send the other engine its new key; rotate from the engine that dials."))
+      (when (some-> (:pending_key d) str not-empty)
+        (refuse! (str "A rotate already waits for the other engine; it completes when that engine takes the new key, or lapses "
+                      rotate-days " days after it was made.")))
       (when-not (and old (some-> (:remote_id d) str not-empty))
         (refuse! "This peer is not paired yet, so the other engine knows no key to replace; pair it first."))
       (let [kp (new-key-pair)
             n (nonce)
-            resp (send! url :put (str "/api/-/peers/" (:remote_id d) "/key") old
-                        (wire/write-json {:public_key (raw-public kp) :nonce n
-                                          :proof (sign (.getPrivate kp) n)}))]
-        (when-not (ok? resp)
-          (refuse! (str "The other engine did not take the new key (" (why resp) "); the old key still signs.")))
-        (let [at (str (now-of ctx))]
-          (update row :data assoc
-                  :previous_key (:own_key d)
-                  :own_key (keep-key! ctx row kp)
-                  :own_public_key (raw-public kp)
-                  :rotated_at at :seen_at at :refused nil))))))
+            at (str (now-of ctx))
+            row (update row :data assoc
+                        :pending_key (keep-key! ctx row kp)
+                        :pending_public_key (raw-public kp)
+                        :pending_nonce n
+                        :pending_since at)]
+        (if-not url
+          row
+          (let [resp (send! url :put (str "/api/-/peers/" (:remote_id d) "/key") old
+                            (wire/write-json {:public_key (raw-public kp) :nonce n
+                                              :proof (sign (.getPrivate kp) n)}))]
+            (if (ok? resp) (promote row at) row)))))))
+
+(defhandler take-the-rotate [row inp ctx]
+  ;; the other engine took the pending key: its PUT answered, or its
+  ;; long poll confirmed the nonce
+  (if (and (some? (:nonce inp)) (= (:nonce inp) (get-in row [:data :pending_nonce])))
+    (promote row (str (now-of ctx)))
+    row))
+
+(defhandler lapse-the-rotate [row _inp ctx]
+  (if-not (lapsed? (:data row) (now-of ctx))
+    row
+    (update row :data #(assoc (merge % no-pending)
+                              :refused (str "The other engine did not take the new key in " rotate-days
+                                            " days, so this engine dropped it; the old key still signs. Pair again, or rotate again.")))))
 
 ;; ── the kind ───────────────────────────────────────────────────────────
 
@@ -989,6 +1056,19 @@
                    :x-display {:hidden true
                                :label "The key before" :help "The secret row a rotate replaced, a reference no person can use, so no page shows it (R-12.7). Engine-written."}}
     [:maybe :waymark/ref]]
+   [:pending_key {:optional true :kind :secret
+                  :x-display {:hidden true
+                              :label "The key next" :help "The secret row of the key a rotate made, while the other engine has not taken it, a reference no person can use, so no page shows it (R-12.7). Engine-written."}}
+    [:maybe :waymark/ref]]
+   (engine-written :pending_public_key "This engine's next public key" "The public half of the key a rotate made, while the other engine has not taken it; the old key signs until it does."
+                   [:maybe [:string {:max 200}]])
+   [:pending_nonce {:optional true :secret true
+                    :x-display {:raw true
+                                :label "The next key's nonce"
+                                :help "The nonce the pending rotate carries; the other engine's confirm names it. Engine-written."}}
+    [:maybe [:string {:max 100}]]]
+   (engine-written :pending_since "Rotate waiting since" "When the pending rotate was made; it lapses 7 days after, with the sentence in refused."
+                   [:maybe :waymark/instant])
    (engine-written :peer_public_key "Its public key" "The other engine's Ed25519 public key, as base64 of its 32 bytes; the pairing writes it."
                    [:maybe [:string {:max 200}]])
    (engine-written :previous_peer_key "Its key before" "The key its last rotate replaced, accepted until previous_peer_key_until."
@@ -1149,7 +1229,7 @@
      :guards [a-person-holds-it]
      :replay false
      :safety {:idempotent false :reversible false :confirm false
-              :one-way "A new key signs from now on; the other engine accepts the old one for 24 hours."}
+              :one-way "A new key signs once the other engine takes it; that engine accepts the old one for 24 hours more."}
      :handler rotate-key
      :display {:label "Rotate the key" :order 6
                :description "Make a new key pair and give the other engine its public half"}}
@@ -1202,10 +1282,28 @@
      :safety {:idempotent true :reversible false :confirm false
               :one-way "The other engine's new surface replaces the one before; its next publication replaces it again."}
      :handler take-the-surface
-     :display {:label "Published"}}}
+     :display {:label "Published"}}
+
+    :rotated
+    {:from #{:live :paused} :to :same
+     :input [:map [:nonce [:string {:min 1 :max 100}]]]
+     :waives #{:edit-shape}
+     :guards [the-engine-writes-the-pairing]
+     :safety {:idempotent true :reversible false :confirm false
+              :one-way "The other engine took the new key; it signs from now on."}
+     :handler take-the-rotate
+     :display {:label "Rotated"}}
+
+    :rotate_lapsed
+    {:from #{:live :paused} :to :same
+     :waives #{:edit-shape}
+     :guards [the-engine-writes-the-pairing]
+     :safety {:idempotent true :reversible false :confirm false
+              :one-way "The pending key is dropped; the old key still signs."}
+     :handler lapse-the-rotate
+     :display {:label "Rotate lapsed"}}}
    :deviations
-   ["R-1.31 says engine A tries a rotate again while engine B is away, and records `refused` after 7 days. The rotate refuses at once instead, and the old key still signs."
-    "R-1.30a says the first hello goes when the row is made. It goes on the engine's next minute tick, within 60 seconds, because the create's row is not written until the create returns."]})
+   ["R-1.30a says the first hello goes when the row is made. It goes on the engine's next minute tick, within 60 seconds, because the create's row is not written until the create returns."]})
 
 ;; ── reading and stamping ───────────────────────────────────────────────
 
@@ -1271,3 +1369,82 @@
           (when (url-unproven? row) (refused! eng id nil))
           (when (map? body) (swap! dark assoc (str id) (set (map str (:dark body))))))
         (assoc resp :body body)))))
+
+;; ── the rotate that waits (R-1.31) ──────────────────────────────────────
+
+(defn- clock ^Instant [eng]
+  (or (when-some [f (:now-fn eng)] (instant-of (f))) (Instant/now)))
+
+(defn- key-of [eng sid]
+  (some->> sid str not-empty (secrets/value-of eng) :value private-key))
+
+(defn rotate-message
+  "The rotate pending on peer `row`, as the other engine takes it:
+  {public_key nonce proof signature}, the nonce signed by the new key and
+  `rotate-signed` by the old one. nil when none is pending."
+  [eng row]
+  (let [d (:data row)
+        old (key-of eng (:own_key d))
+        new (key-of eng (:pending_key d))
+        pk (:pending_public_key d)
+        n (:pending_nonce d)]
+    (when (and old new pk n)
+      {:public_key pk :nonce n :proof (sign new n)
+       :signature (sign old (rotate-signed pk n))})))
+
+(defn rotate-confirmed!
+  "The other engine's confirm `n` on its long poll of peer `id`: when it
+  names the pending rotate, the row takes its new key."
+  [eng id n]
+  (when (and (string? n) (not (str/blank? n))
+             (= n (get-in (peer-row eng id) [:data :pending_nonce])))
+    (try (inv/invoke! eng :peer (str id) :rotated {:nonce n} {:principal engine-actor})
+         (catch Exception _ nil))))
+
+(defn take-rotate!
+  "A rotate message from the answer to this engine's long poll of peer
+  `id`: its signature checked by the other engine's key (or the key
+  before, while it is accepted), its proof by the new key, and the new
+  key written through `rekeyed`. → the nonce to confirm, or nil when it
+  does not verify, and nothing changes."
+  [eng id msg]
+  (let [{:keys [public_key nonce proof signature]} (when (map? msg) msg)
+        d (:data (peer-row eng id))
+        until (instant-of (:previous_peer_key_until d))
+        olds (cond-> [(:peer_public_key d)]
+               (and until (.isAfter ^Instant until (clock eng))) (conj (:previous_peer_key d)))
+        newk (when (string? public_key) (relays/public-key public_key))]
+    (when (and newk (string? nonce) (not (str/blank? nonce))
+               (string? proof) (string? signature)
+               (relays/verifies? newk nonce proof)
+               (some #(some-> % relays/public-key
+                              (relays/verifies? (rotate-signed public_key nonce) signature))
+                     (filter string? olds)))
+      (when-not (= public_key (:peer_public_key d))
+        (inv/invoke! eng :peer (str id) :rekeyed {:peer_public_key public_key}
+                     {:principal engine-actor}))
+      nonce)))
+
+(defn sweep-rotates!
+  "Each peer with a pending rotate: lapsed after `rotate-days`, with the
+  sentence in `refused`; else, when it has a url, its new key PUT to the
+  other engine again, and taken when that engine takes it. A row with no
+  url waits for the other engine's long poll."
+  [eng]
+  (when (contains? (inv/resources eng) :peer)
+    (let [st (:storage eng)
+          now (clock eng)]
+      (doseq [row (store/with-tx st #(store/query-rows st % :peer {} {:limit 500}))
+              :let [d (:data row) id (str (:id row))]
+              :when (and (some-> (:pending_key d) str not-empty) (not (retired? row)))]
+        (try
+          (if (lapsed? d now)
+            (inv/invoke! eng :peer id :rotate_lapsed {} {:principal engine-actor})
+            (when-some [url (some-> (:url d) str not-empty)]
+              (when-some [msg (rotate-message eng row)]
+                (when (ok? (send! url :put (str "/api/-/peers/" (:remote_id d) "/key")
+                                  (key-of eng (:own_key d))
+                                  (wire/write-json (dissoc msg :signature))))
+                  (inv/invoke! eng :peer id :rotated {:nonce (:pending_nonce d)}
+                               {:principal engine-actor})))))
+          (catch Exception _ nil))))))
