@@ -83,7 +83,9 @@
                          (inv/resources eng))]
           (or (nil? rdef)
               (not (grants/private-kind? rdef))
-              (boolean ((presence/self-visible? eng (router/visibility-of req)) s)))))))
+              (boolean ((presence/self-visible? eng (router/visibility-of req)
+                                                (router/principal-of req))
+                        s)))))))
 
 (defn- presence-registry
   "The engine's running presence registry — 503 on an engine that
