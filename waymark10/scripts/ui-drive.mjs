@@ -2743,17 +2743,25 @@ async function peerWantsStory() {
      east's ask (ticket 7c145838): east's page offers "Ask it to serve
      only these", the tap runs the want door, and west narrows back to
      ticket with no tap on west */
-  const westRow = await k.peerOn(ASK_WEST);
-  const restate = westRow.actions.restate;
-  const rs = restate.safety || {};
-  const rh = {"x-waymark-principal": "colton", "accept": "application/json",
-              "content-type": "application/json"};
-  if (rs.fence && westRow.meta?.etag) rh["If-Match"] = westRow.meta.etag;
-  if (rs.idempotent === false) rh["Idempotency-Key"] = crypto.randomUUID();
-  if (rs.confirm) rh["Waymark-Confirm"] = rs.consequence || restate.display?.description || "";
-  const restated = await fetch(new URL(restate.href, ASK_WEST), {method: "POST", headers: rh,
-    body: JSON.stringify({serve_scope: [{kind: "ticket", actions: []}, {kind: "note", actions: []}]})});
+  const westDoor = async (door, body) => {
+    const row = await k.peerOn(ASK_WEST);
+    const a = row?.actions?.[door];
+    if (!a) return {ok: false, status: 0};
+    const s = a.safety || {};
+    const h = {"x-waymark-principal": "colton", "accept": "application/json",
+               "content-type": "application/json"};
+    if (s.fence && row.meta?.etag) h["If-Match"] = row.meta.etag;
+    if (s.idempotent === false) h["Idempotency-Key"] = crypto.randomUUID();
+    if (s.confirm) h["Waymark-Confirm"] = s.consequence || a.display?.description || "";
+    return fetch(new URL(a.href, ASK_WEST), {method: "POST", headers: h, body: JSON.stringify(body)});
+  };
+  const restated = await westDoor("restate",
+    {serve_scope: [{kind: "ticket", actions: []}, {kind: "note", actions: []}]});
   ok("west's person restates serve_scope to ticket and note", restated.ok);
+  /* a restate wider than the serve grant waits in proposed for an
+     approve (widened_by); west's person approves it */
+  const approved = await westDoor("approve", {});
+  ok("west's person approves the wider serve_scope", approved.ok);
   await k.untilApi(async () => {
     const d = k.published(await k.peerOn(ASK_EAST))?.discovery;
     return !!d && [...(Array.isArray(d.kinds) ? d.kinds : []), ...Object.keys(d.resources || {})]
