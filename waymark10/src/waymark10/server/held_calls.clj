@@ -74,7 +74,8 @@
             ;; the notice_rule walls, split out for size
             [waymark10.server.held-calls.notice-rule-guards
              :refer [ref-named address-path address-names-a-member
-                     at-names-a-datetime fact-names-a-derived-fact]]
+                     at-names-a-datetime fact-names-a-derived-fact
+                     hears-no-kind-of-a-peer]]
             [waymark10.server.invoke :as inv]
             [waymark10.server.listen :as listen]
             [waymark10.server.mcp-client :as mcp-client]
@@ -2226,12 +2227,12 @@
    :create-schema (into [:map] notifier-person-fields)
    :filterable {:state #{:eq :in}}
    :sortable {:fields [:created_at] :default "-created_at"}
-   :create-guards [a-person-tells]
+   :create-guards [a-person-tells hears-no-kind-of-a-peer]
    :actions
    {:restate
     {:from #{:active :paused} :to :same
      :input notifier-restate-input
-     :guards [a-person-tells the-server-is-not-retired]
+     :guards [a-person-tells the-server-is-not-retired hears-no-kind-of-a-peer]
      :edit {:prefill [:name :server :tool :input_template :on :audience :link_base]}
      :safety {:idempotent true :reversible true :confirm false}
      :handler restate-notifier

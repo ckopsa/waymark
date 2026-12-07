@@ -20,6 +20,7 @@
             [waymark10.guards :as g]
             [waymark10.measures :as measures]
             [waymark10.resource :refer [defresource defhandler]]
+            [waymark10.stored-query :as sq]
             [waymark10.types :as t])
   (:import (java.math BigDecimal)))
 
@@ -92,6 +93,24 @@
     (boolean (and (not (str/blank? k)) (not (str/blank? n))
                   (some-> (rdef-of k) :measures (contains? (keyword n)))))))
 
+(defn- peer-kind
+  "The kind of a peer measure token `token` names, `{peer}~{kind}`, or
+  nil for a kind of this engine."
+  [token]
+  (let [k (first (str/split (str token) #"\." 2))]
+    (when (sq/remote? k) k)))
+
+(g/defguard measure-is-not-of-a-peer
+  {:judges [:measure]
+   :reads []
+   :vars [:kind]
+   :explain "{kind} is a kind of a peer, and a measure does not take a kind of a peer in this version: no kind stores measure samples for it."
+   :open "A measure is declared on a kind this engine serves; the peer's own engine measures its kinds (docs/spec-peering.md R-14.35)."}
+  [_row inp _ctx]
+  (if-some [k (peer-kind (:measure inp))]
+    (t/deny {:vars {:kind k}})
+    (t/allow)))
+
 (g/defguard measure-is-declared
   {:judges [:measure]
    :reads [:storage]
@@ -99,7 +118,9 @@
    :open "The declared measures are listed in discover, each by its `<kind>.<name>` token."}
   [_row inp ctx]
   (if-some [rdef-of (:rdef-of ctx)]
-    (if (or (nil? (:measure inp)) (declared-measure? rdef-of (:measure inp)))
+    ;; a peer's kind is measure-is-not-of-a-peer's sentence, not this one's
+    (if (or (nil? (:measure inp)) (peer-kind (:measure inp))
+            (declared-measure? rdef-of (:measure inp)))
       (t/allow)
       (t/deny {:vars {:measure (str (:measure inp))}}))
     ;; no registry in scope (a render probe): advertise optimistically —
@@ -186,7 +207,7 @@
             note-field]
    :filterable {:state #{:eq :in}
                 :measure #{:eq}}
-   :create-guards [a-goal-writer measure-is-declared one-active-goal]
+   :create-guards [a-goal-writer measure-is-not-of-a-peer measure-is-declared one-active-goal]
    :actions
    {:restate {:from #{:active} :to :active
               :input [:map (optional op-field) (optional target-field) note-field]
