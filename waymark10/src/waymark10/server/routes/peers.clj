@@ -182,9 +182,12 @@
   (fn [{{:keys [id]} :path-params :as req}]
     (authenticate! eng req id)
     (peers/seen! eng id (now-of eng))
-    (let [calls (relay-calls/take! id (* 1000 (long (wait-of req))))]
+    ;; R-1.31: the confirm of a rotate this row's answer carried
+    (peers/rotate-confirmed! eng id (query-param req "rotated"))
+    (let [calls (relay-calls/take! id (* 1000 (long (wait-of req))))
+          rotate (peers/rotate-message eng (peers/peer-row eng id))]
       (peers/seen! eng id (now-of eng))
-      (router/json-response 200 {:calls calls}))))
+      (router/json-response 200 (cond-> {:calls calls} rotate (assoc :rotate rotate))))))
 
 (defn- call-post
   "POST /api/-/peers/{id}/calls/{call} — {status, headers, body}, handed

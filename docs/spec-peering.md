@@ -854,9 +854,28 @@ The approval makes the grant. A wider scope sends the row back to
   4. Engine A signs with the new key from then on.
   5. Engine B accepts the old key for 24 hours, then deletes it.
 
-  If engine B is away, engine A keeps the old key and tries again. After
-  7 days, the row records the sentence in `refused`, and a person pairs
-  again. `rotate` needs no step by a person on engine B.
+  The new key waits on the row as pending (its private half in a secret
+  row, as `own_key`'s), and the old key signs until engine B takes it.
+  The rotate message is the same in the two cases; only the way it
+  travels differs:
+  - A row with `url`: engine A sends the `PUT` of step 2. If engine B is
+    away, a sweep sends it again each 5 minutes.
+  - A row with no `url` (engine A cannot dial engine B): the message
+    waits on the row. Engine A puts it in its answer to engine B's next
+    long poll (`GET /api/-/peers/{id}/calls`), as `rotate`:
+    {public_key, nonce, proof, signature}, where `signature` is the old
+    key's over `waymark-rotate\n{public_key}\n{nonce}`. Engine B checks it
+    with the old key, writes the new key as in step 3, and confirms in
+    its next long poll with `rotated={nonce}`.
+
+  When engine B takes the key (the `PUT` answers 2xx, or the confirm
+  arrives), the new key becomes `own_key` and the old one `previous_key`.
+  In the two cases engine B accepts the old key and the new key until
+  then, and for the 24 hours of `previous_peer_key_until` after. After 7
+  days with no answer, the row drops the pending key, keeps the old key,
+  and records the sentence in `refused`; a person pairs again or rotates
+  again. A second `rotate` while one is pending is refused with a
+  sentence. `rotate` needs no step by a person on engine B.
 
 ### 1.6 The setup
 
