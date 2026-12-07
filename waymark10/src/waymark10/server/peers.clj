@@ -308,6 +308,10 @@
 (def ^:private a-person-holds-it
   (op/guard words :a-person-holds-it))
 
+(def ^:private only-the-owner-restates
+  ;; the owner rule of restate, for the doors of the ceiling (R-1.18j)
+  (op/guard words :only-the-owner-restates))
+
 (def ^:private plain-name #"[a-z0-9]+(?:_[a-z0-9]+)*")
 
 (g/defguard a-peer-name-is-plain
@@ -555,7 +559,14 @@
   (let [code (read-code (get-in row [:data :pairing_code]))
         row (cond-> (update row :data #(-> (dissoc % :pairing_code)
                                            (update :audience (fnil identity "owner"))))
-              (maker ctx) (assoc-in [:data :owner] (maker ctx)))]
+              (maker ctx) (assoc-in [:data :owner] (maker ctx))
+              ;; R-1.18i: the ceiling a create carries is its person's; on
+              ;; the replay of a held create, the person whose Allow ran it
+              (seq (get-in row [:data :ask_ceiling]))
+              (update :data assoc
+                      :ceiling_by (or (some-> (get-in row [:data :allowed_by]) str not-empty)
+                                      (maker ctx))
+                      :ceiling_at (str (now-of ctx))))]
     (if-not (:create ctx)
       row
       (let [kp (new-key-pair)
@@ -759,11 +770,46 @@
             (assoc :state :live)))
       row)))
 
+(defn- ceiling-written
+  "Who wrote the ceiling, and when (R-1.18i): the person whose hand
+  makes this move."
+  [row ctx]
+  (update row :data assoc :ceiling_by (maker ctx) :ceiling_at (str (now-of ctx))))
+
+(defn- ceiling-restated
+  "A restate that changes `ask_ceiling` writes `ceiling_by` and
+  `ceiling_at` (R-1.18i). It leaves serve_scope and the serve grant as
+  they are: the ceiling limits the next ask only (R-1.18l)."
+  [before row ctx]
+  (if (= (get-in before [:data :ask_ceiling]) (get-in row [:data :ask_ceiling]))
+    row
+    (ceiling-written row ctx)))
+
 (defn- after-restate
   "The peer's step after its `restate`: the url (R-1.18a), then the
-  wants it sends (R-1.18c), then the ask its owner allowed (R-1.18d)."
+  wants it sends (R-1.18c), then the ceiling (R-1.18i), then the ask its
+  owner allowed (R-1.18d)."
   [before row ctx]
-  (ask-allowed (wants-restated before (url-restated before row ctx)) ctx))
+  (ask-allowed (ceiling-restated before (wants-restated before (url-restated before row ctx)) ctx)
+               ctx))
+
+(defhandler ceiling-opened [row _inp ctx]
+  ;; R-1.18j: each kind of this engine, with each of its actions
+  (ceiling-written (assoc-in row [:data :ask_ceiling_all] true) ctx))
+
+(defhandler ceiling-closed [row _inp ctx]
+  ;; R-1.18j, R-1.18l: back to the list; what was given stays
+  (ceiling-written (assoc-in row [:data :ask_ceiling_all] false) ctx))
+
+(defhandler give-itself [row inp ctx]
+  ;; R-1.18k: an ask within the ceiling a person wrote applies with no
+  ;; tap, and that person is its approver
+  (let [wanted (vec (:serve_scope inp))]
+    (cond-> (update row :data assoc :serve true :serve_scope wanted :widened_by nil
+                    :approved_by (some-> (get-in row [:data :ceiling_by]) str not-empty))
+      (:create ctx)
+      (assoc-in [:data :serve_grant]
+                (op/regrant-to! principal-prefix :serve_grant engine-actor row wanted ctx)))))
 
 (defhandler give-back [row inp ctx]
   ;; R-1.18d: the other engine asked for less; the grant narrows with no tap
@@ -1098,6 +1144,78 @@
     (t/deny)
     (t/allow)))
 
+(g/defguard a-ceiling-reads-only
+  {:judges [:ask_ceiling]
+   :explain "A `*` entry in ask_ceiling names actions. A `*` entry reads every kind and gives no action."
+   :open "Name the kind for an action, or leave the actions of the `*` entry empty."}
+  [row inp _ctx]
+  ;; R-1.18i: the ceiling is judged as serve_scope is
+  (if (some star-with-actions? (restated row inp :ask_ceiling))
+    (t/deny)
+    (t/allow)))
+
+(g/defguard a-ceiling-gives-no-ask
+  {:judges [:ask_ceiling]
+   :explain "ask_ceiling names approval_request create. A peer cannot ask to widen its own serve grant, so no ceiling gives it that door."
+   :open "Take approval_request create out of ask_ceiling."}
+  [row inp _ctx]
+  (if (some gives-an-ask? (restated row inp :ask_ceiling))
+    (t/deny)
+    (t/allow)))
+
+(g/defguard a-ceiling-names-real-kinds
+  {:judges [:ask_ceiling]
+   :reads [:services]
+   :vars [:kind]
+   :explain "ask_ceiling names {kind}, and this engine has no such kind or action to serve."
+   :open "Name a kind of this engine, with actions it has."}
+  [row inp ctx]
+  (if-some [names-of (:action-names ctx)]
+    (if-some [bad (some (fn [e]
+                          (let [k (some-> (:kind e) name)]
+                            (when (not= "*" k)
+                              (if-some [known (names-of k)]
+                                (let [known (set (map name known))]
+                                  (some #(when-not (known (name %)) (str k " " (name %))) (:actions e)))
+                                k))))
+                        (restated row inp :ask_ceiling))]
+      (t/deny {:vars {:kind bad}})
+      (t/allow))
+    (t/allow)))
+
+(defn within-ceiling?
+  "Is each entry of `asked` within the ceiling that a person on this
+  engine wrote on peer `row` (R-1.18i)? Each kind, with each of its
+  actions, while `ask_ceiling_all` is on; nothing without the person who
+  wrote it."
+  [row asked]
+  (let [d (:data row)]
+    (boolean
+     (and (seq asked)
+          (some-> (:ceiling_by d) str not-empty)
+          (or (true? (:ask_ceiling_all d))
+              (and (seq (:ask_ceiling d))
+                   (nil? (op/scope-beyond asked [(vec (:ask_ceiling d))]))))))))
+
+(g/defguard an-ask-within-the-ceiling
+  {:judges [:serve_scope]
+   :explain "The other engine's ask is not within the ceiling a person on this engine wrote for this peer, or that person does not hold it; it waits for the owner's tap."
+   :open "A person on this engine widens ask_ceiling with restate, or opens the ceiling; else the owner allows the held ask."}
+  [row inp ctx]
+  ;; R-1.18k: the ceiling is the person's approve, given before, and
+  ;; bounded as that person's own approve is (R-10.8)
+  (let [wanted (vec (:serve_scope inp))
+        by (some-> (get-in row [:data :ceiling_by]) str not-empty)]
+    (if (and by
+             (within-ceiling? row wanted)
+             (not-any? star-with-actions? wanted)
+             (not-any? gives-an-ask? wanted)
+             (if (= "engine" (some-> (get-in row [:data :audience]) name))
+               (op/manager-person? by ctx)
+               (op/within-the-person? (assoc-in row [:data :serve_scope] wanted) :serve_scope by ctx)))
+      (t/allow)
+      (t/deny))))
+
 (defn narrowing-for
   "The narrowing of peer `row` that names the local caller `pc` (R-14.32):
   the one whose `caller` is its principal, else the one whose `caller`
@@ -1143,6 +1261,10 @@
     [:maybe [:vector [:map {:closed true}
                       [:kind [:string {:min 1 :max 100}]]
                       [:actions {:optional true} [:maybe [:vector [:string {:min 1 :max 100}]]]]]]]]
+   [:ask_ceiling {:optional true
+                  :x-display {:label "What it may give itself"
+                              :help "An ask from this engine within this list applies with no tap here. A narrower list does not take back what it holds."}}
+    [:maybe grants/scope-schema]]
    [:audience {:optional true
                :x-display {:label "Who uses it"
                            :help "owner: its owner and those acting for them. engine: every member, as an administrator approves."
@@ -1275,6 +1397,16 @@
                    [:maybe [:string {:max 100}]])
    (engine-written :ask_refused "Its refused ask" "The hash of the last ask a person refused: the same ask again makes no new held call (R-1.18e)."
                    [:maybe [:string {:max 100}]])
+   (engine-written :ask_ceiling_all "It may give itself anything" "On after open_ceiling: an ask from this engine for any kind of this one, with any of its actions, applies with no tap here, until close_ceiling (R-1.18j)."
+                   [:maybe :boolean])
+   [:ceiling_by {:optional true
+                 :x-ref {:principal true}
+                 :x-display {:raw true
+                             :label "Ceiling written by"
+                             :spelled-by-hand "The person who last wrote the ceiling, by create, restate, open_ceiling or close_ceiling; never typed."}}
+    [:maybe [:string {:max 128}]]]
+   (engine-written :ceiling_at "Ceiling written" "When the ceiling was last written (R-1.18i)."
+                   [:maybe :waymark/instant])
    [:refused {:optional true
               :x-display {:widget "prose"
                           :label "What was refused"
@@ -1358,18 +1490,20 @@
    :outside-principal
    {:prefix principal-prefix
     :scope {:field :serve_scope :author :person}
-    :restates [:narrowings :url :mount :wants]
+    :restates [:narrowings :url :mount :wants :ask_ceiling]
     :after-restate after-restate
     :grant :serve_grant
     :when :serve
     :decider :owner-bounded
     :manager-doors true
     :guards {:create {:before [a-peer-name-is-plain a-peer-url-is-https a-pairing-code-is-current
-                               a-star-entry-reads-only wants-needs-mount]
+                               a-star-entry-reads-only wants-needs-mount
+                               a-ceiling-reads-only a-ceiling-gives-no-ask a-ceiling-names-real-kinds]
                       :after [peer-name-is-free peer-limit-for-the-member peer-limit-for-the-engine
                               a-serve-scope-gives-no-ask]}
              :restate {:before [a-peer-url-is-https a-star-entry-reads-only a-star-narrowing-reads-only
-                                wants-needs-mount]
+                                wants-needs-mount a-ceiling-reads-only a-ceiling-gives-no-ask
+                                a-ceiling-names-real-kinds]
                        :after [peer-name-is-free peer-limit-for-the-engine narrowings-within-serve-scope
                                a-serve-scope-gives-no-ask]}}
     :shown approve-shown
@@ -1469,6 +1603,36 @@
               :one-way "The pending key is dropped; the old key still signs."}
      :handler lapse-the-rotate
      :display {:label "Rotate lapsed"}}
+
+    :open_ceiling
+    {:from #{:proposed :live :paused} :to :same
+     :guards [a-person-holds-it only-the-owner-restates]
+     :safety {:idempotent true :reversible true :confirm true
+              :consequence "This peer can give itself any access to the rows of this engine, with no tap here."}
+     :handler ceiling-opened
+     :display {:label "Open the ceiling" :order 10
+               :description "An ask from the other engine for any kind of this one applies with no tap here"}}
+
+    :close_ceiling
+    {:from #{:proposed :live :paused} :to :same
+     :guards [a-person-holds-it only-the-owner-restates]
+     :safety {:idempotent true :reversible true :confirm false}
+     :handler ceiling-closed
+     :display {:label "Close the ceiling" :order 11
+               :description "Only an ask within What it may give itself applies with no tap; what it holds stays"}}
+
+    :give_itself
+    {:from #{:live :paused} :to :same
+     :input [:map [:serve_scope grants/scope-schema]]
+     :waives #{:edit-shape}
+     :guards [the-engine-writes-the-pairing an-ask-within-the-ceiling]
+     :touches [{:kind :grant :action :create}
+               {:kind :grant :action :accept}
+               {:kind :grant :action :revoke}]
+     :safety {:idempotent true :reversible false :confirm false
+              :one-way "The other engine gave itself this scope under the ceiling a person here wrote; the owner restates serve_scope to take it back."}
+     :handler give-itself
+     :display {:label "Gave itself"}}
 
     :give_back
     {:from #{:live :paused} :to :same

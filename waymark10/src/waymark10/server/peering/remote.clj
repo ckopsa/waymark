@@ -140,6 +140,16 @@
                       (seq tokens) (assoc-in [:doors :ask :powers] tokens))
          :powers powers}))))
 
+(defn- ceiling-of
+  "The ceiling of peer `row`, as its publication carries it (R-1.18l):
+  \"all\", \"none\", or the list."
+  [row]
+  (let [d (:data row)]
+    (cond
+      (true? (:ask_ceiling_all d)) "all"
+      (seq (:ask_ceiling d)) (asks/entries (:ask_ceiling d))
+      :else "none")))
+
 (defn publication
   "What peer `row` may read here, as R-4.1 shapes it; nil when it serves
   nothing and holds no ask. When the row has `serve` on, or holds an
@@ -149,7 +159,9 @@
   ;; `serve` counts only once the row is live: a proposed row's serve part
   ;; waits for the approve and publishes nothing (R-10.9)
   (let [asking (when (or (serving? row) (asked? row))
-                 (cond-> {:ask (ask-vocabulary eng)}
+                 (cond-> {:ask (ask-vocabulary eng)
+                          ;; the ceiling a person here wrote (R-1.18l)
+                          :ceiling (ceiling-of row)}
                    (asked? row) (merge (some->> (asks/published-state eng row)
                                                 (hash-map :wants)))))
         pub (or (served eng row)
