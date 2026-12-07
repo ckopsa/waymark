@@ -469,6 +469,33 @@
   [data]
   (dissoc data :pairing_code))
 
+(defn- star-with-actions?
+  "Is this a `*` scope entry that names actions? A `*` entry reads every
+  kind and gives no action (R-1.18)."
+  [e]
+  (and (= "*" (some-> (:kind e) name))
+       (boolean (seq (:actions e)))))
+
+(defn- acts-on-every-kind?
+  "Does this serve scope, or one of these narrowings, hold a `*` entry
+  with actions?"
+  [serve-scope narrowings]
+  (boolean (or (some star-with-actions? serve-scope)
+               (some #(some star-with-actions? (:scope %)) narrowings))))
+
+(def ^:private star-reads-only
+  "A `*` entry in serve_scope or in a narrowing names actions, and it gives read only: it reads every kind and gives no action. Name the kind for an action, with restate.")
+
+(defn- migrate-data
+  "The peer kind's :data-migrate: drop a standing code, and a row whose
+  serve scope or narrowing holds a `*` entry with actions, made before
+  R-1.18 refused it, says in `refused` that it gives read only. The
+  grant reads a `*` entry as read only at judgment. Idempotent."
+  [data]
+  (cond-> (drop-standing-code data)
+    (acts-on-every-kind? (:serve_scope data) (:narrowings data))
+    (assoc :refused star-reads-only)))
+
 (defn- url-of
   "The row's url, trimmed, or nil."
   [row]
@@ -916,6 +943,26 @@
     (t/deny)
     (t/allow)))
 
+(g/defguard a-star-entry-reads-only
+  {:judges [:serve_scope]
+   :explain "A `*` entry in serve_scope names actions. A `*` entry reads every kind and gives no action."
+   :open "Name the kind for an action, or leave the actions of the `*` entry empty."}
+  [row inp _ctx]
+  ;; R-1.18: strict, as the help of a scope entry says
+  (if (acts-on-every-kind? (restated row inp :serve_scope) nil)
+    (t/deny)
+    (t/allow)))
+
+(g/defguard a-star-narrowing-reads-only
+  {:judges [:narrowings]
+   :explain "A `*` entry in a narrowing names actions. A `*` entry reads every kind and gives no action."
+   :open "Name the kind for an action, or leave the actions of the `*` entry empty."}
+  [row inp _ctx]
+  ;; R-1.18: a narrowing is written only by restate
+  (if (acts-on-every-kind? nil (restated row inp :narrowings))
+    (t/deny)
+    (t/allow)))
+
 (defn narrowing-for
   "The narrowing of peer `row` that names the local caller `pc` (R-14.32):
   the one whose `caller` is its principal, else the one whose `caller`
@@ -1137,7 +1184,8 @@
    :read-rule reads-row?
    :on-create born
    ;; a code kept raw from before it was shown one time is dropped at start
-   :data-migrate drop-standing-code
+   ;; and a `*` entry with actions says in `refused` that it reads only
+   :data-migrate migrate-data
    ;; the states, approve, pause, resume, restate, retire, the five
    ;; engine-written fields, the create walls and the birth step
    ;; (docs/spec-peering.md R-1.23c)
@@ -1150,10 +1198,11 @@
     :when :serve
     :decider :owner-bounded
     :manager-doors true
-    :guards {:create {:before [a-peer-name-is-plain a-peer-url-is-https a-pairing-code-is-current]
+    :guards {:create {:before [a-peer-name-is-plain a-peer-url-is-https a-pairing-code-is-current
+                               a-star-entry-reads-only]
                       :after [peer-name-is-free peer-limit-for-the-member peer-limit-for-the-engine
                               a-serve-scope-gives-no-ask]}
-             :restate {:before [a-peer-url-is-https]
+             :restate {:before [a-peer-url-is-https a-star-entry-reads-only a-star-narrowing-reads-only]
                        :after [peer-name-is-free peer-limit-for-the-engine narrowings-within-serve-scope
                                a-serve-scope-gives-no-ask]}}
     :shown approve-shown

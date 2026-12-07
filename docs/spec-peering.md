@@ -549,6 +549,16 @@ The approval makes the grant. A wider scope sends the row back to
   (R-1.25), and the guard `a-serve-scope-gives-no-ask` refuses a
   `create` or a `restate` whose `serve_scope` names `approval_request`
   with the action `create`. A peer has no use for it.
+  A `*` entry in `serve_scope` or in a narrowing gives read only, as
+  the help of a scope entry says: the guard `a-star-entry-reads-only`
+  refuses a `create` or a `restate` whose `serve_scope` holds, and
+  `a-star-narrowing-reads-only` a `restate` whose narrowing holds, an
+  entry with `kind: "*"` and actions that are not empty, and
+  says to name the kind for an action. A serve grant made before this
+  rule from such an entry is read as read only for the `*` entry; at
+  start the engine writes that sentence in `refused` of the peer row.
+  `a-peer-asks-for-nothing` stays as the second wall. The same wall
+  for an `integration:<id>` principal is not part of this rule.
 - **R-1.18a** *A peer's `url` and `mount` after the create.* A mistake
   at the create does not cost a retire and a new pairing: `restate` of
   a peer also takes `url` and `mount` (`:restates`), and is a person's
