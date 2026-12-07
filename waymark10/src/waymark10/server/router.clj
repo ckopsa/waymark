@@ -961,7 +961,8 @@
         ;; no parameter but its own, and refusing the ones it cannot
         ;; honor is the collection grammar's own posture
         (as-of-response (history/collection-as-of eng rdef instant params
-                                                  (visibility-of req))
+                                                  (visibility-of req)
+                                                  (principal-of req))
                         instant)
         (let [rows (rows-of params)
               env (collections/envelope eng rdef (dissoc params "rows")
@@ -1696,7 +1697,8 @@
                                    (fn [where limit]
                                      (doto (collections/where-ids
                                             eng rdef (keyword action) where
-                                            (visibility-of req) limit)
+                                            (visibility-of req)
+                                            (principal-of req) limit)
                                        on-each!))
                                    :on-item
                                    #(count-committed! eng req (:kind rdef) %)

@@ -591,7 +591,7 @@
   (the call names its rows; the kind's default view is not its choice)
   and judged by `grants/check-query!`. More than `limit` matches is a
   422 on `where`, and nothing runs."
-  [eng rdef action-name where vis limit]
+  [eng rdef action-name where vis principal limit]
   (let [params (into {} (map (fn [[k v]] [(name k) v])) where)
         _ (when-some [bad (seq (remove (comp string? val) params))]
             (throw (p/schema-invalid
@@ -611,6 +611,10 @@
         conds (if-some [fconds (when (and vis (:conds-of vis))
                                  ((:conds-of vis) (:kind rdef)))]
                 (into conds fconds)
+                conds)
+        ;; the kind's read rule, as the collection carries it
+        conds (if-some [c (read-rule/id-cond eng rdef principal)]
+                (conj conds c)
                 conds)
         st (:storage eng)
         rows (store/with-tx st

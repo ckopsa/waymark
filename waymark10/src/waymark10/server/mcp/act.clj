@@ -1103,7 +1103,8 @@
                               (when-some [v (some-> (get args k) str str/trim not-empty)]
                                 [k v])))
                       in-flight/filter-keys)
-        doc (in-flight/read-all eng vis (in-flight/with-me eng principal filters))]
+        doc (in-flight/read-all eng vis (in-flight/with-me eng principal filters)
+                                principal)]
     (value-result (if (or (:kind filters)
                           (str/starts-with? (str (:id principal)) "peer:"))
                     doc

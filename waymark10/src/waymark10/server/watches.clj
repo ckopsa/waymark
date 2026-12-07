@@ -44,6 +44,7 @@
             [waymark10.server.members.setup-cards :as setup-cards]
             [waymark10.server.oidc :as oidc]
             [waymark10.server.peering.owner :as owner]
+            [waymark10.server.read-rule :as read-rule]
             [waymark10.server.render :as render]
             [waymark10.server.seats.fields :as seat-fields]
             [waymark10.server.seats.inbox :as inbox]
@@ -565,7 +566,7 @@
 
 (defn- matches
   "Every row one cue of one watch holds, as items."
-  [eng rs vis watch cue entries]
+  [eng rs vis principal watch cue entries]
   (let [ck (str (:kind cue))
         states (seq (:states cue))]
     (if states
@@ -579,7 +580,9 @@
               by-id (into {} (map (juxt :id identity)) entries)]
           (for [raw raws
                 :let [row (inv/decode-row rdef raw)]
-                :when (and (admits? vis k (:id row)) (fits? vis k cue row))]
+                :when (and (admits? vis k (:id row))
+                           (read-rule/readable? eng rdef principal row)
+                           (fits? vis k cue row))]
             (item eng rdef row (get by-id (str (:id row))) watch cue vis))))
       (for [e entries
             :when (or (= any-kind ck) (= ck (:kind e)))
@@ -748,7 +751,8 @@
         remote (remote-answers eng vis principal watches)
         entries (when (seq watches)
                   (into [] (mapcat :rows)
-                        (:groups (in-flight/read-all eng vis {:holder token}))))
+                        (:groups (in-flight/read-all eng vis {:holder token}
+                                                     principal))))
         found (reduce (fn [acc it]
                         (let [key [(:kind it) (:id it)]]
                           (if (contains? (:seen acc) key)
@@ -759,7 +763,7 @@
                             [ci cue] (map-indexed vector (get-in w [:data :cues]))
                             it (if-some [f (get remote [wi ci])]
                                  (remote-items w cue @f)
-                                 (matches eng rs vis w cue entries))]
+                                 (matches eng rs vis principal w cue entries))]
                         (assoc it :rank [wi ci (:rank it)])))
         marks (into #{}
                     (comp (mapcat #(get-in % [:data :dismissed]))

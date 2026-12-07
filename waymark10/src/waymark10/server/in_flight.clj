@@ -58,6 +58,7 @@
             [waymark10.server.invoke :as inv]
             [waymark10.server.live-cracks :as live-cracks]
             [waymark10.server.members :as members]
+            [waymark10.server.read-rule :as read-rule]
             [waymark10.server.render :as render]
             [waymark10.server.store :as store]
             [waymark10.server.waiting-on :as waiting-on])
@@ -276,8 +277,10 @@
   "The in-flight document as one caller reads it. `vis` nil is a person
   unscoped; otherwise a kind the grant does not admit is not read and a
   row it does not admit is not answered. `filters` is {:domain :repo
-  :kind :holder} → string."
-  [eng vis filters]
+  :kind :holder} → string. A row a kind's read rule hides from
+  `principal` is not answered either."
+  ([eng vis filters] (read-all eng vis filters nil))
+  ([eng vis filters principal]
   (let [started (System/nanoTime)
         st (:storage eng)
         resources (inv/resources eng)
@@ -313,9 +316,10 @@
                                 :total (store/count-matching
                                         st tx k [{:target :state :op := :value state}])})}))]))
         admits? (fn [rdef row]
-                  (or (nil? vis)
-                      (boolean (some-> (:whole-kind? vis) (apply [(:kind rdef)])))
-                      (boolean ((:row? vis) (:kind rdef) (str (:id row))))))
+                  (and (read-rule/readable? eng rdef principal row)
+                       (or (nil? vis)
+                           (boolean (some-> (:whole-kind? vis) (apply [(:kind rdef)])))
+                           (boolean ((:row? vis) (:kind rdef) (str (:id row)))))))
         rows (vec (for [{:keys [rdef raws]} pages
                         raw raws
                         :let [row (inv/decode-row rdef raw)]
@@ -347,4 +351,4 @@
                    :truncated (boolean (seq capped))
                    :at (str (inst now))
                    :took_ms (quot (- (System/nanoTime) started) 1000000))
-      (seq capped) (assoc :capped capped))))
+      (seq capped) (assoc :capped capped)))))

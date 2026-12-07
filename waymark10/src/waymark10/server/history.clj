@@ -69,6 +69,7 @@
             [waymark10.server.definitions :as definitions]
             [waymark10.server.invoke :as inv]
             [waymark10.server.problems :as p]
+            [waymark10.server.read-rule :as read-rule]
             [waymark10.server.store :as store]
             [waymark10.summary :as summary])
   (:import (java.time Instant OffsetDateTime)
@@ -563,7 +564,7 @@
   and `data` as of a past instant is exactly what the log does not
   carry; a filter answered against today's rows would name a set
   nobody could describe."
-  [eng rdef instant params visibility]
+  [eng rdef instant params visibility principal]
   (let [extra (sort (keys (dissoc params "as-of")))]
     (when (seq extra)
       (throw (p/schema-invalid
@@ -574,6 +575,8 @@
                     extra))))
     (let [st (:storage eng)
           row? (:row? visibility)
+          ;; the kind's read rule hides a row whatever the visibility
+          shown? (read-rule/shown-fn eng principal)
           rows (store/with-tx st
                  (fn [tx]
                    (store/transitions st tx {:kind (:kind rdef)}
@@ -594,8 +597,9 @@
                                       :actor (select-keys (:actor t)
                                                           [:type :id :display
                                                            :grant :model])})))
-                            (filter (fn [i] (or (nil? row?)
-                                                (row? (:kind rdef) (:id i))))))
+                            (filter (fn [i] (and (shown? (:kind rdef) (:id i))
+                                                 (or (nil? row?)
+                                                     (row? (:kind rdef) (:id i)))))))
                       (sort-by key (group-by :resource-id in-window)))]
       {:waymark "10"
        :kind "as_of_collection"
