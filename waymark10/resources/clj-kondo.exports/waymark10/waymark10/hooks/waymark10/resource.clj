@@ -25,7 +25,7 @@
     :purpose
     :on-create :mirror :at-rest-migrate :data-migrate :on-rehearse :remote-refs
     :retain :keep :on-event :on-fact
-    :decision :process :outside-principal :own-surface :no-own-surface :answered-at-a-door
+    :decision :process :outside-principal :own-surface :no-own-surface :read-rule :answered-at-a-door
     :waits :left-by :reached-by :expected-age :default-expected-age :decided :holder-field
     :owner-card :holder-of
     :row-domain

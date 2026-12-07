@@ -64,6 +64,7 @@
             [waymark10.server.grants :as grants]
             [waymark10.server.invoke :as inv]
             [waymark10.server.problems :as p]
+            [waymark10.server.read-rule :as read-rule]
             [waymark10.server.render :as render]
             [waymark10.server.store :as store]
             [waymark10.server.store.memory :as memory])
@@ -1032,6 +1033,11 @@
         conds (if-some [fconds (when (and vis (:conds-of vis))
                                  ((:conds-of vis) (:kind rdef)))]
                 (into conds fconds)
+                conds)
+        ;; the kind's own read rule (ticket 59a3ff4e) narrows whatever
+        ;; the visibility, nil included — page, total and facets alike
+        conds (if-some [c (read-rule/id-cond eng rdef (:principal ctx-opts))]
+                (conj conds c)
                 conds)
         conds (if (seq asked)
                 (let [st (:storage eng)]
