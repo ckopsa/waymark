@@ -1,6 +1,8 @@
 (ns waymark10.server.routes.peers
   "The routes a peer stands on (docs/spec-peering.md § 1.5, § 2, piece 3):
 
+      POST /api/-/peers/greet         a hello, pairing by address (R-1.30a)
+      POST /api/-/peers/proof         the proof a greeted engine asks for (R-1.30a)
       POST /api/-/peers/{id}/pair     the other engine's key, for this row's code
       GET  /api/-/peers/{id}/hello    the check, proved
       PUT  /api/-/peers/{id}/key      the other engine's new key, after a rotate
@@ -33,6 +35,7 @@
             [waymark10.server.outside-principal :as op]
             [waymark10.server.peer-calls :as peer-calls]
             [waymark10.server.peer-surface :as peer-surface]
+            [waymark10.server.peering.address :as address]
             [waymark10.server.peering.events :as peer-events]
             [waymark10.server.peering.owner :as owner]
             [waymark10.server.peering.remote :as remote]
@@ -127,6 +130,33 @@
                        (string? (:peer doc)) (assoc :remote_id (:peer doc)))
                      {:principal peers/engine-actor})
         (router/json-response 200 {:peer (get-in row [:data :name]) :paired true})))))
+
+;; ── pairing by address (R-1.30a, R-1.30b) ───────────────────────────────
+
+(defn- counted!
+  "Count one call to `greet` or `proof`; above the limits, the 429."
+  [eng req]
+  (when-not (address/take-call? eng (:remote-addr req) (now-of eng))
+    (throw (p/problem :too-many-calls 429 "Too many calls"
+                      {:detail (str "This engine takes " address/per-source
+                                    " pairing calls a minute from one address and " address/per-engine
+                                    " in all; try again in a minute.")}))))
+
+(defn- greet-post
+  "POST /api/-/peers/greet — a hello, with no credential (R-1.30a): the
+  signed answer of the one row that expected it, or the one refusal."
+  [eng]
+  (fn [req]
+    (counted! eng req)
+    (router/json-response 200 (address/greeted eng (json-of (relay-routes/body-of req)) (now-of eng)))))
+
+(defn- proof-post
+  "POST /api/-/peers/proof — the proof a greeted engine asks this one
+  for, at the url its own person wrote (R-1.30a step 3)."
+  [eng]
+  (fn [req]
+    (counted! eng req)
+    (router/json-response 200 (address/proved eng (json-of (relay-routes/body-of req)) (now-of eng)))))
 
 (defn- key-put
   "PUT /api/-/peers/{id}/key — {public_key, nonce, proof}: the other
@@ -366,7 +396,9 @@
   "The peer's routes, for the module's `:static` bucket."
   [eng]
   {:module :peers
-   :static [["/api/-/peers/:id/pair" {:post (pair-post eng)}]
+   :static [["/api/-/peers/greet" {:post (greet-post eng)}]
+            ["/api/-/peers/proof" {:post (proof-post eng)}]
+            ["/api/-/peers/:id/pair" {:post (pair-post eng)}]
             ["/api/-/peers/:id/hello" {:get (hello-get eng)}]
             ["/api/-/peers/:id/key" {:put (key-put eng)}]
             ["/api/-/peers/:id/surface" {:put (surface-put eng)}]

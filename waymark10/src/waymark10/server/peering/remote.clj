@@ -43,6 +43,7 @@
             [waymark10.server.mcp-servers :as servers]
             [waymark10.server.outside-principal :as op]
             [waymark10.server.peer-calls :as peer-calls]
+            [waymark10.server.peering.address :as address]
             [waymark10.server.peer-surface :as surface]
             [waymark10.server.peering.events :as events]
             [waymark10.server.peers :as peers]
@@ -548,7 +549,8 @@
     nil))
 
 (defn start!
-  "The reckoning and the dialers, at boot and each minute after, and the
+  "The reckoning, the hellos of the rows that pair by address
+  (peering/address), and the dialers, at boot and each minute after, and the
   listen set's reckoner on `dispatcher` → {:executor :listener} (the
   :peers module's hook). stop! ends them."
   [eng dispatcher]
@@ -557,6 +559,7 @@
               (newThread [_ r] (doto (Thread. ^Runnable r "peer-surface") (.setDaemon true)))))]
     (.scheduleWithFixedDelay ex ^Runnable (fn []
                                             (try (tick! eng) (catch Throwable _ nil))
+                                            (try (address/greet-each! eng) (catch Throwable _ nil))
                                             (try (dial-each! eng #(.isShutdown ex)) (catch Throwable _ nil))
                                             (try (events-each! eng #(.isShutdown ex)) (catch Throwable _ nil)))
                              0 60 TimeUnit/SECONDS)
