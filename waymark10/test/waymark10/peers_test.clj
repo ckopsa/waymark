@@ -11,6 +11,7 @@
             [waymark10.server.history :as history]
             [waymark10.server.invoke :as inv]
             [waymark10.server.members :as members]
+            [waymark10.server.peering.remote :as remote]
             [waymark10.server.peers :as peers]
             [waymark10.server.roles :as roles]
             [waymark10.server.secrets :as secrets]
@@ -19,7 +20,7 @@
             [waymark10.test.db]
             [waymark10.types :as t]
             [waymark10.wire :as wire])
-  (:import (java.time Instant)))
+  (:import (java.time Duration Instant)))
 
 (def ^:private colton (t/principal {:id "colton" :display "Colton"}))
 
@@ -30,12 +31,15 @@
 (def ^:private counter (atom 0))
 
 (defn- engine-at
-  "A fresh engine, reachable from the other at its own url."
-  [_label]
-  (let [url (str "http://localhost:" (+ 7100 (swap! counter inc)))
-        eng (engine/engine {:storage (memory/storage) :resources []})]
-    (swap! peers/handlers assoc url (engine/handler eng))
-    {:eng eng :url url}))
+  "A fresh engine, reachable from the other at its own url, on `clock`
+  when one is given."
+  ([label] (engine-at label nil))
+  ([_label clock]
+   (let [url (str "http://localhost:" (+ 7100 (swap! counter inc)))
+         eng (engine/engine (cond-> {:storage (memory/storage) :resources []}
+                              clock (assoc :now-fn #(deref clock))))]
+     (swap! peers/handlers assoc url (engine/handler eng))
+     {:eng eng :url url})))
 
 (defn- holding!
   "Give `p` a live grant of `scope` on `eng`: the owner's bound (R-10.8)."
@@ -62,9 +66,11 @@
   (let [b (:body resp)] (if (string? b) b (slurp b))))
 
 (defn- paired-pair
-  "The two steps of R-1.32. → {:hosted :laptop :hid :lid :code}."
-  []
-  (let [{hosted :eng hosted-url :url} (engine-at "hosted")
+  "The two steps of R-1.32, the hosted engine on `clock` when one is
+  given. → {:hosted :laptop :hid :lid :code}."
+  ([] (paired-pair nil))
+  ([clock]
+  (let [{hosted :eng hosted-url :url} (engine-at "hosted" clock)
         {laptop :eng} (engine-at "laptop")
         ;; 1. the hosted engine mounts the laptop, and answers a code
         h (shown (inv/create! hosted :peer {:name "laptop" :mount true :serve false}
@@ -77,7 +83,7 @@
                                            :mount false :serve true :serve_scope scope}
                              {:principal colton}))]
     {:hosted hosted :laptop laptop :hosted-url hosted-url
-     :hid (str (:id h)) :lid (str (:id l)) :code code :h h :l l}))
+     :hid (str (:id h)) :lid (str (:id l)) :code code :h h :l l})))
 
 (deftest two-engines-pair-in-two-steps
   (let [{:keys [hosted laptop hid lid code h l]} (paired-pair)]
@@ -208,6 +214,91 @@
     (testing "the new key signs"
       (is (= 200 (:status (peers/hello! laptop lid)))))))
 
+(defn- rotate! [eng id n]
+  (inv/invoke! eng :peer id :rotate {} {:principal colton :idempotency-key (str "rotate/" n "/" id)}))
+
+(deftest a-rotate-waits-while-the-other-engine-is-away
+  (let [{:keys [hosted laptop hid lid hosted-url]} (paired-pair)
+        _ (inv/invoke! laptop :peer lid :approve {} {:principal colton})
+        old (get-in (row-of laptop lid) [:data :own_public_key])
+        h (get @peers/handlers hosted-url)]
+    (swap! peers/handlers dissoc hosted-url)
+    (rotate! laptop lid 1)
+    (testing "the row keeps the old key, with the new one pending (R-1.31)"
+      (let [d (:data (row-of laptop lid))]
+        (is (= old (:own_public_key d)))
+        (is (string? (:pending_public_key d)))
+        (is (nil? (:refused d)))))
+    (testing "a second rotate while one is pending is refused"
+      (is (some? (refusal #(rotate! laptop lid 2)))))
+    (swap! peers/handlers assoc hosted-url h)
+    (testing "the old key still signs"
+      (is (= 200 (:status (peers/hello! laptop lid)))))
+    (testing "the sweep completes the rotate once the other engine is back"
+      (peers/sweep-rotates! laptop)
+      (let [l (row-of laptop lid) hr (row-of hosted hid)]
+        (is (not= old (get-in l [:data :own_public_key])))
+        (is (nil? (get-in l [:data :pending_key])))
+        (is (= (get-in l [:data :own_public_key]) (get-in hr [:data :peer_public_key])))
+        (is (= old (get-in hr [:data :previous_peer_key]))))
+      (is (= 200 (:status (peers/hello! laptop lid)))))))
+
+(deftest a-rotate-with-no-url-rides-the-long-poll
+  (let [{:keys [hosted laptop hid lid]} (paired-pair)
+        _ (inv/invoke! laptop :peer lid :approve {} {:principal colton})
+        old (get-in (row-of hosted hid) [:data :own_public_key])]
+    (rotate! hosted hid 1)
+    (let [d (:data (row-of hosted hid))]
+      (is (= old (:own_public_key d)) "the message waits on the row")
+      (is (string? (:pending_public_key d))))
+    (testing "the other engine's next long poll takes the new key"
+      (is (= 200 (:status (remote/poll-once! laptop lid 0))))
+      (is (= (get-in (row-of hosted hid) [:data :pending_public_key])
+             (get-in (row-of laptop lid) [:data :peer_public_key])))
+      (is (= old (get-in (row-of laptop lid) [:data :previous_peer_key]))))
+    (testing "and its next request confirms it"
+      (is (= 200 (:status (remote/poll-once! laptop lid 0))))
+      (let [d (:data (row-of hosted hid))]
+        (is (not= old (:own_public_key d)))
+        (is (nil? (:pending_key d)))
+        (is (some? (:previous_key d)))
+        (is (= (:own_public_key d) (get-in (row-of laptop lid) [:data :peer_public_key])))))))
+
+(deftest a-rotate-message-with-a-bad-signature-is-refused
+  (let [{:keys [laptop lid]} (paired-pair)
+        held (get-in (row-of laptop lid) [:data :peer_public_key])
+        kp (peers/new-key-pair)
+        pk (peers/raw-public kp)
+        n "a-nonce"
+        wrong (.getPrivate (peers/new-key-pair))]
+    (is (nil? (peers/take-rotate! laptop lid {:public_key pk :nonce n
+                                              :proof (peers/sign (.getPrivate kp) n)
+                                              :signature (peers/sign wrong (peers/rotate-signed pk n))})))
+    (is (= held (get-in (row-of laptop lid) [:data :peer_public_key])) "the stored key does not change")))
+
+(deftest a-rotate-lapses-after-7-days
+  (let [clock (atom (Instant/now))
+        {:keys [hosted laptop hid lid]} (paired-pair clock)
+        _ (inv/invoke! laptop :peer lid :approve {} {:principal colton})
+        old (get-in (row-of hosted hid) [:data :own_public_key])]
+    (rotate! hosted hid 1)
+    (testing "within 7 days the sweep leaves it pending"
+      (swap! clock #(.plus ^Instant % (Duration/ofDays 6)))
+      (peers/sweep-rotates! hosted)
+      (is (string? (get-in (row-of hosted hid) [:data :pending_public_key]))))
+    (testing "after 7 days the row says so in refused, and keeps the old key"
+      (swap! clock #(.plus ^Instant % (Duration/ofDays 2)))
+      (peers/sweep-rotates! hosted)
+      (let [d (:data (row-of hosted hid))]
+        (is (nil? (:pending_key d)))
+        (is (str/includes? (str (:refused d)) "7 days"))
+        (is (= old (:own_public_key d)))
+        (is (nil? (peers/rotate-message hosted (row-of hosted hid))) "no poll carries it")
+        (is (= old (get-in (row-of laptop lid) [:data :peer_public_key])) "the two sides still agree on the old key")))
+    (testing "and a person may rotate again"
+      (rotate! hosted hid 2)
+      (is (string? (get-in (row-of hosted hid) [:data :pending_public_key]))))))
+
 (deftest a-bad-signature-answers-401
   (let [{:keys [laptop lid hid hosted-url]} (paired-pair)
         k (.getPrivate (peers/new-key-pair))]
@@ -307,6 +398,19 @@
       (inv/invoke! eng :peer id :retire {} {:principal colton})
       (is (= "retired" (state-of eng id)))
       (is (= "laptop" (get-in (:row (domain!)) [:data :name]))))))
+
+(deftest a-name-of-a-domain-is-refused-with-the-domain
+  (let [eng (solo)]
+    (inv/create! eng :domain {:name "garden"
+                              :charter "The yard's work."
+                              :budget_usd_per_week 10M}
+                 {:principal colton})
+    (testing "a peer named as an active domain is refused, and the sentence names the domain"
+      (let [r (refusal #(peer! eng colton "garden"))]
+        (is (= "a-peer-name-is-plain" (refused-by r)))
+        (is (re-find #"the domain garden" (pr-str r)))))
+    (testing "a peer with a free name is accepted"
+      (is (some? (peer! eng colton "greenhouse"))))))
 
 (defn- managed
   "An engine whose factory domain Olive owns, where Mara holds
