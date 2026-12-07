@@ -165,3 +165,21 @@
       (is (= gid (str (get-in (ask! {:grant_id gid}) [:data :grant_id])))))
     (testing "naming none, anchored to its one live grant"
       (is (= gid (str (get-in (ask! {}) [:data :grant_id])))))))
+
+(def ^:private integration
+  (t/principal {:id "integration:mail" :type :agent :display "Mail"}))
+
+(deftest an-integration-files-an-ask-for-its-own-grant
+  ;; R-1.25: a-peer-asks-for-nothing reads only `peer:` on purpose; an
+  ;; integration keeps the ask door, and a person decides each ask
+  (let [{laptop :eng} (engine-at)
+        gid (holding! laptop integration [{:kind "ticket" :actions []}])
+        row (:row (inv/create! laptop :approval_request
+                               {:task "Close the tickets."
+                                :scope [{:kind "ticket" :actions ["close"]}]
+                                :grant_id gid}
+                               {:principal integration}))]
+    (testing "the ask is accepted, anchored to its own grant"
+      (is (= gid (str (get-in row [:data :grant_id])))))
+    (testing "and it waits for a person"
+      (is (= "offered" (some-> (:state row) name))))))

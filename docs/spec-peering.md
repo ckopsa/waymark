@@ -868,6 +868,16 @@ The approval makes the grant. A wider scope sends the row back to
     `restate` (R-1.18). It reads the literal `"peer:"`, because
     `outside-principal?` lives in a namespace that requires `grants`.
     An agent of a member still files an anchored ask.
+  - *Two rules side by side, on purpose* (decided 2026-12-06). An
+    `integration:<id>` principal files an `approval_request` that the
+    engine anchors to its own grant, as before, and a person decides
+    each time. A `peer:<id>` principal files none. The reason: the
+    scope of a peer changes only by a `restate` of its owner (R-1.18),
+    while an integration keeps the ask door, and its owner has
+    `rescope` also. Thus `a-peer-asks-for-nothing` reads only the
+    `peer:` prefix, and the test
+    `an-integration-files-an-ask-for-its-own-grant` keeps the
+    integration's door open.
   - `server/integrations.clj`: the guard `not-the-integration` keeps
     `integration-principal?`. Receipts are for integrations only.
   - `server/mirror.clj`, `stale-caller?`: it keeps the literal
