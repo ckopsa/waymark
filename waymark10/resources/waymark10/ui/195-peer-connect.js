@@ -537,9 +537,9 @@ function peerAsks(doc) {
       more.length
         ? el("div", {"data-surface": "peer-wants.more"},
             `It serves more than this engine wants: ${more.join(", ")}. `,
-            acts.restate ? el("button", {"data-surface": "peer-wants.only", onclick: async e => {
+            acts.want ? el("button", {"data-surface": "peer-wants.only", onclick: async e => {
               e.target.disabled = true;
-              const r = await peerAct(acts.restate, doc,
+              const r = await peerAct(acts.want, doc,
                 {wants: wants.map(w => scopeEntry(w.kind, w.actions))});
               if (!r.ok) { e.target.disabled = false; toast("the ask was not sent"); return; }
               render();

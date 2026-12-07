@@ -602,8 +602,10 @@ The approval makes the grant. A wider scope sends the row back to
   engine, without the `peer~` prefix. The guard `wants-needs-mount`
   refuses a `wants` that is not empty when `mount` is off. An empty or
   absent `wants` sends no ask, and all works as before.
-- **R-1.18c** *The ask on the wire.* A changed `wants` makes
-  `wants_state` read `sent`. Engine A sends the ask to engine B as one
+- **R-1.18c** *The ask on the wire.* A changed `wants`, and each run
+  of the door `want` (R-1.18m) also when its list is equal to the
+  stored `wants`, makes `wants_state` read `sent` and clears
+  `wants_hash`. A `restate` with an unchanged `wants` sends nothing. Engine A sends the ask to engine B as one
   signed message `{wants, hash}`: the whole list, its entries in a
   fixed order, and the sha256 of its JSON. When A's row has a `url`, A
   sends it as `PUT /api/-/peers/{id}/wants`, on its minute tick, while
@@ -611,19 +613,24 @@ The approval makes the grant. A wider scope sends the row back to
   A (A's row has no `url`), A puts it in the answer to B's long poll, as
   `wants`, the same way `rotate` travels (R-1.31), and B tells its state
   on its next long poll with `wants_hash`, `wants_state` and
-  `wants_refused`. The message is idempotent: the same hash two times
-  changes nothing on B.
+  `wants_refused`. The same hash two times makes no second held call on
+  B, but it does not stop a narrowing: B judges each ask against the
+  `serve_scope` of that moment (R-1.18d).
 - **R-1.18d** *Engine B records the ask, and never widens by itself beyond the ceiling that a person wrote.*
   B writes the list to the engine-written field `asked_scope` of its
   peer row, with `asked_at` and `asked_hash`. Then B compares the list
-  with `serve_scope`:
+  with the `serve_scope` of that moment, also when its hash is equal to
+  `asked_hash`:
   - *Equal:* nothing more. The state is `given`.
   - *Narrower* (each asked entry is within `serve_scope`, and `serve` is
     on with a serve grant): B applies it at once with the engine door
     `give_back`, by the engine actor, and narrows the serve grant as a
     narrower restate does (R-1.18). A peer can give back access with no
     tap. The log names the door and the engine actor. The state is
-    `given`.
+    `given`. When B's person makes `serve_scope` wider by their own
+    restate after B took the ask, B serves it until A asks again: A
+    does not take it back by itself, and its owner's `want` of the same
+    list narrows it.
   - *Wider in any part, or `serve` is off, and not within the ceiling
     (R-1.18k):* B changes nothing. B makes
     ONE `held_call` for the owner of its peer row, and writes its id to
@@ -722,7 +729,7 @@ The approval makes the grant. A wider scope sends the row back to
   `a-person-holds-it`, so no agent restates `wants`. The door `want`
   (from `proposed`, `live`, `paused`; to the same state) takes `wants`
   alone, with the schema of the field and its judge of mount
-  (`a-want-needs-mount`, as `wants-needs-mount`, R-1.18b), and does what `restate` does for a changed `wants`: it reads
+  (`a-want-needs-mount`, as `wants-needs-mount`, R-1.18b), and sends the ask each time it runs, also when the list is equal to the stored `wants`: it reads
   `sent`, its hash is cleared and the ask is sent again (R-1.18c). It
   changes no other field. Its guard is `a-wider-want-is-the-owners`. The
   owner, a person, passes. An agent that acts for the owner (R-10.6)
@@ -1947,10 +1954,11 @@ routes only. R-5.9 names the change.
   it is not, or when the other engine published no ceiling.
 - **R-12.11** *It serves more.* When the surface serves a kind that a
   non-empty `wants` does not name, the page says so in one line and
-  offers one tap, "Ask it to serve only these": the `restate` door
-  with `wants` as it stands. B takes an ask whose hash it already holds
-  as the same ask (R-1.18c), so the tap sends a narrower ask only when
-  B has not taken that list.
+  offers one tap, "Ask it to serve only these": the `want` door
+  (R-1.18m) with `wants` as it stands. The door sends the ask also when
+  the list is unchanged, and B narrows to it at once (R-1.18c,
+  R-1.18d), also when B took that list before and its person made the
+  scope wider since.
 - **R-12.12** *What it may give itself.* The form of R-12.8 and the
   page of the peer have the part "What it may give itself": off (the
   default), a list of kinds with actions (`ask_ceiling`, by the create

@@ -74,6 +74,17 @@
 (defn- restate! [eng id inp]
   (inv/invoke! eng :peer (str id) :restate inp {:principal colton}))
 
+(def ^:private mayor
+  (assoc (t/principal {:id "seat:mayor" :type :agent :display "mayor (seat)"})
+         :acts-for "colton"))
+
+(defn- want! [eng id wants p]
+  (inv/invoke! eng :peer (str id) :want {:wants wants} {:principal p}))
+
+(defn- live! [eng id]
+  (when (= "proposed" (state-of eng id))
+    (inv/invoke! eng :peer (str id) :approve {} {:principal colton})))
+
 (defn- kinds-of
   "The kinds of the other engine that hosted's row `hid` lists."
   [eng hid]
@@ -165,6 +176,12 @@
       (is (= [{:kind "ticket" :actions []}]
              (mapv #(update % :actions vec) (:serve_scope (data-of laptop lid)))))
       (is (= 1 (count (holds laptop)))))
+    (testing "the owner's want of the same wider list again makes no new held call (R-1.18e)"
+      (want! hosted hid [{:kind "ticket" :actions ["close"]}] colton)
+      (asks/send-wants! hosted hid)
+      (is (= "refused" (:wants_state (data-of hosted hid))))
+      (is (= grant (:serve_grant (data-of laptop lid))))
+      (is (= 1 (count (holds laptop)))))
     (testing "an ask for approval_request create is not held; A's refused holds B's sentence"
       (restate! hosted hid {:wants [{:kind "approval_request" :actions ["create"]}]})
       (asks/send-wants! hosted hid)
@@ -177,6 +194,42 @@
       (is (= "refused" (:wants_state (data-of hosted hid))))
       (is (str/includes? (str (:refused (data-of hosted hid))) "`*` entry"))
       (is (= 1 (count (holds laptop)))))))
+
+(defn- asked-again-narrows
+  "A wants tickets and B gives them; B's person serves notes too; `p`
+  wants tickets again, and B narrows with no tap (R-1.18c, R-1.18d)."
+  [p]
+  (let [tickets [{:kind "ticket" :actions []}]
+        {:keys [hosted laptop hid lid]} (pair! {:serve true :serve_scope tickets})]
+    (live! laptop lid)
+    (testing "A wants tickets; B gives them"
+      (want! hosted hid tickets colton)
+      (asks/send-wants! hosted hid)
+      (is (= "given" (:wants_state (data-of hosted hid)))))
+    (testing "B's person serves notes too, by their own restate"
+      (restate! laptop lid {:serve true :serve_scope [{:kind "ticket" :actions []} {:kind "note" :actions []}]})
+      (live! laptop lid)
+      (is (= #{"ticket" "note"} (set (map :kind (:serve_scope (data-of laptop lid))))))
+      (is (= "live" (state-of laptop lid)))
+      (is (contains? (served-kinds laptop lid) "note") "B publishes notes to A"))
+    (testing "A asks again for exactly what it wants; B narrows with no tap"
+      (let [held-before (count (held-asks laptop))]
+        (want! hosted hid tickets p)
+        (is (empty? (held-asks hosted)) "no held call on A")
+        (is (= "sent" (:wants_state (data-of hosted hid))))
+        (asks/send-wants! hosted hid)
+        (is (= "given" (:wants_state (data-of hosted hid))))
+        (is (= ["ticket"] (mapv :kind (:serve_scope (data-of laptop lid)))))
+        (is (= held-before (count (held-asks laptop))) "no tap on B")
+        (is (not (contains? (served-kinds laptop lid) "note")) "B publishes no notes to A")
+        (remote/publish! laptop lid)
+        (is (not (contains? (kinds-of hosted hid) "note")) "notes leave A's discovery")))))
+
+(deftest the-owner-asks-again-and-b-narrows
+  (asked-again-narrows colton))
+
+(deftest an-agent-for-the-owner-asks-again-and-b-narrows
+  (asked-again-narrows mayor))
 
 (deftest wants-needs-mount
   (let [{laptop :eng} (engine-at)]

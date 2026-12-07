@@ -130,6 +130,13 @@
                   (some-> (:serve_grant d) str not-empty)
                   (nil? (op/scope-beyond asked [(vec (:serve_scope d))]))))))
 
+(defn- narrows?
+  "Is `asked` given by peer `row` and narrower than its serve_scope of
+  this moment (R-1.18d)?"
+  [row asked]
+  (and (given? row asked)
+       (some? (op/scope-beyond (vec (:serve_scope (:data row))) [asked]))))
+
 (defn- state-of
   "Where the ask of hash `h`, recorded on peer `row`, is now."
   [eng row h]
@@ -212,7 +219,8 @@
       (let [asked (entries raw)
             h (hash-of asked)]
         (assoc
-         (if (= h (:asked_hash d))
+         ;; R-1.18c: an equal hash stops a second held call, not a narrowing
+         (if (and (= h (:asked_hash d)) (not (narrows? row asked)))
            (state-of eng row h)
            (if-some [why (judged eng asked)]
              {:wants_state "refused" :refused why}
