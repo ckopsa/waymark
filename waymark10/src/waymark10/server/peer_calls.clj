@@ -27,6 +27,7 @@
             [waymark10.server.grants :as grants]
             [waymark10.server.outside-principal :as op]
             [waymark10.server.peer-attempts :as attempts]
+            [waymark10.server.peering.counts :as counts]
             [waymark10.server.peering.owner :as owner]
             [waymark10.server.peers :as peers]
             [waymark10.server.problems :as p]
@@ -262,17 +263,22 @@
 
 (defn- poll!
   "The call on the peer's queue, for the serving engine's long poll
-  (R-2.4); its first answer, or the timeout."
-  [row call]
+  (R-2.4); its first answer, or the timeout, saying whether a poll was
+  handed the call (R-2.14)."
+  [eng row call]
   (let [{cid :id answer :answer} (relay-calls/offer! (:id row) call)
+        _ (counts/count! eng (:id row) :calls_offered 1)
         got (deref answer *answer-ms* ::late)]
     (if (= ::late got)
-      (do (relay-calls/forget! cid) (timed-out row))
+      (let [handed (relay-calls/handed? cid)]
+        (relay-calls/forget! cid)
+        (assoc (timed-out row) ::handed handed))
       (landed got))))
 
 (defonce ^:private unanswered
   ;; peer id → {:n how many calls forwarded through the long poll timed
-  ;; out in a row, :since when the first of them was sent} (R-2.14)
+  ;; out in a row, :since when the first of them was sent, :handed how
+  ;; many of them a poll was handed} (R-2.14)
   (atom {}))
 
 (defn- heard!
@@ -282,12 +288,14 @@
   [eng id row at answer]
   (let [k (str id)]
     (if (::timed-out answer)
-      (let [{:keys [n since]} (get (swap! unanswered update k
-                                          (fn [{:keys [n since]}]
-                                            {:n (inc (long (or n 0))) :since (or since at)}))
-                                   k)]
+      (let [{:keys [n since handed]} (get (swap! unanswered update k
+                                                 (fn [{:keys [n since handed]}]
+                                                   {:n (inc (long (or n 0))) :since (or since at)
+                                                    :handed (cond-> (long (or handed 0))
+                                                              (::handed answer) inc)}))
+                                          k)]
         (when (>= (long n) (long peers/unanswered-calls))
-          (peers/unanswered! eng id since)))
+          (peers/unanswered! eng id since n handed)))
       (do (swap! unanswered dissoc k)
           (when (get-in row [:data :unanswered_since])
             (peers/answered! eng id))))))
@@ -362,7 +370,7 @@
                                     (get-in call [:headers "idempotency-key"]) (now-of eng)))
               sent (cond-> call k (assoc-in [:headers "idempotency-key"] k))
               at (now-of eng)
-              answer (if (direct? row) (direct! eng row sent) (poll! row sent))
+              answer (if (direct? row) (direct! eng row sent) (poll! eng row sent))
               ;; R-2.14: a peer that polls and answers no call says so
               _ (when-not (direct? row)
                   (try (heard! eng id row at answer) (catch Exception _ nil)))
@@ -373,7 +381,7 @@
             (not (::timed-out answer)) (do (when attempt (attempts/forget! (:storage eng) attempt))
                                            answer)
             k (ambiguous row k)
-            :else (dissoc answer ::timed-out)))
+            :else (dissoc answer ::timed-out ::handed)))
         (finally (leave-place! id))))))
 
 ;; ── powers (R-7.3, R-7.4) ──────────────────────────────────────────────

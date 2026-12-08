@@ -371,6 +371,8 @@
             calls (vec (:calls body))]
         (when (peers/ok? resp)
           (peers/seen! eng id (Instant/now))
+          ;; R-2.4: which process of the other engine answered this poll
+          (try (peers/polled! eng id (:served_by body)) (catch Exception _ nil))
           (when n (swap! confirms dissoc (str id)))
           ;; R-1.31: a rotate the other engine could not send, confirmed
           ;; on the next poll

@@ -14,19 +14,20 @@
   One queue per relay. `offer!` puts a call on it and answers the
   promise its caller waits on; `take!` hands the relay every call
   still waited on; `answer!` delivers the first answer and refuses
-  every later one; `forget!` is the caller giving up."
+  every later one; `forget!` is the caller giving up; `give-back!` is a
+  poll that took calls it could not hand on."
   (:import (java.util ArrayList UUID)
-           (java.util.concurrent LinkedBlockingQueue TimeUnit)))
+           (java.util.concurrent LinkedBlockingDeque TimeUnit)))
 
 (set! *warn-on-reflection* true)
 
 (defonce ^:private queues
-  ;; relay id → the LinkedBlockingQueue of its calls, oldest first
+  ;; relay id → the LinkedBlockingDeque of its calls, oldest first
   (atom {}))
 
 (defonce ^:private waiting
-  ;; call id → {:relay id :answer promise}, for the calls whose caller
-  ;; still waits; the first answer takes the entry out
+  ;; call id → {:relay id :answer promise :handed bool}, for the calls
+  ;; whose caller still waits; the first answer takes the entry out
   (atom {}))
 
 (defonce ^:private published-tools
@@ -34,10 +35,10 @@
   ;; published for that server
   (atom {}))
 
-(defn- queue-of ^LinkedBlockingQueue [relay-id]
+(defn- queue-of ^LinkedBlockingDeque [relay-id]
   (let [k (str relay-id)]
     (or (get @queues k)
-        (get (swap! queues (fn [m] (if (contains? m k) m (assoc m k (LinkedBlockingQueue.)))))
+        (get (swap! queues (fn [m] (if (contains? m k) m (assoc m k (LinkedBlockingDeque.)))))
              k))))
 
 (defn offer!
@@ -61,22 +62,56 @@
 (defn- waited-on? [call]
   (contains? @waiting (:id call)))
 
+(defn handed?
+  "Was `call-id`, still waited on, handed to a poll?"
+  [call-id]
+  (boolean (get-in @waiting [(str call-id) :handed])))
+
+(defn- mark! [calls handed]
+  (swap! waiting (fn [m]
+                   (reduce (fn [m c] (if (contains? m (:id c)) (assoc-in m [(:id c) :handed] handed) m))
+                           m calls)))
+  calls)
+
+(def poll-slice-ms
+  "How long a take! waits before it asks again whether its poll's
+  client is still there."
+  1000)
+
 (defn take!
   "The calls relay `relay-id` is to carry: as soon as one waits, it and
   every other call queued behind it; an empty vector when none came
-  within `wait-ms`. A call whose caller gave up is dropped here."
-  [relay-id wait-ms]
+  within `wait-ms`, or as soon as `alive?` answers false. A call whose
+  caller gave up is dropped here."
+  ([relay-id wait-ms] (take! relay-id wait-ms (constantly true)))
+  ([relay-id wait-ms alive?]
+   (let [q (queue-of relay-id)
+         deadline (+ (System/currentTimeMillis) (long wait-ms))]
+     (loop []
+       (let [left (- deadline (System/currentTimeMillis))
+             c (if (pos? left)
+                 (.poll q (min left (long poll-slice-ms)) TimeUnit/MILLISECONDS)
+                 (.poll q))]
+         (cond
+           (some? c) (if (waited-on? c)
+                       (let [more (ArrayList.)]
+                         (.drainTo q more)
+                         (mark! (into [c] (filter waited-on?) more) true))
+                       (recur))
+           (or (<= deadline (System/currentTimeMillis)) (not (alive?))) []
+           :else (recur)))))))
+
+(defn give-back!
+  "The poll that took `calls` could not hand them on: those still waited
+  on go back to the head of relay `relay-id`'s queue, in their order,
+  for the next poll. → how many went back."
+  [relay-id calls]
   (let [q (queue-of relay-id)
-        deadline (+ (System/currentTimeMillis) (long wait-ms))]
-    (loop []
-      (let [left (- deadline (System/currentTimeMillis))
-            c (if (pos? left) (.poll q left TimeUnit/MILLISECONDS) (.poll q))]
-        (cond
-          (nil? c) []
-          (waited-on? c) (let [more (ArrayList.)]
-                           (.drainTo q more)
-                           (into [c] (filter waited-on?) more))
-          :else (recur))))))
+        back (filterv waited-on? calls)]
+    (mark! back false)
+    (doseq [c (rseq back)]
+      (.putFirst q c))
+    (count back)))
 
 (defn answer!
   "Hand `answer` to the caller waiting on `call-id` through relay

@@ -1317,6 +1317,27 @@ spec-relay.md § 2 with the key of the peer row.
   Each call the serving engine takes is answered, or answered with an
   error, within its own limit; what it could not answer it says on its
   own row (R-2.17).
+
+  The mounting engine counts, in memory and per process, what the long
+  poll of each peer carries, and writes it on the peer's row at most
+  each 10 seconds: `calls_offered` (calls forwarded onto the queue),
+  `calls_handed` (calls a poll's answer carried), `calls_answered`
+  (answers that landed, R-2.5) and `calls_returned` (below), each with
+  the time of its last one in `<count>_at`, and `polls_open`, the polls
+  of the peer that wait in that process. Beside them `served_by` is a
+  short random id of the process and `served_since` its start: a
+  restart starts the counts at zero, and two processes that answer for
+  one address show as two ids in turn. The poll's answer carries
+  `served_by` too, and the serving engine writes the last one it read
+  in `polled` on its own row, so its person sees whether its polls land
+  on one process or more.
+
+  A poll whose client is gone hands nothing. It stops waiting within a
+  second of the client leaving, and calls it took once the client was
+  gone go back to the head of the queue, in their order, while their
+  callers still wait, for the next poll; each is counted in
+  `calls_returned`. The client is judged before the answer is written:
+  an answer lost in the write itself is not seen.
 - **R-2.5** `POST /api/-/peers/{id}/calls/{call}` with `{"status",
   "headers", "body"}` gives the answer to the caller that waits. It
   answers `{"id", "landed"}`. The first answer wins (relay R-4.4).
@@ -1365,7 +1386,11 @@ spec-relay.md § 2 with the key of the peer row.
   is refused as away, R-2.10), the mounting engine writes
   `unanswered_since`, the time the first of the three was sent, and in
   `refused`: "<name> polls this engine but does not answer the calls it
-  is given; it may run an older version." Its `link` reads
+  is given: " and which case it is: "the last 3 calls were put on the
+  queue and no poll took them.", "the last 3 calls were handed to its
+  poll and not answered; it may run an older version.", or "of the last
+  3 calls, <h> were handed to its poll and not answered, and the rest
+  were put on the queue and no poll took them." Its `link` reads
   `unanswering` while `unanswered_since` is set. One answered call
   clears both. Calls are still forwarded: only an answered call can
   clear it. The count is kept in memory; a restart starts it again, and

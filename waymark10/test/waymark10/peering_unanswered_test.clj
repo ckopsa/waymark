@@ -10,8 +10,11 @@
             [waymark10.server.invoke :as inv]
             [waymark10.server.peer-calls :as peer-calls]
             [waymark10.server.peering.asks :as asks]
+            [waymark10.server.peering.counts :as counts]
             [waymark10.server.peering.remote :as remote]
             [waymark10.server.peers :as peers]
+            [waymark10.server.relay-calls :as relay-calls]
+            [waymark10.server.routes.peers :as peer-routes]
             [waymark10.server.store :as store]
             [waymark10.server.store.memory :as memory]
             [waymark10.test.db]
@@ -102,7 +105,8 @@
               (deref polls 5000 nil))))))
     (testing "the third timeout in a row, its polls arriving, writes the sentence and the link word (R-2.14)"
       (let [row (peers/peer-row hosted hid)]
-        (is (= "laptop polls this engine but does not answer the calls it is given; it may run an older version."
+        (is (= (str "laptop polls this engine but does not answer the calls it is given: "
+                    "the last 3 calls were handed to its poll and not answered; it may run an older version.")
                (get-in row [:data :refused])))
         (is (some? (get-in row [:data :unanswered_since])))
         (is (= "unanswering" (peers/link-of row (Instant/now))))))
@@ -136,6 +140,72 @@
         (write! hosted hid {:wants_state "given"})
         (is (= 200 (:status (remote/poll-once! laptop lid 0))))
         (is (nil? (:refused (data-of hosted hid))))))))
+
+(defn- eventually
+  "`f`'s answer once it is truthy, asking for up to 5 seconds."
+  [f]
+  (loop [n 50]
+    (let [v (f)]
+      (if (or v (zero? n)) v (do (Thread/sleep 100) (recur (dec n)))))))
+
+(deftest calls-no-poll-took-say-so
+  (let [{:keys [hosted laptop hid lid tid]} (paired)
+        call {:method :get :path (str "/api/tickets/" tid)}]
+    ;; one poll, so the peer is heard; then none while the calls wait
+    (is (= 200 (:status (remote/poll-once! laptop lid 0))))
+    (binding [peer-calls/*answer-ms* 300]
+      (dotimes [_ 3]
+        (is (= 504 (:status (peer-calls/forward! hosted hid call))))))
+    (testing "the sentence says the calls sat on the queue (R-2.14)"
+      (is (= (str "laptop polls this engine but does not answer the calls it is given: "
+                  "the last 3 calls were put on the queue and no poll took them.")
+             (:refused (data-of hosted hid))))
+      (is (= "unanswering" (peers/link-of (peers/peer-row hosted hid) (Instant/now)))))))
+
+(deftest the-row-counts-the-calls-its-poll-carries
+  (with-redefs [counts/flush-ms 0]
+    (let [{:keys [hosted laptop hid lid tid]} (paired)
+          answer (future (peer-calls/forward! hosted hid {:method :get :path (str "/api/tickets/" tid)}))
+          poll (remote/poll-once! laptop lid 5)]
+      (is (= 1 (:calls poll)))
+      (is (= 200 (:status (deref answer 10000 nil))))
+      (testing "the mounting row counts what was offered, handed and answered, and names its process (R-2.4)"
+        (is (eventually #(= 1 (:calls_answered (data-of hosted hid)))))
+        (let [d (data-of hosted hid)]
+          (is (= 1 (:calls_offered d)))
+          (is (= 1 (:calls_handed d)))
+          (is (some? (:calls_handed_at d)))
+          (is (some? (:calls_answered_at d)))
+          (is (nil? (:calls_returned d)))
+          (is (= 0 (:polls_open d)))
+          (is (= counts/served-by (:served_by d)))
+          (is (= counts/served-since (:served_since d)))))
+      (testing "the serving row names the process its poll landed on"
+        (is (= counts/served-by (:polled (data-of laptop lid))))))))
+
+(deftest a-call-taken-by-a-poll-whose-client-is-gone-goes-to-the-next-poll
+  ;; A sync handler's take! once waited out its whole wait whoever was
+  ;; still listening: a call offered after its client left was drained
+  ;; and written to a closed socket. Now the poll hands it back.
+  (with-redefs [counts/flush-ms 0
+                relay-calls/poll-slice-ms 60000]
+    (let [{:keys [hosted laptop hid lid tid]} (paired)
+          gone (atom false)]
+      (with-redefs-fn {#'peer-routes/client-alive? (fn [_] (not @gone))}
+        (fn []
+          (let [first-poll (future (remote/poll-once! laptop lid 5))]
+            (is (eventually #(= 1 (counts/polls-open hid))))
+            (reset! gone true)
+            (let [answer (future (peer-calls/forward! hosted hid {:method :get :path (str "/api/tickets/" tid)}))]
+              (testing "the poll whose client is gone hands nothing"
+                (is (= 0 (:calls (deref first-poll 10000 nil)))))
+              (reset! gone false)
+              (testing "the next poll takes the call, and it is answered"
+                (is (= 1 (:calls (remote/poll-once! laptop lid 5))))
+                (is (= 200 (:status (deref answer 10000 nil)))))
+              (testing "the row counts it as put back (R-2.4)"
+                (is (eventually #(= 1 (:calls_returned (data-of hosted hid)))))
+                (is (= 1 (:calls_handed (data-of hosted hid))))))))))))
 
 (deftest an-older-poller-that-reads-only-calls-still-answers
   ;; R-2.16: the poll's answer only gained keys. A loop that takes no
