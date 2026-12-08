@@ -84,3 +84,21 @@
                  (catch clojure.lang.ExceptionInfo e e))]
       (is (= 422 (:status (ex-data e))))
       (is (= :invalid-argument (:waymark10/problem (ex-data e)))))))
+
+(deftest a-narrow-delegate-reads-the-catalog-and-its-granted-kinds
+  (let [doc {:kinds ["change" "seat" "ticket"]}
+        vis {:vocabulary-open? true :kind? #{:ticket :seat}}
+        out (surface/with-granted-kinds vis doc)]
+    (is (= ["change" "seat" "ticket"] (:kinds out)))
+    (is (= ["seat" "ticket"] (:granted_kinds out)))))
+
+(deftest an-explicit-grant-reads-its-projection-unchanged
+  (let [doc {:kinds ["ticket"]}]
+    (is (= doc (surface/with-granted-kinds {:kind? #{:ticket}} doc)))
+    (is (= doc (surface/with-granted-kinds nil doc)))))
+
+(deftest the-discover-description-names-both-postures
+  (let [d (:description mcp-read/discover-tool)]
+    (is (re-find #"requestable catalog" d))
+    (is (re-find #"granted_kinds" d))
+    (is (re-find #"x-waymark-grant" d))))

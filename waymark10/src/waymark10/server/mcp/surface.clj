@@ -764,15 +764,28 @@
                    (assoc (apply dissoc ask ask-tables)
                           :powers_count (count (:powers ask))))))))
 
+(defn with-granted-kinds
+  "A vocabulary-open caller (connector, delegate, bootstrap) reads the
+  whole requestable catalog in `kinds`, so it cannot tell from them
+  which kinds its grant admits; `granted_kinds` names those. An
+  explicit x-waymark-grant caller already reads the narrowed
+  projection, and its document is left as it is."
+  [vis doc]
+  (if (and vis (:vocabulary-open? vis) (:kind? vis))
+    (assoc doc :granted_kinds
+           (vec (sort (filter #((:kind? vis) (keyword %)) (:kinds doc)))))
+    doc))
+
 (defn discover [eng call session args]
   (let [resp (call (request session :get "/api/.well-known/waymark" {}))
-        doc (when (<= 200 (:status resp 500) 299) (body-json resp))]
+        doc (when (<= 200 (:status resp 500) 299) (body-json resp))
+        vis (:visibility session)]
     (if (map? doc)
-      (let [vis (:visibility session)
-            doc (update-in doc [:doors :ask] merge (ask-door eng vis))]
+      (let [doc (update-in doc [:doors :ask] merge (ask-door eng vis))]
         ;; no arguments: the whole document, byte for byte as before
         (result (wire/write-json
-                 (if (seq args) (filter-discover doc vis args) doc))))
+                 (with-granted-kinds vis
+                   (if (seq args) (filter-discover doc vis args) doc)))))
       (pass-through resp))))
 
 (defn powers
