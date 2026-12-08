@@ -121,13 +121,19 @@
   ^String [^String p]
   (-> p (str/replace " " "%20") (str/replace "[" "%5B") (str/replace "]" "%5D")))
 
+(defn- http-client
+  "The session's own java.net.http client: its selector thread lives
+  until `close!` lets it go, or until it is collected."
+  ^HttpClient []
+  (-> (HttpClient/newBuilder)
+      (.connectTimeout (Duration/ofSeconds 10))
+      (.build)))
+
 (defn- http-request-fn
-  "The real transport: java.net.http against base-url. With `timeout-ms`
+  "The real transport: `client` against base-url. With `timeout-ms`
   each request is let go when no answer has come in that long."
-  [^String base-url timeout-ms]
-  (let [client (-> (HttpClient/newBuilder)
-                   (.connectTimeout (Duration/ofSeconds 10))
-                   (.build))]
+  [^String base-url timeout-ms ^HttpClient client]
+  (do
     (fn [{:keys [method path headers body]}]
       (let [builder (HttpRequest/newBuilder
                      (URI/create (str base-url (encode-path path))))
@@ -170,21 +176,32 @@
   The session also carries :graph — effect.to edges learned from
   every document seen, the basis for plan."
   [base-url {:keys [principal bearer grant handler key-store presence timeout-ms]}]
-  {:base-url base-url
-   :headers (cond-> {"content-type" "application/json"}
-              principal (merge (principal-headers principal))
-              bearer (assoc "authorization" (str "Bearer " bearer))
-              grant (assoc "x-waymark-grant" grant))
-   :request-fn (if handler
-                 (ring-request-fn handler)
-                 (http-request-fn base-url timeout-ms))
-   :key-store (or key-store (atom {}))
-   ;; presence: the session marks where it is looking as it reads
-   ;; (hand-in-hand beat 2 — a following human's screen breathes with
-   ;; the agent's attention). :presence false opts out.
-   :presence? (not (false? presence))
-   :presence-at (atom [nil 0])
-   :graph (atom {})})
+  (let [http (when-not handler (http-client))]
+    {:base-url base-url
+     :headers (cond-> {"content-type" "application/json"}
+                principal (merge (principal-headers principal))
+                bearer (assoc "authorization" (str "Bearer " bearer))
+                grant (assoc "x-waymark-grant" grant))
+     :request-fn (if handler
+                   (ring-request-fn handler)
+                   (http-request-fn base-url timeout-ms http))
+     :http-client http
+     :key-store (or key-store (atom {}))
+     ;; presence: the session marks where it is looking as it reads
+     ;; (hand-in-hand beat 2 — a following human's screen breathes with
+     ;; the agent's attention). :presence false opts out.
+     :presence? (not (false? presence))
+     :presence-at (atom [nil 0])
+     :graph (atom {})}))
+
+(defn close!
+  "Let go of `session`'s java.net.http client now: its selector thread
+  ends and its pooled connections close, so a session opened for one
+  request leaves nothing running behind it. A request still in flight
+  is abandoned. A :handler session has no client; this does nothing."
+  [session]
+  (some-> ^HttpClient (:http-client session) (.shutdownNow))
+  nil)
 
 ;; ── the state graph (Part IV rule 7's memory) ───────────────────────
 

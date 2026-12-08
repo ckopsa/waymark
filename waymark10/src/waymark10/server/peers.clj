@@ -232,7 +232,9 @@
 (defn send!
   "One request to the engine at `url`, signed by `k` as spec-relay.md § 2
   signs one → {:status :headers :body}, or {:status 0 :why} when it
-  cannot be reached or gives no answer within `*send-ms*`."
+  cannot be reached or gives no answer within `*send-ms*`. Each send
+  opens its own client, so no pooled connection outlives a sleep, and
+  closes it when the send ends, so no selector thread outlives the send."
   [url method path ^PrivateKey k body]
   (try
     (let [ts (str (.getEpochSecond (Instant/now)))
@@ -240,11 +242,13 @@
                                     (.getBytes (str (or body "")) StandardCharsets/UTF_8))
           h (get @handlers url)
           session (client/connect url (cond-> {:timeout-ms *send-ms*} h (assoc :handler h)))]
-      ((:request-fn session) {:method method :path path
-                              :headers {"content-type" "application/json"
-                                        "waymark-relay-timestamp" ts
-                                        "waymark-relay-signature" (sign k msg)}
-                              :body body}))
+      (try
+        ((:request-fn session) {:method method :path path
+                                :headers {"content-type" "application/json"
+                                          "waymark-relay-timestamp" ts
+                                          "waymark-relay-signature" (sign k msg)}
+                                :body body})
+        (finally (client/close! session))))
     (catch Exception e
       {:status 0 :why (or (ex-message e) (str e))})))
 
