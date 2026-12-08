@@ -1314,6 +1314,9 @@ spec-relay.md § 2 with the key of the peer row.
   its mount (§ 6). `body` is the request body as a UTF-8 string, or
   null. `headers` has only the names in R-2.6. `type` is always
   `request` in protocol 1. Each other value is reserved (R-13.6).
+  Each call the serving engine takes is answered, or answered with an
+  error, within its own limit; what it could not answer it says on its
+  own row (R-2.17).
 - **R-2.5** `POST /api/-/peers/{id}/calls/{call}` with `{"status",
   "headers", "body"}` gives the answer to the caller that waits. It
   answers `{"id", "landed"}`. The first answer wins (relay R-4.4).
@@ -1383,6 +1386,21 @@ spec-relay.md § 2 with the key of the peer row.
   ignores them: its poll reads `calls` alone and answers each call
   (found on 2026-12-07; the answer of `GET /api/-/peers/{id}/calls`
   only gained keys, and the answer of a call kept its shape).
+- **R-2.17** *A call the serving engine took and could not answer.* In
+  poll mode, each call the serving engine takes from its poll is run,
+  and its answer posted, within the 30 seconds of R-2.9, reckoned on a
+  monotonic clock: a machine that sleeps and wakes moves no deadline.
+  A call that fails, or runs past its share of them, is answered with a
+  502 `peer-call-failed` in its place; a post that hangs is let go at
+  the limit, and each try opens a new connection. One call that fails
+  does not stop the next, and no restart is needed. When it cannot run
+  the call or cannot post its answer, the serving engine writes in
+  `refused` on its own row for the other engine: "This engine took a
+  call from <name> and could not answer it: <the cause, cut at 200
+  characters>", then the time in parentheses. The next answered call
+  clears it, and no other sentence. This is the other side of R-2.14,
+  where the cause is known (found on 2026-12-07: a laptop that slept
+  and woke answered no call until it was restarted).
 
 ## 3. Names (C)
 

@@ -253,20 +253,96 @@
                              (assoc (:data row) :refused sentence)
                              (:next-flip-at row))))))))
 
+;; What a sleep and a wake broke here (found on 2026-12-07, R-2.17): a
+;; call that threw, or hung, was swallowed by the poll's future, so no
+;; answer was posted and nothing said why; neither the call nor its post
+;; had a limit of its own (java.net.http with a connect timeout only), so
+;; a socket the sleep killed held its worker for good, and eight such
+;; workers held each slot of `peer-calls/serve!`, where every later call
+;; waited without end; and the deadline was read on the wall clock,
+;; which jumps on a wake. Each send opens a new HttpClient, so no pooled
+;; connection outlives a sleep.
+
+(def ^:dynamic *clock-ms*
+  "The clock a call's own limit is reckoned on, in milliseconds:
+  monotonic, so a wall clock that jumps when a machine wakes moves no
+  deadline (R-2.17). A test binds one that jumps."
+  (fn [] (quot (System/nanoTime) 1000000)))
+
+(def ^:private took
+  "The head of the sentence of R-2.17, which the next answered call takes
+  away."
+  "This engine took a call from ")
+
+(defn- within
+  "`f` on its own thread for at most `ms` → its value, or what it threw.
+  Past `ms` the thread is interrupted and an ex-info thrown, so a socket
+  that died in a sleep holds nothing past the call's limit."
+  [ms f]
+  (if-not (pos? (long ms))
+    (throw (ex-info "its time ran out before it ran" {:late true}))
+    (let [fut (future (f))
+          v (try (deref fut (long ms) ::late)
+                 (catch java.util.concurrent.ExecutionException e
+                   (throw (or (.getCause e) e))))]
+      (when (= ::late v)
+        (future-cancel fut)
+        (throw (ex-info (str "it ran past its limit of " ms " ms") {:late true})))
+      v)))
+
+(defn- took!
+  "R-2.17: say on peer `id`'s row why a call it sent could not be
+  answered, `cause` cut at 200 characters, with the time; with a nil
+  `cause`, take that sentence away and leave each other one."
+  [eng id cause]
+  (try
+    (let [d (:data (peers/peer-row eng id))
+          said (:refused d)]
+      (if cause
+        (let [c (str cause)]
+          (refused! eng id (str took (:name d) " and could not answer it: "
+                                (subs c 0 (min 200 (count c)))
+                                " (" (Instant/now) ")")))
+        (when (and (string? said) (.startsWith ^String said ^String took))
+          (refused! eng id nil))))
+    (catch Exception _ nil)))
+
 (defn- answer-call!
   "Run `call` here and post its answer to the other engine, two more
-  times when the post fails and the 30 seconds the other engine waits
-  have not run out (R-9.7). An answer that never lands leaves the call
-  ambiguous there, and its attempt key replays it (R-9.6)."
+  times when the post fails, all within the 30 seconds the other engine
+  waits (R-9.7), reckoned on `*clock-ms*`. A call that fails or runs
+  past its share of them is answered with a 502 in its place; a post
+  that hangs is let go at the limit, and the next try opens a new
+  connection. What could not be answered is said on this row, and the
+  next answered call takes it away (R-2.17). An answer that never lands
+  leaves the call ambiguous there, and its attempt key replays it
+  (R-9.6)."
   [eng id url k remote call]
-  (let [until (+ (System/currentTimeMillis) (long peer-calls/*answer-ms*))
-        body (wire/write-json (peer-calls/serve! eng id call))
-        path (str "/api/-/peers/" remote "/calls/" (:id call))]
-    (loop [n 0]
-      (let [resp (peers/send! url :post path k body)]
-        (when (and (not (peers/ok? resp)) (< n 2)
-                   (< (System/currentTimeMillis) until))
-          (recur (inc n)))))))
+  (let [limit (long peer-calls/*answer-ms*)
+        until (+ (long (*clock-ms*)) limit)
+        left #(- until (long (*clock-ms*)))
+        path (str "/api/-/peers/" remote "/calls/" (:id call))
+        [answer failed] (try [(within (- (long (left)) (min 5000 (quot limit 4)))
+                                      #(peer-calls/serve! eng id call))
+                              nil]
+                             (catch Throwable e
+                               (let [why (or (ex-message e) (str e))]
+                                 [(peer-calls/problem :peer-call-failed 502 "The call failed here"
+                                                      {:detail (str "The call failed on this engine: " why)})
+                                  why])))
+        _ (when failed (took! eng id failed))
+        body (wire/write-json answer)
+        resp (loop [n 0]
+               (let [resp (try (within (left) #(peers/send! url :post path k body))
+                               (catch Throwable e {:status 0 :why (or (ex-message e) (str e))}))]
+                 (if (and (not (peers/ok? resp)) (< n 2) (pos? (long (left))))
+                   (recur (inc n))
+                   resp)))]
+    (cond
+      failed nil
+      (peers/ok? resp) (took! eng id nil)
+      :else (took! eng id (or (:why resp)
+                              (str "the other engine answered its post with " (:status resp)))))))
 
 (defonce ^:private confirms
   ;; peer id → the nonce of the rotate its last poll took, which the next
