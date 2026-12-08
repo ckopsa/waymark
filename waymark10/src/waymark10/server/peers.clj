@@ -964,10 +964,22 @@
   [_d]
   "it may run an older version.")
 
+(defn- unanswering-lead [d]
+  (str (:name d) " polls this engine but does not answer the calls it is given: "))
+
 (defn unanswering-sentence
-  "R-2.14: what the row of a peer that polls and answers no call says."
-  [d]
-  (str (:name d) " polls this engine but does not answer the calls it is given; " (older-said d)))
+  "R-2.14: what the row of a peer that polls and answers no call says,
+  when the last `n` calls timed out and a poll was handed `handed` of
+  them: put on the queue and taken by no poll, or handed to its poll
+  and not answered."
+  [d n handed]
+  (let [n (long n) handed (long handed)]
+    (str (unanswering-lead d)
+         (cond
+           (zero? handed) (str "the last " n " calls were put on the queue and no poll took them.")
+           (= n handed) (str "the last " n " calls were handed to its poll and not answered; " (older-said d))
+           :else (str "of the last " n " calls, " handed " were handed to its poll and not answered, "
+                      "and the rest were put on the queue and no poll took them.")))))
 
 (defn wants-unanswered-sentence
   "R-2.15: what the row of a peer that left this engine's ask unanswered says."
@@ -1529,6 +1541,22 @@
                    [:maybe :waymark/instant])
    (engine-written :unanswered_since "Unanswered since" "When the first of the last 3 calls forwarded through the long poll, all timed out, was sent; cleared by the next answered call (R-2.14)."
                    [:maybe :waymark/instant])
+   (engine-written :calls_offered "Calls put on its queue" "How many calls the process named in Served by forwarded onto this peer's long-poll queue since it started; poll mode only (R-2.4)."
+                   [:maybe :int])
+   (engine-written :calls_offered_at "Last put on its queue" "When the last of them was." [:maybe :waymark/instant])
+   (engine-written :calls_handed "Calls handed to its poll" "How many of them a poll's answer carried." [:maybe :int])
+   (engine-written :calls_handed_at "Last handed" "When the last of them was." [:maybe :waymark/instant])
+   (engine-written :calls_answered "Calls it answered" "How many answers to them landed (R-2.5)." [:maybe :int])
+   (engine-written :calls_answered_at "Last answered" "When the last of them did." [:maybe :waymark/instant])
+   (engine-written :calls_returned "Calls put back" "How many calls a poll whose client was gone took and put back at the head of the queue for the next poll." [:maybe :int])
+   (engine-written :calls_returned_at "Last put back" "When the last of them was." [:maybe :waymark/instant])
+   (engine-written :polls_open "Its polls waiting" "How many long polls of this peer waited in that process when it last wrote these counts." [:maybe :int])
+   (assoc-in (engine-written :served_by "Served by" "A short random id of the process of this engine that wrote these counts, at most each 10 seconds; two processes that answer for one address show as two ids (R-2.4)."
+                             [:maybe [:string {:max 40}]])
+             [1 :not-a-ref] "It names a process of this engine by a random id of its own: never a row id or a principal.")
+   (engine-written :served_since "Process started" "When that process started; its counts start from zero then." [:maybe :waymark/instant])
+   (engine-written :polled "Its polls answered by" "On the serving side: the Served by of the other engine's process that answered this engine's last poll, so polls that land on more than one process show (R-2.4)."
+                   [:maybe [:string {:max 40}]])
    (engine-written :asked_scope "What it asks for here" "The scope entries the other engine last asked this one to serve it (R-1.18d)."
                    [:maybe grants/scope-schema])
    (engine-written :asked_at "Asked" "When the other engine last asked." [:maybe :waymark/instant])
@@ -1861,12 +1889,13 @@
   "R-2.14: the last `unanswered-calls` calls forwarded to peer `id`
   through the long poll all timed out, the first sent at `since`: its
   row says so, and its link reads unanswering. A run already told keeps
-  its first time."
-  [eng id since]
+  its first time. `handed` of the `n` were handed to a poll."
+  [eng id since n handed]
   (restamp! eng id (fn [d]
                      (if (:unanswered_since d)
                        d
-                       (assoc d :unanswered_since (str since) :refused (unanswering-sentence d))))))
+                       (assoc d :unanswered_since (str since)
+                              :refused (unanswering-sentence d n handed))))))
 
 (defn answered!
   "R-2.14: a call forwarded to peer `id` was answered: the sentence and
@@ -1876,7 +1905,20 @@
                      (if-not (:unanswered_since d)
                        d
                        (cond-> (assoc d :unanswered_since nil)
-                         (= (:refused d) (unanswering-sentence d)) (assoc :refused nil))))))
+                         (str/starts-with? (str (:refused d)) (unanswering-lead d)) (assoc :refused nil))))))
+
+(defn counted!
+  "R-2.4: write what `counts` answers, the counts this process keeps of
+  peer `id`'s long poll (peering.counts), on its row."
+  [eng id counts]
+  (restamp! eng id #(merge % (counts))))
+
+(defn polled!
+  "R-2.4: the serving engine writes on peer `id`'s row the process of the
+  other engine that answered its last poll."
+  [eng id served-by]
+  (when-some [s (some-> served-by str not-empty)]
+    (restamp! eng id #(assoc % :polled s))))
 
 (defn wants-heard!
   "R-2.15, on each poll of peer `id`: an ask that read `sent` for more

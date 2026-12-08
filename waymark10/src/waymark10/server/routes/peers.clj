@@ -36,7 +36,9 @@
             [waymark10.server.peer-calls :as peer-calls]
             [waymark10.server.peer-surface :as peer-surface]
             [waymark10.server.peering.address :as address]
+            [waymark10.server.events :as server-events]
             [waymark10.server.peering.asks :as asks]
+            [waymark10.server.peering.counts :as counts]
             [waymark10.server.peering.events :as peer-events]
             [waymark10.server.peering.owner :as owner]
             [waymark10.server.peering.remote :as remote]
@@ -219,10 +221,21 @@
         (max 0)
         (min most))))
 
+(defn- client-alive?
+  "Is the client of poll `req` still there? http-kit's channel knows; a
+  request without one, made in process, is."
+  [req]
+  (if-some [ch (:async-channel req)]
+    (server-events/channel-alive? ch)
+    true))
+
 (defn- calls-get
   "GET /api/-/peers/{id}/calls?wait=n — the calls this engine forwards to
   the peer, as soon as one waits, or an empty list when the wait ends
-  (R-2.4). It stamps `seen_at` as it starts and as it answers."
+  (R-2.4). It stamps `seen_at` as it starts and as it answers. A poll
+  whose client is gone stops waiting, and the calls it took go back to
+  the head of the queue for the next poll; it is counted, with the
+  calls handed, and the answer names this process (`served_by`)."
   [eng]
   (fn [{{:keys [id]} :path-params :as req}]
     (authenticate! eng req id)
@@ -234,12 +247,19 @@
                          (query-param req "wants_refused"))
     ;; R-2.15: an ask the other engine leaves unanswered says so
     (peers/wants-heard! eng id (now-of eng))
-    (let [calls (relay-calls/take! id (* 1000 (long (wait-of req))))
+    (counts/poll-opened! eng id)
+    (let [took (try (relay-calls/take! id (* 1000 (long (wait-of req))) #(client-alive? req))
+                    (finally (counts/poll-closed! eng id)))
+          calls (if (or (empty? took) (client-alive? req))
+                  took
+                  (do (counts/count! eng id :calls_returned (relay-calls/give-back! id took))
+                      []))
+          _ (counts/count! eng id :calls_handed (count calls))
           row (peers/peer-row eng id)
           rotate (peers/rotate-message eng row)
           wants (asks/wants-message row)]
       (peers/seen! eng id (now-of eng))
-      (router/json-response 200 (cond-> {:calls calls}
+      (router/json-response 200 (cond-> {:calls calls :served_by counts/served-by}
                                   rotate (assoc :rotate rotate)
                                   wants (assoc :wants wants))))))
 
@@ -254,8 +274,9 @@
       (peers/seen! eng id (now-of eng))
       (when-not (and (map? doc) (integer? (:status doc)))
         (invalid! "Send the answer: {\"status\", \"headers\", \"body\"}."))
-      (router/json-response 200 {:id (str call)
-                                 :landed (relay-calls/answer! id call (select-keys doc [:status :headers :body]))}))))
+      (let [landed (relay-calls/answer! id call (select-keys doc [:status :headers :body]))]
+        (when landed (counts/count! eng id :calls_answered 1))
+        (router/json-response 200 {:id (str call) :landed landed})))))
 
 (defn- forward-post
   "POST /api/-/peers/{id}/forward — the call of R-2.4 without its id,
