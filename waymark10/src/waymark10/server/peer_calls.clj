@@ -125,7 +125,9 @@
   (let [{:keys [status headers body]} (p/->response e)]
     {:status status :headers (headers-back headers) :body body}))
 
-(defn- problem [type status title data]
+(defn problem
+  "A problem of `type` as the answer a forward gives."
+  [type status title data]
   (answer-of (p/problem type status title data)))
 
 (defonce ^{:doc "(fn [eng peer-id]), run on its own thread when a forward to that
