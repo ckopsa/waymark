@@ -1336,8 +1336,10 @@ spec-relay.md § 2 with the key of the peer row.
   second of the client leaving, and calls it took once the client was
   gone go back to the head of the queue, in their order, while their
   callers still wait, for the next poll; each is counted in
-  `calls_returned`. The client is judged before the answer is written:
-  an answer lost in the write itself is not seen.
+  `calls_returned`. The answer is written through the poll's channel,
+  and its calls are held until the write takes it: when the client
+  closes before the answer is written, or the write fails, they go back
+  the same way, counted in `calls_returned` and not in `calls_handed`.
 - **R-2.5** `POST /api/-/peers/{id}/calls/{call}` with `{"status",
   "headers", "body"}` gives the answer to the caller that waits. It
   answers `{"id", "landed"}`. The first answer wins (relay R-4.4).

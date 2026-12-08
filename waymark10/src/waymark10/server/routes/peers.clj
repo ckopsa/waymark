@@ -31,6 +31,7 @@
   its path names (owner/sees?, R-5.1), then forwarded by the link
   (peer-calls/forward!) and its answer rewritten (peering/rewrite, § 6)."
   (:require [clojure.string :as str]
+            [org.httpkit.server :as http]
             [waymark10.server.invoke :as inv]
             [waymark10.server.outside-principal :as op]
             [waymark10.server.peer-calls :as peer-calls]
@@ -229,13 +230,70 @@
     (server-events/channel-alive? ch)
     true))
 
+(defn- give-back!
+  "Put `calls` back at the head of peer `id`'s queue, counted (R-2.4)."
+  [eng id calls]
+  (when (seq calls)
+    (counts/count! eng id :calls_returned (relay-calls/give-back! id calls))))
+
+(defn- take-calls!
+  "The calls poll `req` of peer `id` takes, waiting at most its `wait`;
+  none when its client left, the ones it took given back."
+  [eng id req]
+  (counts/poll-opened! eng id)
+  (let [took (try (relay-calls/take! id (* 1000 (long (wait-of req))) #(client-alive? req))
+                  (finally (counts/poll-closed! eng id)))]
+    (if (or (empty? took) (client-alive? req))
+      took
+      (do (give-back! eng id took) []))))
+
+(defn- poll-answer
+  "The answer to peer `id`'s poll carrying `calls`, with the rotate and
+  the ask its row holds; it stamps `seen_at`."
+  [eng id calls]
+  (let [row (peers/peer-row eng id)
+        rotate (peers/rotate-message eng row)
+        wants (asks/wants-message row)]
+    (peers/seen! eng id (now-of eng))
+    (router/json-response 200 (cond-> {:calls calls :served_by counts/served-by}
+                                rotate (assoc :rotate rotate)
+                                wants (assoc :wants wants)))))
+
+(defn- answer-through
+  "Answer poll `req` of peer `id` on its http-kit channel (R-2.4). The
+  calls it takes are held until `send!` takes the answer: when the
+  client closes first, or `send!` fails, they go back to the head of the
+  queue and are not counted as handed."
+  [eng id req]
+  (let [held (atom nil)
+        closed (atom false)
+        back! #(give-back! eng id (first (swap-vals! held (constantly nil))))]
+    (http/as-channel
+     req
+     {:on-open
+      (fn [ch]
+        (let [answer (try (let [calls (take-calls! eng id req)]
+                            (reset! held calls)
+                            (when @closed (back!))
+                            (poll-answer eng id calls))
+                          (catch Throwable e (back!) (throw e)))]
+          (if (http/send! ch answer)
+            (counts/count! eng id :calls_handed (count (first (swap-vals! held (constantly nil)))))
+            (back!))))
+      :on-close
+      (fn [_ch _status]
+        (reset! closed true)
+        (back!))})))
+
 (defn- calls-get
   "GET /api/-/peers/{id}/calls?wait=n — the calls this engine forwards to
   the peer, as soon as one waits, or an empty list when the wait ends
   (R-2.4). It stamps `seen_at` as it starts and as it answers. A poll
   whose client is gone stops waiting, and the calls it took go back to
-  the head of the queue for the next poll; it is counted, with the
-  calls handed, and the answer names this process (`served_by`)."
+  the head of the queue for the next poll, as do the calls of an answer
+  whose write fails (`answer-through`); they are counted, with the calls
+  handed, and the answer names this process (`served_by`). A request
+  without an http-kit channel, made in process, is answered in turn."
   [eng]
   (fn [{{:keys [id]} :path-params :as req}]
     (authenticate! eng req id)
@@ -247,21 +305,11 @@
                          (query-param req "wants_refused"))
     ;; R-2.15: an ask the other engine leaves unanswered says so
     (peers/wants-heard! eng id (now-of eng))
-    (counts/poll-opened! eng id)
-    (let [took (try (relay-calls/take! id (* 1000 (long (wait-of req))) #(client-alive? req))
-                    (finally (counts/poll-closed! eng id)))
-          calls (if (or (empty? took) (client-alive? req))
-                  took
-                  (do (counts/count! eng id :calls_returned (relay-calls/give-back! id took))
-                      []))
-          _ (counts/count! eng id :calls_handed (count calls))
-          row (peers/peer-row eng id)
-          rotate (peers/rotate-message eng row)
-          wants (asks/wants-message row)]
-      (peers/seen! eng id (now-of eng))
-      (router/json-response 200 (cond-> {:calls calls :served_by counts/served-by}
-                                  rotate (assoc :rotate rotate)
-                                  wants (assoc :wants wants))))))
+    (if (:async-channel req)
+      (answer-through eng id req)
+      (let [calls (take-calls! eng id req)]
+        (counts/count! eng id :calls_handed (count calls))
+        (poll-answer eng id calls)))))
 
 (defn- call-post
   "POST /api/-/peers/{id}/calls/{call} — {status, headers, body}, handed
