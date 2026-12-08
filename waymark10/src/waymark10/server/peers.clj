@@ -1550,7 +1550,7 @@
    [:refused {:optional true
               :x-display {:widget "prose"
                           :label "What was refused"
-                          :help "The sentence of the last pairing or rotate the other engine did not take, of a changed url whose engine has not answered with this peer's key, or of the last publication this engine refused, or empty. Engine-written."}}
+                          :help "The sentence of the last pairing or rotate the other engine did not take, of a changed url whose engine has not answered with this peer's key, or of the last publication this engine refused; that the peer polls and does not answer the calls it is given (R-2.14), or has not answered what this engine asked of it (R-2.15); that this engine took a call from the peer and could not answer it, with why and when (R-2.17); or empty. Engine-written."}}
     [:maybe [:string {:max 1000}]]]])
 
 (defn- reads-row?
