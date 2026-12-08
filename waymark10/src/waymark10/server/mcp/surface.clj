@@ -720,6 +720,50 @@
                          "a halt or a parked state means say why and stop, "
                          "and the ledger says what this seat has cost"))))))
 
+(def ^:private ask-tables
+  [:powers :powers_note :constraints :constraints_note
+   :glob_constraints :glob_constraints_note])
+
+(defn filter-discover
+  "The discover document `doc` narrowed by waymark_discover's optional
+  arguments: `domain` and `nav` keep the kinds whose entry names that
+  domain or tier, `granted_only` the kinds `vis` admits (every kind
+  when unscoped), and `include: \"index\"` compacts each entry to its
+  href, nav, domain and action_count and doors.ask's powers tables to
+  `powers_count` — anchor, seat, posture and the rest ride unchanged.
+  An `include` other than full or index is a 422."
+  [doc vis {:keys [domain nav granted_only include]}]
+  (when (and (some? include) (not (#{"full" "index"} (str include))))
+    (throw (p/problem :invalid-argument 422 "Invalid argument"
+                      {:detail (str "include must be \"full\" or \"index\", not "
+                                    (pr-str include) ".")
+                       :argument "include"
+                       :given include
+                       :enum ["full" "index"]})))
+  (let [granted? (and (contains? #{true "true"} granted_only) vis)
+        keep? (fn [[k e]]
+                (and (or (nil? domain) (= (str domain) (:domain e)))
+                     (or (nil? nav) (= (str nav) (:nav e)))
+                     (or (not granted?) (boolean ((:kind? vis) (keyword (name k)))))))
+        index? (= "index" (some-> include str))
+        compact (fn [e]
+                  (cond-> {:href (:href e) :nav (:nav e)
+                           :action_count (count (:actions e))}
+                    (:domain e) (assoc :domain (:domain e))))
+        kept (into (sorted-map) (filter keep?) (:resources doc))]
+    (cond-> (assoc doc
+                   :kinds (vec (sort (map name (keys kept))))
+                   :resources (if index?
+                                (into (sorted-map)
+                                      (map (fn [[k e]] [k (compact e)]))
+                                      kept)
+                                kept))
+      (and index? (map? (get-in doc [:doors :ask])))
+      (update-in [:doors :ask]
+                 (fn [ask]
+                   (assoc (apply dissoc ask ask-tables)
+                          :powers_count (count (:powers ask))))))))
+
 (defn with-granted-kinds
   "A vocabulary-open caller (connector, delegate, bootstrap) reads the
   whole requestable catalog in `kinds`, so it cannot tell from them
@@ -732,15 +776,16 @@
            (vec (sort (filter #((:kind? vis) (keyword %)) (:kinds doc)))))
     doc))
 
-(defn discover [eng call session _args]
+(defn discover [eng call session args]
   (let [resp (call (request session :get "/api/.well-known/waymark" {}))
         doc (when (<= 200 (:status resp 500) 299) (body-json resp))
         vis (:visibility session)]
     (if (map? doc)
-      (result (wire/write-json
-               (with-granted-kinds vis
-                 (update-in doc [:doors :ask] merge
-                            (ask-door eng vis)))))
+      (let [doc (update-in doc [:doors :ask] merge (ask-door eng vis))]
+        ;; no arguments: the whole document, byte for byte as before
+        (result (wire/write-json
+                 (with-granted-kinds vis
+                   (if (seq args) (filter-discover doc vis args) doc)))))
       (pass-through resp))))
 
 (defn powers
