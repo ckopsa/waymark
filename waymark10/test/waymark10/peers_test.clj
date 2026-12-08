@@ -561,6 +561,25 @@
     (testing "the engine's own read names no caller and reads the row"
       (is (some? (row-of eng id))))))
 
+(defn- selector-threads
+  "How many java.net.http selector threads are alive in this JVM."
+  []
+  (count (filter #(and (.isAlive ^Thread %)
+                       (str/ends-with? (.getName ^Thread %) "SelectorManager"))
+                 (keys (Thread/getAllStackTraces)))))
+
+(deftest a-send-leaves-no-selector-thread-behind
+  ;; each send opens its own HttpClient and closes it when it ends
+  (let [k (.getPrivate (peers/new-key-pair))
+        before (selector-threads)
+        answers (doall (for [_ (range 20)]
+                         (peers/send! "http://127.0.0.1:1" :get "/api/-/peers/x/hello" k nil)))
+        settled (loop [n 0]
+                  (let [c (selector-threads)]
+                    (if (or (<= c (+ before 2)) (>= n 50)) c (do (Thread/sleep 100) (recur (inc n))))))]
+    (is (every? #(= 0 (:status %)) answers) "nothing listens there")
+    (is (<= settled (+ before 2)) "twenty sends, and the selector threads did not grow with them")))
+
 (defn- guard-names [rdef]
   (into #{} (map (comp name :name))
         (concat (:create-guards rdef) (mapcat :guards (vals (:actions rdef))))))
