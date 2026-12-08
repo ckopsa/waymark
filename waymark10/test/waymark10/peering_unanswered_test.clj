@@ -5,6 +5,7 @@
   test double of its loop keeps polling and drops each call it is
   given, or drops the ask its poll carries, as an older engine might."
   (:require [clojure.test :refer [deftest is testing]]
+            [org.httpkit.server :as http]
             [waymark10.resource :as r]
             [waymark10.server.engine :as engine]
             [waymark10.server.invoke :as inv]
@@ -206,6 +207,38 @@
               (testing "the row counts it as put back (R-2.4)"
                 (is (eventually #(= 1 (:calls_returned (data-of hosted hid)))))
                 (is (= 1 (:calls_handed (data-of hosted hid))))))))))))
+
+(defn- lost-poll!
+  "Run `eng`'s poll of peer `id` through a stand-in http-kit channel
+  whose answer is lost: `lose` is :send (send! fails) or :close (the
+  client closes before the answer is written)."
+  [eng id lose]
+  (with-redefs [http/as-channel
+                (fn [_req {:keys [on-open on-close]}]
+                  (with-redefs [http/send! (fn [ch & _]
+                                             (case lose
+                                               :send false
+                                               :close (do (on-close ch :client-close) true)))]
+                    (on-open ::channel))
+                  {:body ::channel})]
+    (#'peer-routes/answer-through eng id {:query-string "wait=5"})))
+
+(deftest a-poll-answer-lost-in-the-write-goes-to-the-next-poll
+  ;; A sync handler could not see its write fail: the calls of an answer
+  ;; lost in the write were gone. Now the poll answers through its
+  ;; channel and hands them back.
+  (with-redefs [counts/flush-ms 0]
+    (doseq [lose [:send :close]]
+      (let [{:keys [hosted laptop hid lid tid]} (paired)
+            answer (future (peer-calls/forward! hosted hid {:method :get :path (str "/api/tickets/" tid)}))]
+        (is (eventually #(= 1 (:calls_offered (data-of hosted hid)))))
+        (lost-poll! hosted hid lose)
+        (testing (str lose ": the next poll takes the call, and it is answered")
+          (is (= 1 (:calls (remote/poll-once! laptop lid 5))))
+          (is (= 200 (:status (deref answer 10000 nil)))))
+        (testing (str lose ": the row counts it as put back, and handed once (R-2.4)")
+          (is (eventually #(= 1 (:calls_returned (data-of hosted hid)))))
+          (is (= 1 (:calls_handed (data-of hosted hid)))))))))
 
 (deftest an-older-poller-that-reads-only-calls-still-answers
   ;; R-2.16: the poll's answer only gained keys. A loop that takes no
