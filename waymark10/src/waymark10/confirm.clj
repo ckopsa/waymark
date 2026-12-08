@@ -21,13 +21,15 @@
   "This action requires confirmation.")
 
 (defn consequence-of
-  "The confirm gate's text, read off the row's own rendered entry — the
-  declaration's `:consequence` rides the wire as display.description,
-  a per-origin map already resolved against this row's state. The
-  label stands in when the entry carries no description, and `fallback`
-  when it carries neither."
+  "The confirm gate's text, read off the row's own rendered entry — a
+  confirm entry states it as safety.consequence; the declaration's
+  `:consequence` also rides the wire as display.description, a
+  per-origin map already resolved against this row's state. The label
+  stands in when the entry carries neither, and `fallback` when it
+  carries none of them."
   [entry]
-  (or (get-in entry [:display :description])
+  (or (get-in entry [:safety :consequence])
+      (get-in entry [:display :description])
       (get-in entry [:display :label])
       fallback))
 
