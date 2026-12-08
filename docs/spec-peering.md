@@ -1332,6 +1332,18 @@ spec-relay.md § 2 with the key of the peer row.
   in `polled` on its own row, so its person sees whether its polls land
   on one process or more.
 
+  The mounting engine also counts each request to
+  `GET /api/-/peers/{id}/calls` whose id names a peer row, in the same
+  memory, and writes the counts on the row in the same way:
+  `polls_received` when the request comes, before the engine checks its
+  signature, and `polls_failed` when the answer has a status other than
+  200. Each has the time of its last one in `<count>_at`. `poll_failure`
+  is one sentence: the status and the reason of the last refused poll.
+  It does not hold a header, a signature, a key or a body. Thus the
+  person sees if the polls do not come, or if they come and fail. A
+  request whose id names no peer row is not counted. A peer does not
+  read these fields (R-4.2).
+
   A poll whose client is gone hands nothing. It stops waiting within a
   second of the client leaving, and calls it took once the client was
   gone go back to the head of the queue, in their order, while their

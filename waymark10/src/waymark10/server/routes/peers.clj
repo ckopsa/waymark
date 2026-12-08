@@ -285,6 +285,16 @@
         (reset! closed true)
         (back!))})))
 
+(defn- poll-failure
+  "One sentence for a poll refused by `e`: its status and its reason, never
+  a header, a signature, a key or a body."
+  [e]
+  (let [{:keys [status title detail]} (ex-data e)
+        s (if (integer? status)
+            (str status " " title (when detail (str ": " detail)))
+            "500: the engine failed before it answered the poll.")]
+    (subs s 0 (min 1000 (count s)))))
+
 (defn- calls-get
   "GET /api/-/peers/{id}/calls?wait=n — the calls this engine forwards to
   the peer, as soon as one waits, or an empty list when the wait ends
@@ -293,23 +303,36 @@
   the head of the queue for the next poll, as do the calls of an answer
   whose write fails (`answer-through`); they are counted, with the calls
   handed, and the answer names this process (`served_by`). A request
-  without an http-kit channel, made in process, is answered in turn."
+  without an http-kit channel, made in process, is answered in turn.
+  Each poll whose id names a peer row is counted as it arrives, before
+  `authenticate!`, and again when it is answered other than 200, with
+  the sentence of `poll-failure` (R-2.4)."
   [eng]
   (fn [{{:keys [id]} :path-params :as req}]
-    (authenticate! eng req id)
-    (peers/seen! eng id (now-of eng))
-    ;; R-1.31: the confirm of a rotate this row's answer carried
-    (peers/rotate-confirmed! eng id (query-param req "rotated"))
-    ;; R-1.18c: the state of this row's ask, as the other engine took it
-    (asks/poll-answered! eng id (query-param req "wants_hash") (query-param req "wants_state")
-                         (query-param req "wants_refused"))
-    ;; R-2.15: an ask the other engine leaves unanswered says so
-    (peers/wants-heard! eng id (now-of eng))
-    (if (:async-channel req)
-      (answer-through eng id req)
-      (let [calls (take-calls! eng id req)]
-        (counts/count! eng id :calls_handed (count calls))
-        (poll-answer eng id calls)))))
+    (let [known? (some? (try (peers/peer-row eng id) (catch Exception _ nil)))]
+      (when known? (counts/poll-received! eng id))
+      (try
+        (authenticate! eng req id)
+        (peers/seen! eng id (now-of eng))
+        ;; R-1.31: the confirm of a rotate this row's answer carried
+        (peers/rotate-confirmed! eng id (query-param req "rotated"))
+        ;; R-1.18c: the state of this row's ask, as the other engine took it
+        (asks/poll-answered! eng id (query-param req "wants_hash") (query-param req "wants_state")
+                             (query-param req "wants_refused"))
+        ;; R-2.15: an ask the other engine leaves unanswered says so
+        (peers/wants-heard! eng id (now-of eng))
+        (let [resp (if (:async-channel req)
+                     (answer-through eng id req)
+                     (let [calls (take-calls! eng id req)]
+                       (counts/count! eng id :calls_handed (count calls))
+                       (poll-answer eng id calls)))
+              status (:status resp)]
+          (when (and known? (integer? status) (not= 200 status))
+            (counts/poll-failed! eng id (str status ": the poll was answered without its calls.")))
+          resp)
+        (catch Throwable e
+          (when known? (counts/poll-failed! eng id (poll-failure e)))
+          (throw e))))))
 
 (defn- call-post
   "POST /api/-/peers/{id}/calls/{call} — {status, headers, body}, handed
