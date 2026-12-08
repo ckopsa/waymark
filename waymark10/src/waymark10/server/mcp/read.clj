@@ -21,8 +21,27 @@
         "is absent, not refused. This answer is also where most "
         "x-options recipes land (see waymark_schema): when a field "
         "says its options come from here, the tokens are in THIS "
-        "document, at the path the recipe names.")
-   :input-schema {:type "object" :properties {} :additionalProperties false}})
+        "document, at the path the recipe names. Called with no "
+        "arguments it answers the whole document; `domain`, `nav`, "
+        "`granted_only` and `include: \"index\"` narrow it to a compact "
+        "index when you only need to find a kind.")
+   :input-schema {:type "object"
+                  :properties
+                  {:domain {:type "string"
+                            :description "Only the kinds whose domain is this one."}
+                   :nav {:type "string"
+                         :description (str "Only the kinds of this navigation "
+                                           "tier (primary, secondary, engine).")}
+                   :granted_only {:type "boolean"
+                                  :description (str "True keeps only the kinds "
+                                                    "your grant admits.")}
+                   :include {:type "string" :enum ["full" "index"]
+                             :description (str "full (default): each kind's "
+                                               "whole entry. index: each kind "
+                                               "as href, nav, domain and "
+                                               "action_count, and doors.ask's "
+                                               "powers tables as powers_count.")}}
+                  :additionalProperties false}})
 
 (def schema-tool
   {:name "waymark_schema"
