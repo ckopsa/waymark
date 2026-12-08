@@ -37,7 +37,8 @@
   (:import (java.io InputStream)
            (java.nio.charset StandardCharsets)
            (java.time Instant)
-           (java.util.concurrent Semaphore)))
+           (java.util.concurrent ExecutionException Semaphore)
+           (java.util.concurrent.atomic AtomicBoolean)))
 
 (set! *warn-on-reflection* true)
 
@@ -564,7 +565,12 @@
   peer:<id> with its serve grant (R-2.7) → the answer of R-2.5. A row
   that is not live, or wears no approved serve grant, gets a 403 and
   nothing runs. At most 8 calls of one peer run at the same time; the
-  others wait here. An answer body over 4 MiB is not sent: a 502
+  others wait here. A call runs on its own thread and gives its slot
+  back when it returns, when it runs past `*answer-ms*`, or when the
+  thread that waits on it is interrupted: a call stuck where an
+  interrupt does not reach (a socket read with no limit) holds no slot
+  for good. One past its limit is answered with a 502
+  `peer-call-failed`. An answer body over 4 MiB is not sent: a 502
   `peer-answer-too-large` with its size is."
   [eng id call]
   (let [row (peers/peer-row eng id)
@@ -578,19 +584,29 @@
                           :else "This peer has no approved serve grant, so this engine runs no call for it.")
                 :peer (peer-name row)
                 :standing st})
-      (let [sem (slots-of id)]
-        (.acquire sem)
+      (let [sem (slots-of id)
+            _ (.acquire sem)
+            freed (AtomicBoolean.)
+            free! #(when (.compareAndSet freed false true) (.release sem))
+            limit (long *answer-ms*)
+            fut (future (try (run-locally eng row vis call) (finally (free!))))]
         (try
-          (let [answer (run-locally eng row vis call)
-                size (size-of (:body answer))]
-            (if (> size (long max-answer-bytes))
-              (problem :peer-answer-too-large 502 "The answer is too large"
-                       {:detail "An answer sent to a peer carries at most 4 MiB of body."
-                        :size size :limit max-answer-bytes})
-              answer))
-          (catch Exception e
-            (if (p/problem? e)
-              (answer-of e)
+          (let [answer (deref fut limit ::late)]
+            (if (= ::late answer)
               (problem :peer-call-failed 502 "The call failed here"
-                       {:detail (str "The call failed on this engine: " (or (ex-message e) (str e)))})))
-          (finally (.release sem)))))))
+                       {:detail (str "The call failed on this engine: it ran past its limit of " limit " ms")})
+              (let [size (size-of (:body answer))]
+                (if (> size (long max-answer-bytes))
+                  (problem :peer-answer-too-large 502 "The answer is too large"
+                           {:detail "An answer sent to a peer carries at most 4 MiB of body."
+                            :size size :limit max-answer-bytes})
+                  answer))))
+          (catch Exception e
+            (let [^Throwable e (if (instance? ExecutionException e) (or (.getCause ^ExecutionException e) e) e)]
+              (if (p/problem? e)
+                (answer-of e)
+                (problem :peer-call-failed 502 "The call failed here"
+                         {:detail (str "The call failed on this engine: " (or (ex-message e) (str e)))}))))
+          (finally
+            (when-not (future-done? fut) (future-cancel fut))
+            (free!)))))))

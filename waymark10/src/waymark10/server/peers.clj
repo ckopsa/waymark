@@ -225,17 +225,21 @@
 (defn- base-path [url]
   (str/replace (str (.getPath (URI. (str url)))) #"/+$" ""))
 
+(def ^:dynamic *send-ms*
+  "How long one request to another engine waits for its answer."
+  30000)
+
 (defn send!
   "One request to the engine at `url`, signed by `k` as spec-relay.md § 2
   signs one → {:status :headers :body}, or {:status 0 :why} when it
-  cannot be reached."
+  cannot be reached or gives no answer within `*send-ms*`."
   [url method path ^PrivateKey k body]
   (try
     (let [ts (str (.getEpochSecond (Instant/now)))
           msg (relays/signed-string method (str (base-path url) path) ts
                                     (.getBytes (str (or body "")) StandardCharsets/UTF_8))
           h (get @handlers url)
-          session (client/connect url (cond-> {} h (assoc :handler h)))]
+          session (client/connect url (cond-> {:timeout-ms *send-ms*} h (assoc :handler h)))]
       ((:request-fn session) {:method method :path path
                               :headers {"content-type" "application/json"
                                         "waymark-relay-timestamp" ts

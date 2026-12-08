@@ -122,14 +122,17 @@
   (-> p (str/replace " " "%20") (str/replace "[" "%5B") (str/replace "]" "%5D")))
 
 (defn- http-request-fn
-  "The real transport: java.net.http against base-url."
-  [^String base-url]
+  "The real transport: java.net.http against base-url. With `timeout-ms`
+  each request is let go when no answer has come in that long."
+  [^String base-url timeout-ms]
   (let [client (-> (HttpClient/newBuilder)
                    (.connectTimeout (Duration/ofSeconds 10))
                    (.build))]
     (fn [{:keys [method path headers body]}]
       (let [builder (HttpRequest/newBuilder
                      (URI/create (str base-url (encode-path path))))
+            builder (cond-> ^HttpRequest$Builder builder
+                      timeout-ms (.timeout (Duration/ofMillis (long timeout-ms))))
             builder (reduce-kv (fn [^HttpRequest$Builder b k v]
                                  (.header b (str k) (str v)))
                                builder (or headers {}))
@@ -159,12 +162,14 @@
                 the principal must be the grant's audience)
   Seams:
     :handler    a ring handler used as the transport (tests)
+    :timeout-ms how long one request waits for its answer; with none it
+                waits without a limit of its own
     :key-store  an atom of {logical-attempt-key → Idempotency-Key},
                 pass a persisted one so retries survive the process
                 (the CLI's session file does exactly this)
   The session also carries :graph — effect.to edges learned from
   every document seen, the basis for plan."
-  [base-url {:keys [principal bearer grant handler key-store presence]}]
+  [base-url {:keys [principal bearer grant handler key-store presence timeout-ms]}]
   {:base-url base-url
    :headers (cond-> {"content-type" "application/json"}
               principal (merge (principal-headers principal))
@@ -172,7 +177,7 @@
               grant (assoc "x-waymark-grant" grant))
    :request-fn (if handler
                  (ring-request-fn handler)
-                 (http-request-fn base-url))
+                 (http-request-fn base-url timeout-ms))
    :key-store (or key-store (atom {}))
    ;; presence: the session marks where it is looking as it reads
    ;; (hand-in-hand beat 2 — a following human's screen breathes with
