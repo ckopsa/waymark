@@ -1,8 +1,10 @@
 (ns waymark10.server.peering.counts
   "What a mounting engine counts of the calls it forwards through a
   peer's long poll (docs/spec-peering.md R-2.4): calls offered, handed,
-  answered and returned, each with the time of its last one, and the
-  polls of the peer that wait in THIS process now.
+  answered and returned, each with the time of its last one, the
+  polls of the peer that wait in THIS process now, and the polls it
+  received and those answered other than 200, with the last one's
+  sentence.
 
   IN MEMORY, per process: a restart starts them at zero. `served-by`, a
   short random id of this process, and `served-since`, its start, are
@@ -28,7 +30,8 @@
   10000)
 
 (defonce ^:private counts
-  ;; peer id → {:calls_offered n :calls_offered_at "…" … :polls_open n}
+  ;; peer id → {:calls_offered n :calls_offered_at "…" … :polls_open n
+  ;;            :polls_received n … :poll_failure "…"}
   (atom {}))
 
 (defonce ^:private flushes
@@ -69,7 +72,8 @@
 
 (defn count!
   "Count `n` calls of `what` (:calls_offered, :calls_handed,
-  :calls_answered or :calls_returned) for peer `id`, with the time."
+  :calls_answered, :calls_returned or :polls_received) for peer `id`,
+  with the time."
   [eng id what n]
   (when (pos? (long n))
     (swap! counts update (str id)
@@ -88,4 +92,19 @@
   "A poll of peer `id` stopped waiting."
   [eng id]
   (swap! counts update-in [(str id) :polls_open] #(max 0 (dec (long (or % 1)))))
+  (flush! eng id))
+
+(defn poll-received!
+  "A poll of peer `id` arrived, before its signature is judged."
+  [eng id]
+  (count! eng id :polls_received 1))
+
+(defn poll-failed!
+  "A poll of peer `id` was answered other than 200; `why` is one sentence,
+  its status and its reason."
+  [eng id why]
+  (swap! counts update (str id)
+         (fn [m] (-> m
+                     (update :polls_failed (fnil + 0) 1)
+                     (assoc :polls_failed_at (str (Instant/now)) :poll_failure why))))
   (flush! eng id))

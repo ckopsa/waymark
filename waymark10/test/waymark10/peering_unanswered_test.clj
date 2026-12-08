@@ -184,6 +184,31 @@
       (testing "the serving row names the process its poll landed on"
         (is (= counts/served-by (:polled (data-of laptop lid))))))))
 
+(deftest the-row-counts-the-polls-it-receives
+  (with-redefs [counts/flush-ms 0]
+    (testing "a poll with a bad signature is received and failed, with its sentence (R-2.4)"
+      (let [{:keys [hosted hid]} (paired)
+            resp ((engine/handler hosted)
+                  {:request-method :get
+                   :uri (str "/api/-/peers/" hid "/calls")
+                   :query-string "wait=0"
+                   :headers {"waymark-relay-timestamp" (str (.getEpochSecond (Instant/now)))
+                             "waymark-relay-signature" "not-a-signature"}})]
+        (is (= 401 (:status resp)))
+        (is (eventually #(= 1 (:polls_failed (data-of hosted hid)))))
+        (let [d (data-of hosted hid)]
+          (is (= 1 (:polls_received d)))
+          (is (some? (:polls_received_at d)))
+          (is (some? (:polls_failed_at d)))
+          (is (re-find #"^401 Unauthenticated: The Waymark-Relay-Signature does not verify" (str (:poll_failure d))))
+          (is (not (re-find #"not-a-signature" (str (:poll_failure d))))))))
+    (testing "a good poll is received and not failed"
+      (let [{:keys [hosted laptop hid lid]} (paired)]
+        (remote/poll-once! laptop lid 1)
+        (is (eventually #(= 1 (:polls_received (data-of hosted hid)))))
+        (is (nil? (:polls_failed (data-of hosted hid))))
+        (is (nil? (:poll_failure (data-of hosted hid))))))))
+
 (deftest a-call-taken-by-a-poll-whose-client-is-gone-goes-to-the-next-poll
   ;; A sync handler's take! once waited out its whole wait whoever was
   ;; still listening: a call offered after its client left was drained

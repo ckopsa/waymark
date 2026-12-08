@@ -1551,6 +1551,13 @@
    (engine-written :calls_returned "Calls put back" "How many calls a poll whose client was gone took and put back at the head of the queue for the next poll." [:maybe :int])
    (engine-written :calls_returned_at "Last put back" "When the last of them was." [:maybe :waymark/instant])
    (engine-written :polls_open "Its polls waiting" "How many long polls of this peer waited in that process when it last wrote these counts." [:maybe :int])
+   (engine-written :polls_received "Its polls received" "How many long polls of this peer came to that process, counted before their signature is checked (R-2.4)." [:maybe :int])
+   (engine-written :polls_received_at "Last poll received" "When the last of them came." [:maybe :waymark/instant])
+   (engine-written :polls_failed "Its polls refused" "How many of them that process answered with a status other than 200." [:maybe :int])
+   (engine-written :polls_failed_at "Last poll refused" "When the last of them was." [:maybe :waymark/instant])
+   (assoc-in (engine-written :poll_failure "Why its last poll failed" "One sentence: the status and the reason of that answer. It never holds a header, a signature, a key or a body."
+                             [:maybe [:string {:max 1000}]])
+             [1 :x-display :widget] "prose")
    (assoc-in (engine-written :served_by "Served by" "A short random id of the process of this engine that wrote these counts, at most each 10 seconds; two processes that answer for one address show as two ids (R-2.4)."
                              [:maybe [:string {:max 40}]])
              [1 :not-a-ref] "It names a process of this engine by a random id of its own: never a row id or a principal.")
