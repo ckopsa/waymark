@@ -149,7 +149,10 @@
   that client first. A seat grant that expired does not stand, so it is
   minted again, also when another grant of the delegate stands (ticket
   327e6937). The delegate's own grants are the only ones read, so a
-  revoke on one platform leaves the others' grants as they were. →
+  revoke on one platform leaves the others' grants as they were. A
+  standing grant is answered only after the seat is held for the
+  client again — a no-op when it is, and when a restate dropped it,
+  the self-heal that lifts the stale `model_not_held` wall. →
   that row, or nil."
   [eng principal]
   (when-some [person (some-> (:acts-for principal) str str/trim not-empty)]
@@ -160,11 +163,13 @@
               mine (filter #(= seat-id (some-> (get-in % [:data :seat]) str))
                            (rows eng :grant {:audience (str (:id principal))}))
               live (filter #(standing? eng %) mine)]
-          (or (first (filter #(= "accepted" (name (:state %))) live))
-              (first live)
-              (when (and (not-any? #(= "revoked" (name (:state %))) mine)
-                         (hold-for-client! eng seat client))
-                (mint! eng principal seat))))))))
+          (if-some [standing (or (first (filter #(= "accepted" (name (:state %))) live))
+                                 (first live))]
+            (do (hold-for-client! eng seat client)
+                standing)
+            (when (and (not-any? #(= "revoked" (name (:state %))) mine)
+                       (hold-for-client! eng seat client))
+              (mint! eng principal seat))))))))
 
 (defn after-approve!
   "Post-commit, beside grants/approval-effects! (the router calls both):

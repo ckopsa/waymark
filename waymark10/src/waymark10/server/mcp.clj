@@ -1688,25 +1688,6 @@
    "waymark_held" mcp-act/held-read
    "waymark_inbox" mcp-served/inbox-read})
 
-(defn- attempt
-  "One tool body, run behind the refusal boundary: a tagged problem —
-  the engine's own refusal, the gate core's 403/404, a dark Gate's
-  502 — comes back as tool output with isError set, and anything
-  else is logged and answered as an anonymous 500 problem."
-  [tool-name thunk]
-  (try
-    (thunk)
-    (catch Exception e
-      (if (p/problem? e)
-        (refusal e)
-        (do (binding [*out* *err*]
-              (println "waymark10 mcp tool" tool-name "failed -" (ex-message e)))
-            (with-meta (value-result {:type (str p/base-uri "internal-error")
-                                      :title "Internal error"
-                                      :status 500}
-                                     true)
-              {::status 500}))))))
-
 ;; the power answer's shape, its byte counts and its refusal test live
 ;; in mcp.gate (ticket 5ef47ef7)
 (def ^:private result-bytes mcp-gate/result-bytes)
@@ -1781,15 +1762,15 @@
   ([eng call gate-rpc session tool-name args]
    (cond
      (contains? bodies tool-name)
-     (attempt tool-name
+     (mcp-wire/attempt session tool-name
               #((get bodies tool-name) eng call session (or args {})))
 
      (= "waymark_powers" tool-name)
-     (attempt tool-name
+     (mcp-wire/attempt session tool-name
               #(value-result (mcp-surface/powers eng gate-rpc (:visibility session) (:principal session))))
 
      (= "waymark_power" tool-name)
-     (attempt tool-name
+     (mcp-wire/attempt session tool-name
               #(let [;; THE NAME FIRST (waymark-fp62.6.3.12): a seat may
                      ;; spell a one-tool power's token, and the stamp
                      ;; and the cap below must see the TOOL it means
@@ -1830,12 +1811,12 @@
      ;; the sit needs the Gate caller too, for the bench it prepares
      ;; (R-12.29) — the one body that is not in `bodies`
      (= "waymark_sit" tool-name)
-     (attempt tool-name #(sit eng call gate-rpc session (or args {})))
+     (mcp-wire/attempt tool-name #(sit eng call gate-rpc session (or args {})))
 
      ;; the one model-visible app tool. It runs as the session's own
      ;; principal, so it is walled and counted like every tool above
      (and (= "waymark_show" tool-name) (app-session? eng session))
-     (attempt tool-name #(show eng call session (or args {})))
+     (mcp-wire/attempt tool-name #(show eng call session (or args {})))
 
      :else ::unknown-tool)))
 
@@ -1919,7 +1900,7 @@
      ;; the PERSON's tap, from the page: ahead of the closed-sitting
      ;; refusal and outside the sitting's counters
      (and (= "tools/call" (str method)) (app-tool? eng session (:name params)))
-     (rpc-result id (attempt (:name params)
+     (rpc-result id (mcp-wire/attempt (:name params)
                              #((app-bodies (str (:name params)))
                                eng call session (or (:arguments params) {}))))
      :else

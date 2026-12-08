@@ -133,6 +133,7 @@
   {secret_field} via expr :vars still leaks (the gate does not yet
   refuse a guard that names a secret field)."
   (:require [clojure.string :as str]
+            [waymark10.confirm :as confirm]
             [waymark10.demand :as demand]
             [waymark10.guards :as g]
             [waymark10.machine :as machine]
@@ -406,7 +407,11 @@
                               :reversible (boolean (:reversible safety))
                               :confirm (boolean (:confirm safety))}
                        (:fence safety) (assoc :fence true)
-                       (:final safety) (assoc :final (:final safety))))
+                       (:final safety) (assoc :final (:final safety))
+                       ;; the sentence waymark_invoke's acknowledge echoes,
+                       ;; stated where the confirm flag is
+                       (:confirm safety)
+                       (assoc :consequence (confirm/consequence-of {:display display}))))
       ;; the demand class (batch A): derived from the folded schema,
       ;; envelope-only — never fingerprinted
       true
