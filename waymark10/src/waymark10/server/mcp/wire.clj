@@ -391,6 +391,60 @@
     (vary-meta (result (body-text resp) true (:status resp))
                assoc :waymark10.server.mcp/own true)))
 
+(def ^:private wall-blind-tools
+  "The tools a walled session still reaches as they are: the map, the
+  seat's own door, and the powers list."
+  #{"waymark_discover" "waymark_sit" "waymark_powers"})
+
+(defn seat-halted-result
+  "`res` as the session's seat wall says it: when the seat behind the
+  session met a wall (`resolve-seat`'s `:reason` — model_not_held,
+  budget_reached, seat_not_active, sitting_budget_reached) and the
+  tool answered a 403 or 404, that answer is the wall, not a missing
+  grant, so it becomes a 409 `seat_halted` naming the reason and the
+  seat — one block, without `not-found-hint`, whose ask a walled seat
+  could never have approved. HTTP keeps its 404 concealment; this is
+  the tool's voice only. Anything else is `res` untouched."
+  [session res]
+  (let [seat (get-in session [:visibility :seat])
+        reason (:reason seat)]
+    (if (and (some? reason)
+             (:isError res)
+             (contains? #{403 404} (:waymark10.server.mcp/status (meta res))))
+      (refusal (p/problem :seat-halted 409 "Seat halted"
+                          {:error "seat_halted"
+                           :reason reason
+                           :seat (some-> (:id seat) str)
+                           :detail (or (:detail seat)
+                                       (str "The seat behind this session is halted: "
+                                            reason "."))}))
+      res)))
+
+(defn attempt
+  "One tool body, run behind the refusal boundary: a tagged problem —
+  the engine's own refusal, the gate core's 403/404, a dark Gate's
+  502 — comes back as tool output with isError set, and anything
+  else is logged and answered as an anonymous 500 problem. Given the
+  session, a tool outside `wall-blind-tools` answers through
+  `seat-halted-result`."
+  ([tool-name thunk]
+   (try
+     (thunk)
+     (catch Exception e
+       (if (p/problem? e)
+         (refusal e)
+         (do (binding [*out* *err*]
+               (println "waymark10 mcp tool" tool-name "failed -" (ex-message e)))
+             (with-meta (value-result {:type (str p/base-uri "internal-error")
+                                       :title "Internal error"
+                                       :status 500}
+                                      true)
+               {:waymark10.server.mcp/status 500}))))))
+  ([session tool-name thunk]
+   (cond->> (attempt tool-name thunk)
+     (and session (not (contains? wall-blind-tools tool-name)))
+     (seat-halted-result session))))
+
 ;; ── kind and action lookup ──────────────────────────────────────────
 
 (defn- remote-rdef
