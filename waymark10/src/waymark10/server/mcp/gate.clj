@@ -32,8 +32,21 @@
         "document is empty and carries the ask door; the moment an ask "
         "naming a dotted token (messages.read, email.read …) is "
         "approved, the same call fills in — no reconnect, no tool list "
-        "change. waymark_discover's doors.ask.powers lists the tokens.")
-   :input-schema {:type "object" :properties {} :additionalProperties false}})
+        "change. waymark_discover's doors.ask.powers lists the tokens. "
+        "`tools` reads only the named tools' entries, each with its input "
+        "schema, and lists a name you are not served under `absent`. "
+        "`include: \"index\"` lists every tool by name, capability and "
+        "first sentence, without schemas.")
+   :input-schema
+   {:type "object"
+    :properties
+    {:tools {:type "array" :items {:type "string"} :minItems 1 :maxItems 20
+             :description "Only these tools (bench__check …), each whole."}
+     :include {:type "string" :enum ["full" "index"]
+               :description (str "full (default): each entry whole. index: "
+                                 "each entry's capability and first "
+                                 "sentence, no input schema.")}}
+    :additionalProperties false}})
 
 (def power-tool
   {:name "waymark_power"

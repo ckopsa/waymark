@@ -265,6 +265,60 @@
         (is (= {} (:actions doc)))
         (is (some? (:ask doc)))))))
 
+;; ── waymark_powers' `tools` and `include` (ticket 8af6d816) ─────────
+
+(deftest waymark-powers-answers-only-the-tools-it-is-asked-for
+  (let [eng (fresh-engine {:clients {"emila" (fake-server (atom three-tools) (atom []))}})
+        _ (mint-capabilities! eng)
+        _ (a-server! eng {:name "emila" :powers emila-powers})
+        {:keys [session]} (wear! eng [{:kind "email.read" :actions []}
+                                      {:kind "email.send" :actions []}])
+        asked #(wire/read-json (text-of (tool! eng %1 "waymark_powers" %2)))
+        whole (powers-doc eng session)]
+    (testing "no arguments: the document as it was"
+      (is (= (wire/read-json (wire/write-json
+                              (gate/affordances-for eng (:visibility session))))
+             whole))
+      (is (not (contains? whole :absent))))
+    (testing "one granted tool: that entry whole, and nothing else"
+      (let [doc (asked session {:tools ["emila__read"]})]
+        (is (= {:emila__read (get-in whole [:links :emila__read])} (:links doc)))
+        (is (contains? (get-in doc [:links :emila__read :input :properties]) :uid))
+        (is (= {} (:actions doc)))
+        (is (= [] (:absent doc)))))
+    (testing "an ungranted name and an unserved one are absent alike"
+      (let [narrow (:session (wear! eng [{:kind "email.read" :actions []}]))
+            doc (asked narrow {:tools ["emila__read" "emila__send" "nobody__serves"]})]
+        (is (= #{:emila__read} (set (keys (:links doc)))))
+        (is (= {} (:actions doc)))
+        (is (= ["emila__send" "nobody__serves"] (:absent doc)))))
+    (testing "include index: every tool by name and capability, no input"
+      (let [doc (asked session {:include "index"})
+            entries (concat (vals (:links doc)) (vals (:actions doc)))]
+        (is (= (set (keys (:links whole))) (set (keys (:links doc)))))
+        (is (= (set (keys (:actions whole))) (set (keys (:actions doc)))))
+        (is (= "email.read" (get-in doc [:links :emila__read :capability])))
+        (is (= "email.send" (get-in doc [:actions :emila__send :capability])))
+        (is (str/starts-with? (get-in whole [:links :emila__read :description])
+                              (get-in doc [:links :emila__read :description])))
+        (is (not-any? #(contains? % :input) entries))
+        (is (not-any? #(contains? % :href) entries))))
+    (testing "tools and include together"
+      (let [doc (asked session {:tools ["emila__send"] :include "index"})]
+        (is (= {} (:links doc)))
+        (is (= #{:emila__send} (set (keys (:actions doc)))))
+        (is (not (contains? (get-in doc [:actions :emila__send]) :input)))))
+    (testing "a narrower grant reads no more with tools than without"
+      (let [narrow (:session (wear! eng [{:kind "email.read" :actions []}]))
+            without (powers-doc eng narrow)
+            with (asked narrow {:tools ["emila__read" "emila__search" "emila__send"]})]
+        (is (= (:links without) (:links with)))
+        (is (= {} (:actions without) (:actions with)))
+        (is (= ["emila__send"] (:absent with)))))
+    (testing "a bad argument is a refusal, not a narrower answer"
+      (is (true? (:isError (tool! eng session "waymark_powers" {:tools []}))))
+      (is (true? (:isError (tool! eng session "waymark_powers" {:include "all"})))))))
+
 ;; ── acceptance 3: the refusals, before any wire ─────────────────────
 
 (deftest waymark-power-refuses-an-unnamed-tool-and-demands-a-why

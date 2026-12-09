@@ -1767,7 +1767,7 @@
 
      (= "waymark_powers" tool-name)
      (mcp-wire/attempt session tool-name
-              #(value-result (mcp-surface/powers eng gate-rpc (:visibility session) (:principal session))))
+              #(value-result (mcp-surface/powers eng gate-rpc (:visibility session) (:principal session) args)))
 
      (= "waymark_power" tool-name)
      (mcp-wire/attempt session tool-name

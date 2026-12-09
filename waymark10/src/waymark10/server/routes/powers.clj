@@ -35,13 +35,31 @@
       (throw (p/problem :not-found 404 "Not found"
                         {:detail "No such route."})))))
 
+(defn- query-param ^String [req k]
+  (or (get-in req [:query-params k])
+      (when-let [^String v (second (re-find (re-pattern (str "(?:^|&)" k "=([^&]*)"))
+                                            (str (:query-string req))))]
+        (java.net.URLDecoder/decode v "UTF-8"))))
+
+(defn narrowing
+  "`?tools=a,b` and `?include=index`, as waymark_powers takes its
+  `tools` and `include` (ticket 8af6d816); routes/gate.clj reads it too."
+  [req]
+  (let [tools (query-param req "tools")
+        include (query-param req "include")]
+    (cond-> {}
+      (some? tools) (assoc :tools (vec (remove str/blank? (str/split (str tools) #","))))
+      (some? include) (assoc :include include))))
+
 (defn- document [eng rpc]
   (fn [req]
     (named! req)
     (let [vis (router/visibility-of req)]
       (router/json-response
-       200 (peer-surface/powers-merged eng vis (router/principal-of req)
-                                       (gate/affordances-for rpc vis))))))
+       200 (peer-surface/powers-narrowed
+            (peer-surface/powers-merged eng vis (router/principal-of req)
+                                        (gate/affordances-for rpc vis))
+            (narrowing req))))))
 
 (defn- invoke [eng rpc]
   (fn [req]

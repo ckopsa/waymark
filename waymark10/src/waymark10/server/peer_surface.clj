@@ -364,3 +364,57 @@
                                 :when (map? e)]
                             [sect tool e])))))
             doc (mounted eng))))
+
+(defn- first-sentence
+  "The words of `s` up to and with its first full stop."
+  [s]
+  (let [s (str s)]
+    (or (re-find #"(?s)^.*?[.!?](?=\s|$)" s) s)))
+
+(defn powers-narrowed
+  "waymark_powers' document `doc`, already the grant's, narrowed by the
+  tool's two optional arguments (ticket 8af6d816): `tools` keeps the
+  named entries of :links and :actions, each whole, and lists every
+  other name under :absent — one word for a tool the grant does not
+  admit and for one no live server serves; `include \"index\"` answers
+  each entry as its capability and its description's first sentence,
+  with no input and no href. With neither, `doc` itself. A `tools` that
+  is not 1 to 20 names, or an `include` other than full or index, is a
+  422. mcp/surface.clj's `powers` and the two GET routes call it after
+  `powers-merged`, so an argument only narrows what the caller reads."
+  [doc {:keys [tools include]}]
+  (when (and (some? include) (not (#{"full" "index"} (str include))))
+    (throw (p/problem :invalid-argument 422 "Invalid argument"
+                      {:detail (str "include must be \"full\" or \"index\", not "
+                                    (pr-str include) ".")
+                       :argument "include"
+                       :given include
+                       :enum ["full" "index"]})))
+  (when (and (some? tools)
+             (not (and (sequential? tools) (<= 1 (count tools) 20)
+                       (every? string? tools))))
+    (throw (p/problem :invalid-argument 422 "Invalid argument"
+                      {:detail "tools must be an array of 1 to 20 tool names."
+                       :argument "tools"
+                       :given tools})))
+  (let [index? (= "index" (some-> include str))]
+    (if (and (nil? tools) (not index?))
+      doc
+      (let [wanted (some->> tools (map str) distinct vec)
+            shape (fn [e]
+                    (if (and index? (map? e))
+                      (cond-> {:capability (:capability e)
+                               :description (first-sentence (:description e))}
+                        (contains? e :available) (assoc :available (:available e)))
+                      e))
+            section (fn [m]
+                      (into {}
+                            (keep (fn [[k e]]
+                                    (when (or (nil? wanted) (some #{(name k)} wanted))
+                                      [k (shape e)])))
+                            m))
+            served (set (map name (concat (keys (:links doc)) (keys (:actions doc)))))]
+        (cond-> (assoc doc
+                       :links (section (:links doc))
+                       :actions (section (:actions doc)))
+          wanted (assoc :absent (vec (remove served wanted))))))))
