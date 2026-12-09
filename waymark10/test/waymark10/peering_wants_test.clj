@@ -331,3 +331,15 @@
       (remote/poll-once! laptop lid 0)
       (is (= "refused" (:wants_state (data-of hosted hid))))
       (is (str/includes? (str (:refused (data-of hosted hid))) "approval_request create")))))
+
+(deftest a-refusal-holding-plus-and-percent-is-decoded-once
+  (let [{:keys [hosted laptop hid lid]} (pair! {})
+        sentence "Not a + b, nor 100% of it; %zz stays."]
+    (restate! hosted hid {:url nil :wants [{:kind "ticket" :actions []}]})
+    (with-redefs [asks/take-ask! (fn [_ _ msg _]
+                                   {:wants_hash (:hash msg) :wants_state "refused"
+                                    :refused sentence})]
+      (remote/poll-once! laptop lid 0))
+    (remote/poll-once! laptop lid 0)
+    (is (= "refused" (:wants_state (data-of hosted hid))))
+    (is (= sentence (:refused (data-of hosted hid))))))
