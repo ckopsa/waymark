@@ -681,7 +681,13 @@
                   :required ["name" "why"]}}
    {:name "scene_run" :description "Run one scene."
     :inputSchema {:type "object"
-                  :properties {:name {:type "string"}}}}])
+                  :properties {:name {:type "string"}}}}
+   {:name "dial_set" :description "Set one dial."
+    :inputSchema {:type "object"
+                  :properties {:level {:type "integer"}
+                               :gain {:type "number"}
+                               :on {:type "boolean"}
+                               :label {:type "string"}}}}])
 
 (def ^:private home-owner (t/principal {:id "colton" :display "Colton"}))
 
@@ -725,7 +731,7 @@
                             :approval "why"}
                            {:power "home.helper" :tools ["helper_put"]
                             :approval "person"}
-                           {:power "home.scene" :tools ["scene_run"]
+                           {:power "home.scene" :tools ["scene_run" "dial_set"]
                             :approval "why"}]}
                  {:principal home-owner})
     (let [gid (str (:id (:row (inv/create!
@@ -793,6 +799,50 @@
         (is (= "helper_put" (get-in (last (gate-calls log)) [:params :name])))
         (is (= {:name "away" :why sentence} (sent))
             "and the allow forwards what the server requires")))))
+
+;; ── a scalar sent as a string (ticket 5a887d35) ─────────────────────
+
+(deftest a-scalar-sent-as-a-string-is-made-the-type-it-names
+  (let [{:keys [eng log session] :as w} (home-world)
+        sentence "The owner asked for it."
+        sent #(get-in (last (gate-calls log)) [:params :arguments])
+        call! #(home-power! w "home__dial_set" (assoc % :why sentence))
+        refused (fn [args]
+                  (try (gate/invoke-for (gate/rpc-of eng) (:visibility session)
+                                        "home__dial_set" (assoc args :why sentence))
+                       nil
+                       (catch clojure.lang.ExceptionInfo e
+                         (str (ex-message e) (pr-str (ex-data e))))))]
+
+    (testing "\"20\" for the integer forwards 20, and the answer comes back"
+      (let [out (call! {:level "20"})]
+        (is (false? (:isError out)) (pr-str out))
+        (is (= "home answered" (get-in out [:content 0 :text])))
+        (is (= {:level 20} (sent)))))
+
+    (testing "20.0 for the integer forwards 20"
+      (call! {:level 20.0})
+      (is (= {:level 20} (sent)))
+      (is (integer? (:level (sent)))))
+
+    (testing "\"true\" for the boolean and \"1.5\" for the number"
+      (call! {:on "true" :gain "1.5"})
+      (is (= {:on true :gain 1.5} (sent))))
+
+    (testing "what would lose something is refused as before, unforwarded"
+      (doseq [[args field] [[{:level "abc"} "level"]
+                            [{:level true} "level"]
+                            [{:on "yes"} "on"]]]
+        (let [before (count (gate-calls log))
+              said (refused args)]
+          (is (some? said) (pr-str args))
+          (is (str/includes? (str said) "invalid-arguments") said)
+          (is (str/includes? (str said) (str "`" field "` takes")) said)
+          (is (= before (count (gate-calls log))) (pr-str args)))))
+
+    (testing "a string property keeps \"20\" a string"
+      (call! {:label "20"})
+      (is (= {:label "20"} (sent))))))
 
 ;; ── pacing (ticket c785073c) ─────────────────────────────────────────
 

@@ -917,6 +917,50 @@
          (remove #(contains? why-names (:field %)))
          vec)))
 
+(defn- coerce-arg
+  "One top-level argument brought to the one scalar type its property
+  declares, when nothing is lost (ticket 5a887d35): `\"20\"` or `20.0`
+  for an integer, `\"1.5\"` for a number, `\"true\"`/`\"false\"` for a
+  boolean. A property with an enum, a oneOf/anyOf or a type that admits
+  string, and every other value, is left as it was sent."
+  [prop v]
+  (let [types (remove #{"null"} (types-of prop))]
+    (if (or (not= 1 (count types)) (some? (sget prop :enum))
+            (some? (sget prop :oneOf)) (some? (sget prop :anyOf)))
+      v
+      (case (first types)
+        "integer" (cond
+                    (and (string? v) (re-matches #"-?\d+" v))
+                    (or (parse-long v) v)
+
+                    (and (number? v) (not (integer? v))
+                         (== v (Math/rint (double v)))
+                         (<= Long/MIN_VALUE v Long/MAX_VALUE))
+                    (long v)
+
+                    :else v)
+        "number" (if (and (string? v) (re-matches #"-?\d+(\.\d+)?" v))
+                   (or (if (str/includes? v ".") (parse-double v) (parse-long v))
+                       v)
+                   v)
+        "boolean" (case v "true" true "false" false v)
+        v))))
+
+(defn- coerce-args
+  "A call's top-level arguments, each `coerce-arg`ed against its
+  property: what the shape check judges, what is held and forwarded,
+  and what the pacing hashes, so `{wait: \"20\"}` is `{wait: 20}`."
+  [schema args]
+  (if (and (map? schema) (map? args))
+    (let [props (props-of schema)]
+      (into (empty args)
+            (map (fn [[k v]]
+                   (if-let [prop (get props (name k))]
+                     [k (coerce-arg prop v)]
+                     [k v])))
+            args))
+    args))
+
 (defn- expected-shape
   "The arguments a tool takes, in one line: required ones first, each
   with its type."
@@ -1435,6 +1479,9 @@
            ;; the caller's own arguments against the tool's mirrored
            ;; schema, read before this door adds anything to them
            schema (tool-schema row (:bare hit))
+           ;; a scalar sent as a string is the type it names, when
+           ;; nothing is lost (ticket 5a887d35)
+           args (coerce-args schema args)
            shape (seq (call-shape-errors schema args))
            protected (protected-verdict vis tname gentry args)
            args (bench-protected tname args protected)
