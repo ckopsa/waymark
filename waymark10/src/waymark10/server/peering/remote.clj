@@ -362,9 +362,10 @@
     (if-not (and k url remote)
       {:status 0 :why "This peer has no url, key or row there to poll."}
       (let [n (get @confirms (str id))
+            told (asks/poll-query! id)
             resp (peers/send! url :get (str "/api/-/peers/" remote "/calls?wait=" wait-seconds
                                             (when n (str "&rotated=" n))
-                                            (asks/poll-query! id))
+                                            told)
                               k nil)
             body (when (peers/ok? resp)
                    (try (wire/read-json (str (:body resp))) (catch Exception _ nil)))
@@ -379,7 +380,9 @@
           (when-some [taken (try (some->> (:rotate body) (peers/take-rotate! eng id))
                                  (catch Exception _ nil))]
             (swap! confirms assoc (str id) taken))
-          ;; R-1.18c: the other engine's ask, its state told on the next poll
+          ;; R-1.18c: the answer this poll told is heard; the other
+          ;; engine's ask, its state told on the next poll
+          (asks/poll-told! id told)
           (asks/poll-took! eng id (:wants body) (Instant/now))
           (doseq [c calls]
             (future (try (answer-call! eng id url k remote c) (catch Throwable _ nil)))))

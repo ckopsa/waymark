@@ -316,3 +316,18 @@
       (remote/poll-once! laptop lid 0)
       (is (= "waiting" (:wants_state (data-of hosted hid))))
       (is (= 1 (count (holds laptop))) "the same ask makes no second held call"))))
+
+(deftest a-refusal-the-poll-tells-survives-a-failed-poll
+  (let [{:keys [hosted laptop hid lid]} (pair! {})]
+    (restate! hosted hid {:url nil :wants [{:kind "approval_request" :actions ["create"]}]})
+    (testing "B takes the ask and refuses it"
+      (remote/poll-once! laptop lid 0)
+      (is (not= "refused" (:wants_state (data-of hosted hid)))))
+    (testing "a poll that fails keeps the answer for the next one"
+      (with-redefs [peers/send! (fn [& _] {:status 0 :why "dropped"})]
+        (remote/poll-once! laptop lid 0))
+      (is (some? (asks/poll-query! lid))))
+    (testing "the next poll that is answered tells A the refusal, sentence whole"
+      (remote/poll-once! laptop lid 0)
+      (is (= "refused" (:wants_state (data-of hosted hid))))
+      (is (str/includes? (str (:refused (data-of hosted hid))) "approval_request create")))))

@@ -215,7 +215,8 @@
         d (:data row)
         raw (:wants msg)]
     (if-some [why (shape-refusal raw)]
-      {:wants_state "refused" :refused why}
+      ;; the hash the ask came with, so the asking engine can write it
+      {:wants_state "refused" :refused why :wants_hash (:hash msg)}
       (let [asked (entries raw)
             h (hash-of asked)]
         (assoc
@@ -314,15 +315,27 @@
     (when-some [ans (try (take-ask! eng id msg now) (catch Exception _ nil))]
       (swap! answers assoc (str id) ans))))
 
+(defn- query-of [{:keys [wants_hash wants_state refused]}]
+  (str "&wants_hash=" wants_hash "&wants_state=" wants_state
+       (when (some-> refused str not-empty)
+         (str "&wants_refused=" (URLEncoder/encode (str refused) "UTF-8")))))
+
 (defn poll-query!
   "Engine B: the query of its next poll of peer `id` that tells the state
-  of the ask it took, or nil."
+  of the ask it took, or nil. The answer stays until `poll-told!` drops
+  it, so a poll that fails does not lose it."
   [id]
-  (when-some [{:keys [wants_hash wants_state refused]} (get @answers (str id))]
-    (swap! answers dissoc (str id))
-    (str "&wants_hash=" wants_hash "&wants_state=" wants_state
-         (when (some-> refused str not-empty)
-           (str "&wants_refused=" (URLEncoder/encode (str refused) "UTF-8"))))))
+  (some-> (get @answers (str id)) query-of))
+
+(defn poll-told!
+  "Engine B: the poll of peer `id` whose query was `q` was answered 200;
+  drop the answer it told, unless a newer one took its place."
+  [id q]
+  (when q
+    (swap! answers (fn [m]
+                     (if (= q (some-> (get m (str id)) query-of))
+                       (dissoc m (str id))
+                       m)))))
 
 (defn poll-answered!
   "Engine A: the state of its ask that the other engine's poll of peer
