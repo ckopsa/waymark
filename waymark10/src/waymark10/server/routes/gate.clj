@@ -61,8 +61,10 @@
     (named! req)
     (let [vis (router/visibility-of req)]
       (router/json-response
-       200 (peer-surface/powers-merged eng vis (router/principal-of req)
-                                       (gate/affordances-for rpc vis))))))
+       200 (peer-surface/powers-narrowed
+            (peer-surface/powers-merged eng vis (router/principal-of req)
+                                        (gate/affordances-for rpc vis))
+            (powers/narrowing req))))))
 
 (defn- invoke-tool [rpc]
   (fn [req]
