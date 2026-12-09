@@ -56,6 +56,7 @@
             [waymark10.server.keys :as keys]
             [waymark10.server.members :as members]
             [waymark10.server.outside-principal :as op]
+            [waymark10.server.peering.ask-names :as ask-names]
             [waymark10.server.peering.owner :as owner]
             [waymark10.server.problems :as p]
             [waymark10.server.relays :as relays]
@@ -1252,6 +1253,17 @@
                            (wants-beyond (get-in row [:data :wants]) (:wants inp))))
        "."))
 
+(g/defguard a-want-names-what-it-asks-with
+  {:needs-input true
+   :vars [:why]
+   :explain "{why}"
+   :open "Name only the kinds and the actions of the ask list of the other engine, as the surface on this row shows them (R-1.18g)."}
+  [row inp _ctx]
+  ;; R-1.18n: before any held call waits on the owner's tap
+  (if-some [why (ask-names/refusal row (:wants inp))]
+    (t/deny {:vars {:why why} :evidence {:refused why}})
+    (t/allow)))
+
 (def ^:private want-refused
   "A peer's wants are changed by its owner, or by an agent that acts for its owner; a manager who is not the owner, an agent that acts for another person, and a peer or an integration cannot change them.")
 
@@ -1722,7 +1734,7 @@
                    wants-schema]]
      ;; NOT restate: an agent that acts for the owner passes here
      :waives #{:edit-shape}
-     :guards [a-wider-want-is-the-owners a-want-needs-mount]
+     :guards [a-want-names-what-it-asks-with a-wider-want-is-the-owners a-want-needs-mount]
      :safety {:idempotent true :reversible true :confirm false}
      :handler want-these
      :display {:label "Change what it wants" :order 8
