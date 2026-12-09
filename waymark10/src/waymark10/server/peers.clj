@@ -57,6 +57,7 @@
             [waymark10.server.members :as members]
             [waymark10.server.outside-principal :as op]
             [waymark10.server.peering.ask-names :as ask-names]
+            [waymark10.server.peering.ceiling :as ceiling]
             [waymark10.server.peering.owner :as owner]
             [waymark10.server.problems :as p]
             [waymark10.server.relays :as relays]
@@ -1257,7 +1258,7 @@
   {:needs-input true
    :vars [:why]
    :explain "{why}"
-   :open "Name only the kinds and the actions of the ask list of the other engine, as the surface on this row shows them (R-1.18g)."}
+   :open "Name only the kinds, the actions and the power tokens of the ask list of the other engine, as the surface on this row shows them (R-1.18g, R-1.18o)."}
   [row inp _ctx]
   ;; R-1.18n: before any held call waits on the owner's tap
   (if-some [why (ask-names/refusal row (:wants inp))]
@@ -1341,7 +1342,12 @@
   (if-some [names-of (:action-names ctx)]
     (if-some [bad (some (fn [e]
                           (let [k (some-> (:kind e) name)]
-                            (when (not= "*" k)
+                            (cond
+                              (= "*" k) nil
+
+                              (str/includes? (str k) ".") (ceiling/power-refused ctx e)
+
+                              :else
                               (if-some [known (names-of k)]
                                 (let [known (set (map name known))]
                                   (some #(when-not (known (name %)) (str k " " (name %))) (:actions e)))
@@ -1351,19 +1357,6 @@
       (t/allow))
     (t/allow)))
 
-(defn within-ceiling?
-  "Is each entry of `asked` within the ceiling that a person on this
-  engine wrote on peer `row` (R-1.18i)? Each kind, with each of its
-  actions, while `ask_ceiling_all` is on; nothing without the person who
-  wrote it."
-  [row asked]
-  (let [d (:data row)]
-    (boolean
-     (and (seq asked)
-          (some-> (:ceiling_by d) str not-empty)
-          (or (true? (:ask_ceiling_all d))
-              (and (seq (:ask_ceiling d))
-                   (nil? (op/scope-beyond asked [(vec (:ask_ceiling d))]))))))))
 
 (g/defguard an-ask-within-the-ceiling
   {:judges [:serve_scope]
@@ -1375,7 +1368,7 @@
   (let [wanted (vec (:serve_scope inp))
         by (some-> (get-in row [:data :ceiling_by]) str not-empty)]
     (if (and by
-             (within-ceiling? row wanted)
+             (ceiling/within-ceiling? row wanted)
              (not-any? star-with-actions? wanted)
              (not-any? gives-an-ask? wanted)
              (if (= "engine" (some-> (get-in row [:data :audience]) name))
