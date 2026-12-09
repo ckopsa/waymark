@@ -638,6 +638,10 @@
     (boolean (and (some? (:url_changed_at d))
                   (str/starts-with? (str (:refused d)) url-said)))))
 
+(def dial-refused-stem
+  "How the `refused` sentence of a failed dial (R-2.11) begins."
+  "The other engine did not take this one's call (")
+
 (defn dial-refusal
   "What `refused` says when a dial of peer `row` was refused (R-2.11):
   at a changed url not yet proven, that the engine there did not answer
@@ -648,7 +652,7 @@
     ;; not paired: what it waits for stays (R-1.30)
     (and (nil? (get-in row [:data :paired_at])) (some-> (get-in row [:data :refused]) str not-empty))
     (str (get-in row [:data :refused]))
-    :else (str "The other engine did not take this one's call (" (why resp) ").")))
+    :else (str dial-refused-stem (why resp) ").")))
 
 (defn- url-restated
   "The peer's step after its `restate` (R-1.18a), given the row before
@@ -1932,6 +1936,14 @@
                        d
                        (cond-> (assoc d :unanswered_since nil)
                          (str/starts-with? (str (:refused d)) (unanswering-stem d)) (assoc :refused nil))))))
+
+(defn dial-heard!
+  "R-2.11: a dial of peer `id` was answered: the sentence a failed dial
+  wrote in `refused` goes. Another sentence stays."
+  [eng id]
+  (restamp! eng id (fn [d]
+                     (cond-> d
+                       (str/starts-with? (str (:refused d)) dial-refused-stem) (assoc :refused nil)))))
 
 (defn counted!
   "R-2.4: write what `counts` answers, the counts this process keeps of

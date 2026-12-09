@@ -1328,7 +1328,11 @@ spec-relay.md § 2 with the key of the peer row.
 - **R-2.4** *Poll mode.* The serving engine dials, and the mounting
   engine has no `url` for it. The serving engine long-polls
   `GET /api/-/peers/{id}/calls?wait=<seconds>`, at most 30 seconds, as
-  relay R-4.3. Each call is one engine request:
+  relay R-4.3. The serving engine waits 10 seconds more for the answer
+  than the wait it asks for. Thus a poll with no call gets its empty
+  answer, and the request does not time out. When a poll gets an
+  answer, the sentence of an earlier failed poll goes from `refused`.
+  Each call is one engine request:
 
   ```json
   {"id": "<call id>",
