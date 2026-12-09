@@ -168,7 +168,8 @@
   html[data-ui="mobile"] .filterpanel {
     position: fixed; left: 10px; right: 10px; min-width: 0; }
   /* ── deck view: the stack owns more of a phone screen ──────────── */
-  html[data-ui="mobile"] .deck-stack { max-width: none; min-height: 320px; }
+  html[data-ui="mobile"] .deck-stack { max-width: none; min-height: 320px;
+                                       height: 70vh; height: 70dvh; }
   html[data-ui="mobile"] .deck-controls { max-width: none; }
   html[data-ui="mobile"] .deck-reason { max-width: none; }
 
