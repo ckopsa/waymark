@@ -209,9 +209,15 @@
 
 ;; ── the link (R-2.4 to R-2.13) ──────────────────────────────────────────
 
-(defn- query-param [req k]
+(defn- query-param
+  "The value of `k` in the query, decoded once: as the middleware decoded
+  it, or decoded here from the raw query string."
+  [req k]
   (or (get-in req [:query-params k])
-      (second (re-find (re-pattern (str "(?:^|&)" k "=([^&]*)")) (str (:query-string req))))))
+      (when-some [raw (second (re-find (re-pattern (str "(?:^|&)" k "=([^&]*)"))
+                                       (str (:query-string req))))]
+        (try (java.net.URLDecoder/decode ^String raw "UTF-8")
+             (catch Exception _ raw)))))
 
 (defn- wait-of
   "The poll's `wait`, in seconds, from 0 to the relay's 30; the longest
