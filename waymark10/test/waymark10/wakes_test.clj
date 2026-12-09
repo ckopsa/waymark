@@ -100,6 +100,7 @@
             [waymark10.server.definitions :as defs]
             [waymark10.server.door-receivers :as doors]
             [waymark10.server.engine :as engine]
+            [waymark10.server.grants :as grants]
             [waymark10.server.invitations :as invitations]
             [waymark10.server.invoke :as inv]
             [waymark10.server.mirror :as mirror]
@@ -2775,12 +2776,28 @@
                     [{:kind "wake_task" :actions ["complete"]}]
                     fn')
         ;; one closed sitting spends more than the week holds
-        _ (close-sitting! (sitting! seat))
+        closed (close-sitting! (sitting! seat))
         _ (drain-wakes! wn)
         now (Instant/now)]
 
+    ;; This read failed once in a full shard and never alone. When it
+    ;; fails it says what the wall summed, at what instant, and every
+    ;; spend posting of the seat a day either side of `now`, so the
+    ;; next failure names its cause: a posting effective after `now`,
+    ;; a clock not the wall's, or a report that posted nothing.
     (testing "the seat is at the wall"
-      (is (true? (wakes/at-the-fuel-wall? *eng* (raw :seat seat) now))))
+      (is (true? (wakes/at-the-fuel-wall? *eng* (raw :seat seat) now))
+          (str "now " now "; engine now " ((:now-fn *eng*))
+               "; spent-this-week " (grants/spent-this-week *eng* seat now)
+               "; budget " (get-in (raw :seat seat) [:data :budget_usd_per_week])
+               "; postings in the window "
+               (vec (grants/spend-postings *eng* seat now))
+               "; postings to a day past now "
+               (vec (grants/spend-postings *eng* seat (.plusSeconds now 86400)))
+               "; closed sitting " (pr-str (select-keys (:data (:row closed))
+                                                        [:state :cost_usd :ended_at
+                                                         :input_tokens :output_tokens
+                                                         :model])))))
 
     (testing "a matching transition fires nothing: the wake waits, and
               the schedule says the budget held it"
