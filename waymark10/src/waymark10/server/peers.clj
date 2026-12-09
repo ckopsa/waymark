@@ -964,8 +964,21 @@
   [_d]
   "it may run an older version.")
 
+(defn- unanswering-stem
+  "The words every R-2.14 sentence opens with, whatever the version that
+  wrote it put after them."
+  [d]
+  (str (:name d) " polls this engine but does not answer the calls it is given"))
+
 (defn- unanswering-lead [d]
-  (str (:name d) " polls this engine but does not answer the calls it is given: "))
+  (str (unanswering-stem d) ": "))
+
+(defn unanswering-told?
+  "R-2.14: does peer data `d` still tell a run of timeouts, in its
+  `unanswered_since` or in its sentence?"
+  [d]
+  (boolean (or (:unanswered_since d)
+               (str/starts-with? (str (:refused d)) (unanswering-stem d)))))
 
 (defn unanswering-sentence
   "R-2.14: what the row of a peer that polls and answers no call says,
@@ -1906,13 +1919,14 @@
 
 (defn answered!
   "R-2.14: a call forwarded to peer `id` was answered: the sentence and
-  the link word of a run of timeouts go."
+  the link word of a run of timeouts go, the sentence in whatever words
+  the version that wrote it chose."
   [eng id]
   (restamp! eng id (fn [d]
-                     (if-not (:unanswered_since d)
+                     (if-not (unanswering-told? d)
                        d
                        (cond-> (assoc d :unanswered_since nil)
-                         (str/starts-with? (str (:refused d)) (unanswering-lead d)) (assoc :refused nil))))))
+                         (str/starts-with? (str (:refused d)) (unanswering-stem d)) (assoc :refused nil))))))
 
 (defn counted!
   "R-2.4: write what `counts` answers, the counts this process keeps of

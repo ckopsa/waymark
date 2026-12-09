@@ -297,7 +297,7 @@
         (when (>= (long n) (long peers/unanswered-calls))
           (peers/unanswered! eng id since n handed)))
       (do (swap! unanswered dissoc k)
-          (when (get-in row [:data :unanswered_since])
+          (when (peers/unanswering-told? (:data row))
             (peers/answered! eng id))))))
 
 (defn- write?
