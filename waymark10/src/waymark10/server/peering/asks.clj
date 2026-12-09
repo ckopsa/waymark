@@ -21,7 +21,7 @@
             [waymark10.server.secrets :as secrets]
             [waymark10.server.store :as store]
             [waymark10.wire :as wire])
-  (:import (java.net URLDecoder URLEncoder)
+  (:import (java.net URLEncoder)
            (java.nio.charset StandardCharsets)
            (java.security MessageDigest)
            (java.time Duration Instant)))
@@ -339,14 +339,12 @@
 
 (defn poll-answered!
   "Engine A: the state of its ask that the other engine's poll of peer
-  `id` told, when it names the current one."
+  `id` told, when it names the current one. `refused` arrives decoded."
   [eng id h state refused]
   (when (and (string? h) (not (str/blank? h)))
     (when (= h (:hash (wants-message (peers/peer-row eng id))))
       (answered! eng id h {:wants_state state
-                           :refused (when (string? refused)
-                                      (try (URLDecoder/decode ^String refused "UTF-8")
-                                           (catch Exception _ refused)))}))))
+                           :refused (when (string? refused) refused)}))))
 
 (defn publication-answered!
   "Engine A: the state of its ask that the other engine's publication
