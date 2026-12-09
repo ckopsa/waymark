@@ -162,6 +162,53 @@
                            :acts-for "colton"))))
     (is (= [{:kind "ticket" :actions ["close"]}] (entries (:wants (data-of eng id)))))))
 
+(defn- publishes-ask!
+  "Write on peer `id` a surface from the other engine with this `ask` list."
+  [eng id ask]
+  (let [st (:storage eng)]
+    (store/with-tx st
+      (fn [tx]
+        (let [row (store/load-row st tx :peer (str id) {})]
+          (store/update-data! st tx :peer (str id)
+                              (assoc (:data row) :surface (wire/write-json {:protocol 1 :waymark "10" :ask ask}))
+                              nil))))))
+
+(deftest a-want-outside-the-ask-list-is-refused-before-the-tap
+  (let [{:keys [eng id]} (one-peer [{:kind "ticket" :actions []}])
+        named? (fn [r] (= "a-want-names-what-it-asks-with" (some-> (:guard r) name)))]
+    (testing "with no surface the door does not check"
+      (is (nil? (refusal #(want! eng id [{:kind "ticket" :actions []}] colton)))))
+    (publishes-ask! eng id [{:kind "note" :actions ["close"]} {:kind "ticket" :actions ["close"]}])
+    (testing "the agent's unknown kind is refused with the sentence, and makes no held call"
+      (let [r (refusal #(want! eng id [{:kind "ticket" :actions []} {:kind "brief" :actions []}] mayor))]
+        (is (named? r) (pr-str r))
+        (is (not (delegation/hold-guard? (:guard r))))
+        (is (str/starts-with? (str (get-in r [:evidence :refused]))
+                              "The other engine has no kind brief in its ask list. The nearest names are: "))
+        (is (str/includes? (str (get-in r [:evidence :refused])) "ticket"))
+        (is (empty? (held-asks eng)))
+        (is (= [{:kind "ticket" :actions []}] (entries (:wants (data-of eng id)))))))
+    (testing "the owner's unknown kind is refused too"
+      (is (named? (refusal #(want! eng id [{:kind "brief" :actions []}] colton)))))
+    (testing "an action the list does not give is refused"
+      (let [r (refusal #(want! eng id [{:kind "ticket" :actions ["close" "reopen"]}] colton))]
+        (is (named? r))
+        (is (= "The other engine gives no action reopen for the kind ticket in its ask list. The nearest names are: close."
+               (get-in r [:evidence :refused])))))
+    (testing "a dry run gives the same refusal"
+      (let [res (try (inv/invoke! eng :peer id :want {:wants [{:kind "brief" :actions []}]}
+                                  {:principal mayor :dry-run true})
+                     (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+        (is (str/includes? (pr-str res) "a-want-names-what-it-asks-with") (pr-str res))
+        (is (empty? (held-asks eng)))))
+    (testing "a `*` entry is not judged here"
+      (is (not (named? (refusal #(want! eng id [{:kind "*" :actions []}] colton))))))
+    (testing "kinds from the list behave as before: the owner's runs, the agent's wider one is held"
+      (want! eng id [{:kind "ticket" :actions ["close"]}] colton)
+      (is (= [{:kind "ticket" :actions ["close"]}] (entries (:wants (data-of eng id)))))
+      (let [r (refusal #(want! eng id [{:kind "ticket" :actions ["close"]} {:kind "note" :actions []}] mayor))]
+        (is (= "a-wider-want-is-the-owners" (some-> (:guard r) name)) (pr-str r))))))
+
 (defn- kinds-of [eng hid]
   (some-> (:surface (data-of eng hid)) str not-empty wire/read-json :discovery :kinds set))
 
