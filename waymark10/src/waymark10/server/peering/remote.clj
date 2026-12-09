@@ -116,6 +116,12 @@
        (sort-by :kind)
        vec))
 
+(defn ask-powers
+  "Each power token of this engine that an ask may name, as
+  `doors.ask.powers` lists them (R-1.18o)."
+  [eng]
+  (servers/nameable-tokens eng))
+
 (defn- asked?
   "Does peer `row` hold an ask of the other engine (R-1.18d)?"
   [row]
@@ -162,6 +168,8 @@
                  (cond-> {:ask (ask-vocabulary eng)
                           ;; the ceiling a person here wrote (R-1.18l)
                           :ceiling (ceiling-of row)}
+                   ;; the power tokens, apart from the kinds (R-1.18o)
+                   (seq (ask-powers eng)) (assoc :ask_powers (ask-powers eng))
                    (asked? row) (merge (some->> (asks/published-state eng row)
                                                 (hash-map :wants)))))
         pub (or (served eng row)
