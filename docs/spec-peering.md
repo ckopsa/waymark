@@ -689,6 +689,15 @@ The approval makes the grant. A wider scope sends the row back to
   never changes B. A local grant on a remote kind (R-8.1 to R-8.3) is a
   different thing and stays: `wants` says what B serves to A; a grant
   on A says which callers of A may use it.
+- **R-1.18n** *Engine A checks the names before the tap.* When A's row
+  holds a surface with an `ask` list (R-1.18g), the door `want` refuses
+  an entry that names a kind that is not in that list, or an action
+  that the list does not give for that kind. It refuses at once, with
+  no held call, for the owner and for an agent, and a dry run gives the
+  same refusal. The sentence names the kind or the action, and the
+  nearest names in the list. The door does not check a `*` entry
+  (R-8.3). When the row has no surface or no `ask` list, the door does
+  not check, and B judges the names (R-1.18e).
 - **R-1.18i** *A person on B gives A a ceiling.* The peer row has
   `ask_ceiling`, "What it may give itself": a list of scope entries,
   each `kind` and `actions`, judged as `serve_scope` is
