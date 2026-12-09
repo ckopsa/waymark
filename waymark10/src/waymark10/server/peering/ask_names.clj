@@ -21,6 +21,14 @@
                       [k (set (keep #(some-> % name) (:actions e)))])))
             ask))))
 
+(defn power-list
+  "The `ask_powers` of the surface peer `row` holds (R-1.18o), as a set of
+  power tokens; nil when the row holds no surface or no `ask_powers`."
+  [row]
+  (let [ps (:ask_powers (owner/publication-of row))]
+    (when (sequential? ps)
+      (set (keep #(some-> % name not-empty) ps)))))
+
 (defn- distance
   "The edit distance of strings `a` and `b`."
   [a b]
@@ -45,25 +53,38 @@
   "R-1.18n: the sentence that refuses `wants` because an entry names a
   kind that `ask` (kind name → action names) does not hold, or an action
   it does not give for that kind; nil when each entry is in it. A `*`
-  entry is not judged here (R-8.3)."
-  [ask wants]
-  (some (fn [e]
-          (let [k (some-> (:kind e) name)
-                ds (set (map name (:actions e)))]
-            (cond
-              (or (nil? k) (= "*" k)) nil
+  entry is not judged here (R-8.3). A dotted entry names a power token,
+  judged against `powers`, the set of tokens, and takes no actions
+  (R-1.18o)."
+  ([ask wants] (unknown ask nil wants))
+  ([ask powers wants]
+   (some (fn [e]
+           (let [k (some-> (:kind e) name)
+                 ds (set (map name (:actions e)))]
+             (cond
+               (or (nil? k) (= "*" k)) nil
 
-              (not (contains? ask k))
-              (str "The other engine has no kind " k " in its ask list."
-                   (nearest-words k (keys ask)))
+               (str/includes? k ".")
+               (cond
+                 (not (contains? (set powers) k))
+                 (str "The other engine has no power " k " in its ask list."
+                      (nearest-words k powers))
 
-              :else
-              (when-some [a (first (sort (remove (get ask k) ds)))]
-                (str "The other engine gives no action " a " for the kind " k " in its ask list."
-                     (nearest-words a (get ask k)))))))
-        wants))
+                 (seq ds)
+                 (str "The want names the power " k " with actions. A power token takes no actions."))
+
+               (not (contains? ask k))
+               (str "The other engine has no kind " k " in its ask list."
+                    (nearest-words k (keys ask)))
+
+               :else
+               (when-some [a (first (sort (remove (get ask k) ds)))]
+                 (str "The other engine gives no action " a " for the kind " k " in its ask list."
+                      (nearest-words a (get ask k)))))))
+         wants)))
 
 (defn refusal
   "The sentence that refuses `wants` on peer `row`, or nil."
   [row wants]
-  (some-> (ask-list row) (unknown wants)))
+  (when-some [ask (ask-list row)]
+    (unknown ask (power-list row) wants)))

@@ -1,0 +1,54 @@
+(ns waymark10.server.peering.ceiling
+  "The ceiling a person on this engine wrote for a peer (docs/spec-peering.md
+  R-1.18i to R-1.18l), and the power tokens it may name (R-1.18o).
+  `ask_ceiling_all` covers kinds only: a power token is within the
+  ceiling only when `ask_ceiling` names it."
+  (:require [clojure.string :as str]
+            [waymark10.server.mcp-servers :as servers]
+            [waymark10.server.outside-principal :as op]))
+
+(set! *warn-on-reflection* true)
+
+(defn- power-entry?
+  "Does scope entry `e` name a power token (a dotted name)?"
+  [e]
+  (str/includes? (str (some-> (:kind e) name)) "."))
+
+(defn within-ceiling?
+  "Is each entry of `asked` within the ceiling that a person on this
+  engine wrote on peer `row` (R-1.18i)? Each kind, with each of its
+  actions, while `ask_ceiling_all` is on; nothing without the person who
+  wrote it. A power token is within it only when `ask_ceiling` names
+  it: `ask_ceiling_all` covers kinds, never a power (R-1.18o)."
+  [row asked]
+  (let [d (:data row)
+        listed (vec (:ask_ceiling d))
+        need (if (true? (:ask_ceiling_all d)) (filterv power-entry? asked) (vec asked))]
+    (boolean
+     (and (seq asked)
+          (some-> (:ceiling_by d) str not-empty)
+          (or (empty? need)
+              (and (seq listed)
+                   (nil? (op/scope-beyond need [listed]))))))))
+
+(defn- power-known?
+  "Is `k` a power token of this engine, as the guard's ctx `:find` reads
+  it: a non-retired server's power, or an active capability row?"
+  [ctx k]
+  (boolean
+   (when-some [find-rows (:find ctx)]
+     (or (contains? (set (servers/tokens-of-rows
+                          (remove #(= :retired (:state %))
+                                  (find-rows :mcp_server {} {:limit 1000}))))
+                    k)
+         (some #(= :active (:state %)) (find-rows :capability {:token k} {:limit 1}))))))
+
+(defn power-refused
+  "What `a-ceiling-names-real-kinds` names for the power entry `e` of a
+  ceiling, or nil: a power token of this engine, with no actions, is a
+  ceiling entry (R-1.18o)."
+  [ctx e]
+  (let [k (some-> (:kind e) name)]
+    (if (seq (:actions e))
+      (str k " " (name (first (:actions e))))
+      (when-not (power-known? ctx k) k))))

@@ -698,6 +698,34 @@ The approval makes the grant. A wider scope sends the row back to
   nearest names in the list. The door does not check a `*` entry
   (R-8.3). When the row has no surface or no `ask` list, the door does
   not check, and B judges the names (R-1.18e).
+- **R-1.18o** *An ask can name a power token.* An entry of `wants` can
+  name a power token of B (a dotted name, such as `email.read`) in
+  place of a kind. That entry has no actions.
+  - *The words.* Beside `ask`, B's publication carries `ask_powers`:
+    each power token of B that an ask can name, as `doors.ask.powers`
+    lists them (the words of GET /api/capabilities and of the server
+    rows). B leaves it out when B has no power token.
+  - *Engine A.* The door `want` judges a dotted entry against
+    `ask_powers` (R-1.18n). It refuses a token that is not in that
+    list, and a token entry with actions. It refuses at once, with no
+    held call. The sentence names the token and the nearest tokens in
+    the list.
+  - *Engine B.* B judges the ask first (R-1.18e). B refuses an entry
+    that names a token that is not a power token of B, with a sentence
+    that names the token. B also refuses a token entry with actions.
+  - *The ceiling.* `ask_ceiling_all` covers kinds only. B gives a
+    power with no tap only when `ask_ceiling` names its token.
+    `ask_ceiling` can name a power token of B with no actions
+    (`a-ceiling-names-real-kinds`). In each other case B holds the ask
+    whole for the owner, as R-1.18d says. This is the strict reading: a
+    ceiling of "all" that a person wrote before an ask could name a
+    power does not give a power.
+  - *After the tap.* When `serve_scope` names the token, the serve
+    grant names it. Then B's publication lists the tools of that power
+    and the token in `doors.ask.powers` (R-4.1). A grant on A can name
+    `<peer>~<token>` (R-8.1), and `waymark_power` on `<peer>~<tool>`
+    runs (R-7.3). A power whose approval is `person` still holds each
+    call on B (R-7.4).
 - **R-1.18i** *A person on B gives A a ceiling.* The peer row has
   `ask_ceiling`, "What it may give itself": a list of scope entries,
   each `kind` and `actions`, judged as `serve_scope` is
@@ -733,7 +761,9 @@ The approval makes the grant. A wider scope sends the row back to
   added>." `asked_scope` and the answer to A read `given`. If ANY asked
   entry is outside the ceiling, or the door refuses, the ask is held
   whole as R-1.18d says, and B serves the old scope until the tap. The
-  guards and the limits of R-1.18e judge the list first.
+  guards and the limits of R-1.18e judge the list first. A power token
+  is within the ceiling only when `ask_ceiling` names it; an open
+  ceiling does not cover it (R-1.18o).
 - **R-1.18l** *A narrower ceiling takes nothing back.* A `restate` that
   makes `ask_ceiling` narrower than `serve_scope`, and `close_ceiling`,
   leave `serve_scope` and the serve grant as they are: the ceiling

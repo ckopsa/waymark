@@ -11,11 +11,15 @@
   applies at once (`give_back`), one within the ceiling too
   (`give_itself`, R-1.18k), and a wider one is ONE held call of
   `peer.restate` for the owner of the row. A new ask withdraws the held call of the one before; the hash of
-  an ask a person refused makes no new one; 6 new asks an hour at most."
+  an ask a person refused makes no new one; 6 new asks an hour at most.
+  An entry may name a power token of this engine in place of a kind,
+  with no actions (R-1.18o)."
   (:require [clojure.string :as str]
             [waymark10.server.held-calls :as held]
             [waymark10.server.invoke :as inv]
+            [waymark10.server.mcp-servers :as servers]
             [waymark10.server.outside-principal :as op]
+            [waymark10.server.peering.ceiling :as ceiling]
             [waymark10.server.peers :as peers]
             [waymark10.server.problems :as p]
             [waymark10.server.secrets :as secrets]
@@ -98,7 +102,10 @@
   "The sentence of the guard of serve_scope that refuses `asked` here, or
   nil (R-1.18e)."
   [eng asked]
-  (let [kinds (into #{"*"} (map name) (keys (inv/resources eng)))]
+  (let [kinds (into #{"*"} (map name) (keys (inv/resources eng)))
+        ;; R-1.18o: a dotted name is a power token, as doors.ask.powers lists them
+        tokens (delay (set (servers/nameable-tokens eng)))
+        power? #(str/includes? (str (:kind %)) ".")]
     (cond
       (some peers/gives-an-ask? asked)
       "The ask names approval_request create. A peer has no use for it: it cannot ask to widen its own serve grant, and the owner of the peer changes the serve scope with restate."
@@ -106,9 +113,16 @@
       (some peers/star-with-actions? asked)
       "A `*` entry in the ask names actions. A `*` entry reads every kind and gives no action; name the kind for an action."
 
+      (some #(and (power? %) (seq (:actions %))) asked)
+      (str "The ask names the power " (:kind (first (filter #(and (power? %) (seq (:actions %))) asked)))
+           " with actions. A power token takes no actions; name the token alone.")
+
       :else
-      (when-some [k (some #(when-not (kinds (:kind %)) (:kind %)) asked)]
-        (str "The ask names " k ", and this engine has no kind " k " to serve.")))))
+      (when-some [e (some #(when-not (if (power? %) (@tokens (:kind %)) (kinds (:kind %))) %) asked)]
+        (let [k (:kind e)]
+          (if (power? e)
+            (str "The ask names the power " k ", and this engine has no power " k " to serve.")
+            (str "The ask names " k ", and this engine has no kind " k " to serve.")))))))
 
 (defn- hold-state [eng hid]
   (when-some [hid (some-> hid str not-empty)]
@@ -240,7 +254,7 @@
                      (= h (:ask_refused d)) {:wants_state "refused" :refused refused-sentence}
 
                      ;; R-1.18k: within the ceiling a person wrote, at once
-                     (and (peers/within-ceiling? row asked) (given-itself! eng id asked))
+                     (and (ceiling/within-ceiling? row asked) (given-itself! eng id asked))
                      {:wants_state "given"}
 
                      :else (do (hold! eng (peers/peer-row eng id) asked)
