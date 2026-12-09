@@ -121,6 +121,31 @@
           (is (nil? (get-in row [:data :unanswered_since])))
           (is (= "connected" (peers/link-of row (Instant/now)))))))))
 
+(deftest a-sentence-an-older-version-wrote-goes-with-the-next-answer
+  ;; A run told in an older version's words, its `unanswered_since`
+  ;; already gone: the next answered call once left the sentence standing
+  ;; beside a connected link.
+  (let [{:keys [hosted laptop hid lid tid]} (paired)
+        call {:method :get :path (str "/api/tickets/" tid)}
+        stop (atom false)]
+    (binding [peer-calls/*answer-ms* 1500]
+      (with-redefs [remote/answer-call! (fn [& _] nil)]
+        (let [polls (future (while (not @stop) (remote/poll-once! laptop lid 1)))]
+          (try
+            (dotimes [_ 3]
+              (is (= 504 (:status (peer-calls/forward! hosted hid call)))))
+            (finally
+              (reset! stop true)
+              (deref polls 5000 nil))))))
+    (write! hosted hid {:unanswered_since nil
+                        :refused "laptop polls this engine but does not answer the calls it is given; it may run an older version."})
+    (is (= "connected" (peers/link-of (peers/peer-row hosted hid) (Instant/now))))
+    (testing "one answered call clears the sentence (R-2.14)"
+      (let [answer (future (peer-calls/forward! hosted hid call))]
+        (is (= 1 (:calls (remote/poll-once! laptop lid 5))))
+        (is (= 200 (:status (deref answer 10000 nil))))
+        (is (nil? (:refused (data-of hosted hid))))))))
+
 (deftest an-ask-unanswered-for-ten-minutes-says-so
   (let [{:keys [hosted laptop hid lid]} (paired)
         said "laptop has not answered what this engine asked of it; it may run an older version."]
@@ -236,14 +261,16 @@
 (defn- lost-poll!
   "Run `eng`'s poll of peer `id` through a stand-in http-kit channel
   whose answer is lost: `lose` is :send (send! fails) or :close (the
-  client closes before the answer is written)."
+  client closes before the answer is written); or, :server-close, not
+  lost: written, and closed by http-kit as it closes each plain answer."
   [eng id lose]
   (with-redefs [http/as-channel
                 (fn [_req {:keys [on-open on-close]}]
                   (with-redefs [http/send! (fn [ch & _]
                                              (case lose
                                                :send false
-                                               :close (do (on-close ch :client-close) true)))]
+                                               :close (do (on-close ch :client-close) true)
+                                               :server-close (do (on-close ch :server-close) true)))]
                     (on-open ::channel))
                   {:body ::channel})]
     (#'peer-routes/answer-through eng id {:query-string "wait=5"})))
@@ -264,6 +291,29 @@
         (testing (str lose ": the row counts it as put back, and handed once (R-2.4)")
           (is (eventually #(= 1 (:calls_returned (data-of hosted hid)))))
           (is (= 1 (:calls_handed (data-of hosted hid)))))))))
+
+(deftest a-call-handed-through-the-channel-counts-as-handed
+  ;; http-kit closes a plain answer's channel itself inside send!, with
+  ;; :server-close: that close once put the handed calls back, so the row
+  ;; counted none handed while it counted them answered.
+  (with-redefs [counts/flush-ms 0]
+    (let [{:keys [hosted hid tid]} (paired)
+          taken (atom nil)
+          take-calls! @#'peer-routes/take-calls!
+          answer (future (peer-calls/forward! hosted hid {:method :get :path (str "/api/tickets/" tid)}))]
+      (is (eventually #(= 1 (:calls_offered (data-of hosted hid)))))
+      (with-redefs-fn {#'peer-routes/take-calls! (fn [& args] (reset! taken (apply take-calls! args)))}
+        #(lost-poll! hosted hid :server-close))
+      (is (= 1 (count @taken)))
+      (with-redefs-fn {#'peer-routes/authenticate! (fn [_ req _] {:body (:body req)})}
+        #((#'peer-routes/call-post hosted)
+          {:path-params {:id hid :call (str (:id (first @taken)))}
+           :body (.getBytes "{\"status\":200,\"headers\":{},\"body\":\"{}\"}" "UTF-8")}))
+      (is (= 200 (:status (deref answer 10000 nil))))
+      (testing "the row counts it handed once and answered once, and never put back (R-2.4)"
+        (is (eventually #(= 1 (:calls_answered (data-of hosted hid)))))
+        (is (= 1 (:calls_handed (data-of hosted hid))))
+        (is (nil? (:calls_returned (data-of hosted hid))))))))
 
 (deftest an-older-poller-that-reads-only-calls-still-answers
   ;; R-2.16: the poll's answer only gained keys. A loop that takes no

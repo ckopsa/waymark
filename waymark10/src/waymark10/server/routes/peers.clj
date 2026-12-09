@@ -263,7 +263,9 @@
   "Answer poll `req` of peer `id` on its http-kit channel (R-2.4). The
   calls it takes are held until `send!` takes the answer: when the
   client closes first, or `send!` fails, they go back to the head of the
-  queue and are not counted as handed."
+  queue and are not counted as handed. http-kit closes the channel of a
+  plain answer itself once `send!` wrote it (:server-close): those calls
+  were handed, and are counted so."
   [eng id req]
   (let [held (atom nil)
         closed (atom false)
@@ -281,9 +283,10 @@
             (counts/count! eng id :calls_handed (count (first (swap-vals! held (constantly nil)))))
             (back!))))
       :on-close
-      (fn [_ch _status]
-        (reset! closed true)
-        (back!))})))
+      (fn [_ch status]
+        (when-not (= :server-close status)
+          (reset! closed true)
+          (back!)))})))
 
 (defn- poll-failure
   "One sentence for a poll refused by `e`: its status and its reason, never
