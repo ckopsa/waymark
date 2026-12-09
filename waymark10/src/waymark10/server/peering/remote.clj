@@ -240,6 +240,19 @@
   holds it (R-2.4)."
   30)
 
+(def poll-margin-seconds
+  "How much longer than the wait it asks for a long poll waits for its
+  answer (R-2.4), so an empty poll is answered before its request gives
+  up."
+  10)
+
+(defn poll-send-ms
+  "The request limit of a long poll that asks for `wait-seconds`: the
+  wait plus `poll-margin-seconds`. The one place the two numbers meet,
+  so the limit is never the wait."
+  [wait-seconds]
+  (* 1000 (+ (long wait-seconds) (long poll-margin-seconds))))
+
 (defn- refused!
   "Write `sentence` in peer `id`'s `refused`, when it says something new:
   a stamp, as `seen_at` is."
@@ -363,15 +376,18 @@
       {:status 0 :why "This peer has no url, key or row there to poll."}
       (let [n (get @confirms (str id))
             told (asks/poll-query! id)
-            resp (peers/send! url :get (str "/api/-/peers/" remote "/calls?wait=" wait-seconds
-                                            (when n (str "&rotated=" n))
-                                            told)
-                              k nil)
+            resp (binding [peers/*send-ms* (poll-send-ms wait-seconds)]
+                   (peers/send! url :get (str "/api/-/peers/" remote "/calls?wait=" wait-seconds
+                                              (when n (str "&rotated=" n))
+                                              told)
+                                k nil))
             body (when (peers/ok? resp)
                    (try (wire/read-json (str (:body resp))) (catch Exception _ nil)))
             calls (vec (:calls body))]
         (when (peers/ok? resp)
           (peers/seen! eng id (Instant/now))
+          ;; R-2.11: the sentence an earlier failed poll wrote goes
+          (peers/dial-heard! eng id)
           ;; R-2.4: which process of the other engine answered this poll
           (try (peers/polled! eng id (:served_by body)) (catch Exception _ nil))
           (when n (swap! confirms dissoc (str id)))

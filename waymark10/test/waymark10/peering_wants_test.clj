@@ -317,6 +317,36 @@
       (is (= "waiting" (:wants_state (data-of hosted hid))))
       (is (= 1 (count (holds laptop))) "the same ask makes no second held call"))))
 
+(deftest an-empty-poll-is-answered-and-heard
+  (let [{:keys [hosted laptop hid lid]} (pair! {})]
+    (restate! hosted hid {:url nil :wants [{:kind "ticket" :actions []}]})
+    (testing "the poll waits longer for its answer than the wait it asks for"
+      (is (< (* 1000 remote/poll-seconds) (remote/poll-send-ms remote/poll-seconds)))
+      (let [limit (atom nil)
+            send peers/send!
+            resp (with-redefs [peers/send! (fn [& args] (reset! limit peers/*send-ms*) (apply send args))]
+                   (remote/poll-once! laptop lid 0))]
+        (is (= (remote/poll-send-ms 0) @limit))
+        (testing "an empty poll is answered 200, and B takes its ask"
+          (is (= 200 (:status resp)))
+          (is (= 0 (:calls resp)))
+          (is (= 1 (count (held-asks laptop)))))))
+    (testing "an answered poll clears the sentence of a failed one"
+      (peers/refused! laptop lid (str peers/dial-refused-stem "request timed out)."))
+      (is (= 200 (:status (remote/poll-once! laptop lid 0))))
+      (is (nil? (:refused (data-of laptop lid)))))
+    (testing "dial! polls again with no hello and no back-off"
+      (let [hellos (atom 0) polls (atom 0)
+            hello peers/hello! poll remote/poll-once!
+            t0 (System/nanoTime)]
+        (with-redefs [peers/hello! (fn [& a] (swap! hellos inc) (apply hello a))
+                      remote/poll-once! (fn [& a] (swap! polls inc) (apply poll a))]
+          (is (= :stopped (remote/dial! laptop lid #(>= @polls 3) 0))))
+        (is (= 1 @hellos))
+        (is (= 3 @polls))
+        (is (< (- (System/nanoTime) t0) 4000000000) "no back-off")
+        (is (nil? (:refused (data-of laptop lid))) "B writes no refused")))))
+
 (deftest a-refusal-the-poll-tells-survives-a-failed-poll
   (let [{:keys [hosted laptop hid lid]} (pair! {})]
     (restate! hosted hid {:url nil :wants [{:kind "approval_request" :actions ["create"]}]})
