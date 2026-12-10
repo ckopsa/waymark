@@ -108,19 +108,22 @@
 
 (defn- pair!
   "Hosted (A) mounts the laptop; the laptop (B) serves nothing yet.
-  Colton, on B, holds tickets and email.read. → {:hosted :laptop :hid :lid}."
-  []
+  Colton, on B, holds tickets and email.read, or the grant of `scope`,
+  or, with nil, no grant: only what his roles reach.
+  → {:hosted :laptop :hid :lid}."
+  ([] (pair! [{:kind "ticket" :actions ["close"]} {:kind "email.read" :actions []}]))
+  ([scope]
   (let [{hosted :eng hosted-url :url} (engine-at)
         {laptop :eng laptop-url :url} (engine-at laptop-opts)
         _ (mail-server! laptop)
         hid (str (:id (:row (inv/create! hosted :peer {:name "laptop" :url laptop-url :mount true :serve false}
                                          {:principal colton}))))
-        _ (grant! laptop colton [{:kind "ticket" :actions ["close"]} {:kind "email.read" :actions []}])
+        _ (when scope (grant! laptop colton scope))
         lid (str (:id (:row (inv/create! laptop :peer {:name "hosted" :url hosted-url :mount false :serve false}
                                          {:principal colton}))))]
     (is (= 200 (:status (address/greet! laptop lid))))
     (is (some? (:peer_public_key (data-of hosted hid))) "paired")
-    {:hosted hosted :laptop laptop :hid hid :lid lid}))
+    {:hosted hosted :laptop laptop :hid hid :lid lid})))
 
 (defn- door
   "`method` on `uri` of `eng` as Colton wearing grant `gid`, with `body`
@@ -191,3 +194,25 @@
         (is (str/includes? (pr-str e) "email.nope") (pr-str e))
         (is (= before (count (holds laptop))))
         (is (empty? (held-asks laptop)))))))
+
+(deftest allowing-a-power-ask-keeps-the-peer-live
+  ;; the owner holds no grant, as on a real engine: roles give no dotted
+  ;; power, and the Allow alone must give it and keep the row live
+  (let [{:keys [hosted laptop hid lid]} (pair! nil)]
+    (is (= :live (keyword (:state (peers/peer-row laptop lid)))))
+    (inv/invoke! hosted :peer hid :restate {:wants [{:kind "ticket" :actions []}
+                                                   {:kind "email.read" :actions []}]}
+                 {:principal colton})
+    (asks/send-wants! hosted hid)
+    (is (= 1 (count (held-asks laptop))))
+    (let [out (inv/invoke! laptop :held_call (str (:ask_hold (data-of laptop lid))) :allow {}
+                           {:principal colton})]
+      (held/forward! laptop (:row out)))
+    (let [row (peers/peer-row laptop lid)]
+      (is (= :live (keyword (:state row))) (pr-str (:data row)))
+      (is (true? (:serve (:data row))))
+      (is (some? (:serve_grant (:data row))))
+      (is (empty? (:widened_by (:data row))))
+      (is (some #(= "email.read" (name (:kind %))) (:serve_scope (:data row)))))
+    (is (= "mirrored" (get-in (remote/publish! laptop lid) [:body :outcome]))
+        "the next publication still reaches A")))
