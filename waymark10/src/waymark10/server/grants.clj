@@ -200,6 +200,7 @@
             [waymark10.server.scope :as scope]
             [waymark10.server.grants.seat-models :as seat-models :refer [seat-named]]
             [waymark10.server.grants.owner-mayor :as om]
+            [waymark10.server.grants.mayor-of :as mo]
             [waymark10.server.grants.peer-ask :as peer-ask]
             [waymark10.server.postings :as postings]
             [waymark10.server.store :as store]
@@ -1069,7 +1070,7 @@
    ;; courtesy too — since the agent default (waymark-rci) leaves no
    ;; unscoped moment in which to accept, and an offer its audience
    ;; cannot take is dead law. The guards still judge every invoke
-   :own-surface {:by :audience :actions #{"accept" "revoke"}}
+   :own-surface {:by :audience :mayor true :actions #{"accept" "revoke"}}
    :schema [:map
             ;; :raw, like every other principal id in this codebase: an
             ;; audience is an opaque member id and a display layer that
@@ -1146,7 +1147,7 @@
                       :one-way "Acceptance turns the offer live for its audience; the way back is revoke."}
              :display {:label "Accept" :style :primary :order 1}}
     :revoke {:from #{:offered :accepted} :to :revoked
-             :guards [no-self-dealing]
+             :guards [no-self-dealing mo/a-mayors-revoke-waits-on-its-person]
              :safety {:idempotent true :reversible false :confirm true
                       :consequence "The link goes dead immediately and for good; the audience keeps nothing."}
              :display {:label "Revoke" :style :danger :order 9}}
@@ -1219,23 +1220,7 @@
                                             {:limit 1}))))
                (inv/decode-row rdef)))))
 
-(g/defguard requester-holds-the-grant
-  {:reads [:principal :grant]
-   :open "The grants you hold are the grants collection, one query away; leave grant_id empty and the ask is a bootstrap that mints its own."
-   :explain "An access request extends a grant its requester holds; the named grant's audience must be you."}
-  [_row inp ctx]
-  (let [p (:principal ctx)]
-    (cond
-      ;; the anchorless ask holds nothing yet — its approval MINTS
-      ;; the grant, so there is nothing here to judge
-      (nil? (:grant_id inp)) (t/allow)
-      (= :system (:type p)) (t/allow)
-      ;; render's probe ctx carries no :read — cross-kind admissions
-      ;; decline rather than guess (the phase-8 discipline)
-      (nil? (:read ctx)) (t/allow)
-      :else (let [row ((:read ctx) :grant (:grant_id inp))]
-              (if (and row (= (get-in row [:data :audience]) (:id p)))
-                (t/allow) (t/deny))))))
+(def requester-holds-the-grant mo/requester-holds-the-grant) ; api
 
 (defn- auto-anchorable?
   "An ask the engine may anchor for its requester (waymark-7v7v): it
@@ -2317,14 +2302,16 @@
   too; every other kind never reads it.
 
   `seat-owner` is `seat:<id>` for the seat a live seat grant cites, or
-  nil. A kind whose own-surface says :seats true asks for it too."
-  [eng kind os pid person seat-owner]
+  nil. A kind whose own-surface says :seats true asks for it too.
+  `mayor-of` is the person whose mayor this is (:mayor true), or nil."
+  [eng kind os pid person seat-owner mayor-of]
   (when-not (:all os)
     (let [pids (cond-> (set (members/spellings-of eng pid))
                  (and (:delegates os) person)
                  (into (members/spellings-of eng person))
                  (and (:seats os) seat-owner)
-                 (conj seat-owner))
+                 (conj seat-owner)
+                 mayor-of (into (members/spellings-of eng mayor-of)))
           ids (store/with-tx
                 (:storage eng)
                 (fn [tx]
@@ -3008,6 +2995,7 @@
         ;; walled, and the seat's rows go dark with it
         seat-owner (when (and seat (nil? (:reason seat)))
                      (str "seat:" (:id seat)))
+        mayor-of (delay (mo/person-of eng principal seat person-spellings))
         own-row? (fn [k id]
                    (when-some [os (own-of k)]
                      (if (:all os)
@@ -3023,7 +3011,8 @@
                        (when-some [row (load-decoded eng (keyword k) id)]
                          (let [pids (cond-> @spellings
                                       (:delegates os) (into @person-spellings)
-                                      (and (:seats os) seat-owner) (conj seat-owner))]
+                                      (and (:seats os) seat-owner) (conj seat-owner)
+                                      (and (:mayor os) @mayor-of) (into @person-spellings))]
                            (boolean (some #(branch-owns? row % pids)
                                           (:by os))))))))
         ;; the two closures the GUARD-side of the leash consults
@@ -3219,7 +3208,8 @@
                    ;; query, unioned. nil (the :all posture) is
                    ;; unrestricted — the whole registry lists
                    (when-some [os (own-of k)]
-                     (own-ids eng (keyword k) os pid person seat-owner)))))})))
+                     (own-ids eng (keyword k) os pid person seat-owner
+                              (when (:mayor os) @mayor-of))))))})))
 
 (defn- sitting-grant
   "The grant the sitting `sitting-id` was opened under, when it still
