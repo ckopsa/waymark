@@ -434,6 +434,15 @@
         (is (= :live (:state r)))
         (is (= "g1" (get-in r [:data :serve_grant])))
         (is (empty? @moves))))
+    (testing "a proposed row restated within the grant it wears is live again with it (R-1.18p)"
+      (reset! moves [])
+      (let [waits (-> (assoc live :state :proposed)
+                      (assoc-in [:data :widened_by] [{:kind "member" :actions ["read"]}]))
+            r (restate waits {:serve_scope tickets} ctx)]
+        (is (= :live (:state r)))
+        (is (= "g1" (get-in r [:data :serve_grant])))
+        (is (nil? (get-in r [:data :widened_by])))
+        (is (empty? @moves))))
     (testing "serve turned on from off is wider; turned off revokes the grant"
       (reset! moves [])
       (let [off (assoc live :data {:name "laptop" :serve false})

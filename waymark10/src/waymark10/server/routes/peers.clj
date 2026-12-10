@@ -78,7 +78,8 @@
   (when row
     (let [d (:data row)
           until (instant-of (:previous_peer_key_until d))]
-      {:state (:state row)
+      ;; R-1.18p: a row that waits for a wider scope keeps its link
+      {:state (if (peers/linked? row) :live (:state row))
        :data {:peer_public_key (:peer_public_key d)
               :previous_peer_key (when (and until (.isAfter until now))
                                    (:previous_peer_key d))}})))
