@@ -318,7 +318,7 @@
                                 (scope/every-kind? e)
                                 (when (scope/every-kind-narrows? e)
                                   "* that names doors, rows or fields")
-                                (po/remote? k) (when-not (po/published find-rows k) k)
+                                (po/remote? k) (when-not (po/last-known find-rows k) k)
                                 (str/includes? k ".")
                                 ;; a dotted token names a POWER
                                 ;; (waymark-fp62.10.4). The rows hold

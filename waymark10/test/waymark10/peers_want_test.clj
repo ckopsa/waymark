@@ -242,3 +242,34 @@
         (is (= held-before (count (held-asks laptop))) "no tap on B")
         (is (contains? (served-kinds laptop lid) "ticket"))
         (is (not (contains? (served-kinds laptop lid) "note")) "B publishes no notes to A")))))
+
+(deftest an-agents-held-approve-is-the-owners-own
+  ;; ticket 5b68e142: the owner's Allow of the agent's held approve
+  ;; lands the peer live, as the owner's own approve
+  (let [{eng :eng} (engine-at)
+        _ (grant! eng colton [{:kind "ticket" :actions []}])
+        id (str (:id (:row (inv/create! eng :peer {:name "laptop" :serve true
+                                                    :serve_scope [{:kind "ticket" :actions []}]}
+                                         {:principal colton}))))]
+    (is (= :proposed (:state (row-of eng id))))
+    (let [r (refusal #(inv/invoke! eng :peer id :approve {} {:principal mayor}))]
+      (testing "the agent's approve is held, not refused"
+        (is (= "a-person-or-their-agent-approves" (some-> (:guard r) name)) (pr-str r))
+        (is (delegation/hold-guard? (:guard r)))
+        (is (= :proposed (:state (row-of eng id)))))
+      (testing "the owner's Allow approves it, as the owner"
+        (let [h (held/hold-door! eng {:kind :peer :action :approve :id id
+                                      :body {}
+                                      :caller "seat:mayor" :owner "colton"
+                                      :why "a-person-or-their-agent-approves"
+                                      :shown (get-in r [:evidence :shown])})
+              hid (str (:id h))
+              out (inv/invoke! eng :held_call hid :allow {} {:principal colton})]
+          (held/forward! eng (:row out))
+          (let [st (:storage eng)
+                hc (some #(when (= hid (str (:id %))) %)
+                         (store/with-tx st #(store/query-rows st % :held_call {} {:limit 50})))]
+            (is (= "done" (some-> (:state hc) name)) (pr-str (:data hc)))))
+        (is (= :live (:state (row-of eng id))))
+        (is (= "colton" (str (:approved_by (data-of eng id)))))
+        (is (some? (:serve_grant (data-of eng id))))))))

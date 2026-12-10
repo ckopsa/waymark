@@ -120,6 +120,31 @@
     (when-some [e (published find-rows k)]
       (into #{} (map text) (:actions e)))))
 
+(defn last-known
+  "The entry the last surface a mounted, unretired peer holds names for
+  remote name `k`, or nil. A scope guard reads this, not `published`:
+  a peer that is away, or back in proposed while an ask waits, still
+  holds the surface it last sent, and a scope naming one of its kinds
+  is judged against that surface (ticket ce40b7e3)."
+  [find-rows k]
+  (or (published find-rows k)
+      (when-some [[pn _] (split k)]
+        (when (and find-rows (nonblank pn))
+          (some #(when (and (not= "retired" (some-> (:state %) text))
+                            (true? (get-in % [:data :mount]))
+                            (= (str pn) (str (get-in % [:data :name]))))
+                   (some-> (publication-of %) (entry-in k)))
+                (try (find-rows :peer {:name (str pn)} {:limit 10})
+                     (catch Exception _ nil)))))))
+
+(defn last-known-actions
+  "The actions of remote kind `k` in its peer's last known surface, as a
+  set of strings; nil for a power, or when that surface lacks `k`."
+  [find-rows k]
+  (when-not (power? k)
+    (when-some [e (last-known find-rows k)]
+      (into #{} (map text) (:actions e)))))
+
 (defn create-verbs
   "R-5.9: the doors a POST to a remote kind's collection may be, read
   off its published `entry`: the kind's create verb, `create` unless
@@ -135,10 +160,11 @@
 
 (defn actions-of
   "The action names a scope entry on kind `k` may name: a remote kind's
-  as its peer publishes them (R-8.1), a local kind's from `names-of`."
+  as its peer's last known surface holds them (R-8.1), a local kind's
+  from `names-of`."
   [names-of find-rows k]
   (if (remote? k)
-    (published-actions find-rows (text k))
+    (last-known-actions find-rows (text k))
     (names-of k)))
 
 (g/defguard scope-peer-kinds-are-whole
