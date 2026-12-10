@@ -1792,6 +1792,16 @@ routes only. R-5.9 names the change.
   give nothing. The boot sweep of seats reports them as refused entries.
   When the peer is restored, they give sight again. When the peer is
   away, they stay and give sight of the away kinds (R-4.7).
+- **R-8.4a** A seat's entry on a `~` kind or a `~` power stays in the
+  grant of the seat. The stale list of the boot sweep does not remove
+  it. Each read judges the entry against the state of the peer at that
+  time. When the peer is live and away, or paused, the entry gives
+  the away answer (R-4.7). When the peer comes back, the entry gives
+  sight again. A restate is not necessary, and a tap is not necessary.
+  When the peer is retired, the entry gives nothing (R-8.4). The
+  subtraction is `grants/worn-scope`. Before this rule, a sweep that
+  ran while the peer was away wrote the entries as stale. The grant
+  then lost them until the next boot or a restate (ticket 47f784b7).
 - **R-8.5** A seat on the local engine can hold remote scope, as any
   grant can. The fire of a seat does not change (§ 13).
 - **R-8.6** An `approval_request` on the local engine can name remote

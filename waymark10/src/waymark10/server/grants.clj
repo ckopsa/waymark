@@ -2455,6 +2455,11 @@
                       e)))
             scope))))
 
+(defn worn-scope
+  "Scope less stale; `~` stays (R-8.4a)."
+  [scope stale]
+  (without-entries scope (po/sweepable stale)))
+
 (defn- own-seat-entry
   "R-4.9, as a scope entry the engine adds at resolve time and nobody
   stores: a sitter reads the ONE seat row its grant cites, and no
@@ -2741,8 +2746,8 @@
           ;; and the sitter's own read of the seat row beside it (R-4.9),
           ;; and the door to stand down from the grant it wears
           {:id seat-id :halt halt :reason nil :detail nil :haltable? true
-           :scope (conj (without-entries (vec (get-in seat [:data :scope]))
-                                         (get-in seat [:data :stale]))
+           :scope (conj (worn-scope (vec (get-in seat [:data :scope]))
+                                    (get-in seat [:data :stale]))
                         (own-seat-entry seat-id)
                         (own-grant-entry (:id row)))})))))
 
@@ -2758,8 +2763,8 @@
     (let [seat (load-decoded eng :seat seat-id)]
       {:id seat-id
        :name (nonblank (get-in seat [:data :name]))
-       :scope (without-entries (live-entries ((:now-fn eng)) (get-in seat [:data :scope]))
-                               (get-in seat [:data :stale]))})))
+       :scope (worn-scope (live-entries ((:now-fn eng)) (get-in seat [:data :scope]))
+                          (get-in seat [:data :stale]))})))
 
 (defn seat-grant-of-another?
   "Does `grant-id` name a SEAT grant whose audience is not this
@@ -3525,8 +3530,8 @@
                     :when (and (not (contains? mine (str "seat:" (:id s))))
                                (scope-admits-door?
                                 eng
-                                (without-entries (live-entries now (get-in s [:data :scope]))
-                                                 (get-in s [:data :stale]))
+                                (worn-scope (live-entries now (get-in s [:data :scope]))
+                                            (get-in s [:data :stale]))
                                 kind action id))]
                 (nonblank (get-in s [:data :name])))
         holders (for [g (rows :grant {:state :accepted})
