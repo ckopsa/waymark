@@ -768,7 +768,7 @@
   "The owner's restate to exactly what the other engine asked (the Allow
   of its held ask, or the owner's own restate): the person who taps is
   the approver, within what they hold, so the serve grant is made at
-  once (R-1.18d)."
+  once and the row stays live, for kinds and power tokens alike (R-1.18d)."
   [row ctx]
   (let [d (:data row)
         person (maker ctx)]
@@ -781,7 +781,7 @@
              (= (str person) (some-> (:owner d) str))
              (not= "engine" (some-> (:audience d) name))
              (some? (:peer_public_key d))
-             (op/within-the-person? row :serve_scope person ctx))
+             (ceiling/allowed-within? row person ctx))
       (let [gid (op/regrant-to! principal-prefix :serve_grant engine-actor row (vec (:serve_scope d)) ctx)]
         (-> (update row :data assoc :serve_grant gid :approved_by (str person) :widened_by nil)
             (assoc :state :live)))

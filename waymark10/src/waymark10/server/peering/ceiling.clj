@@ -31,6 +31,19 @@
               (and (seq listed)
                    (nil? (op/scope-beyond need [listed]))))))))
 
+(defn allowed-within?
+  "Is the asked serve_scope of peer `row` within what `person` may give
+  with the Allow (R-1.18d)? Kinds within what they hold (R-10.8); a
+  power token by a manager's tap as well, since roles give a person no
+  dotted power to be bounded by (`roles/role-scope-in`) and the ask
+  named a power of this engine (R-1.18o). Without it the Allow of a
+  power ask left a live peer in `proposed`, where nobody moves it."
+  [row person ctx]
+  (or (op/within-the-person? row :serve_scope person ctx)
+      (and (op/manager-person? person ctx)
+           (op/within-the-person? (update-in row [:data :serve_scope] #(filterv (complement power-entry?) %))
+                                  :serve_scope person ctx))))
+
 (defn- power-known?
   "Is `k` a power token of this engine, as the guard's ctx `:find` reads
   it: a non-retired server's power, or an active capability row?"

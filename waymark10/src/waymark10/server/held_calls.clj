@@ -67,6 +67,7 @@
             [waymark10.server.consumers :as consumers]
             [waymark10.server.delegation :as delegation]
             [waymark10.server.grants :as grants]
+            [waymark10.server.held-calls.failure :as failure]
             [waymark10.server.held-calls.nobody :as nobody]
             [waymark10.server.held-calls.peer-caller :as pc]
             [waymark10.server.held-calls.prefill :as prefill]
@@ -508,8 +509,6 @@
           :answer_dropped (long (or (:dropped inp) 0))))
 
 (defhandler record-failure [row inp _ctx]
-  ;; a door's refusal rides `answer` beside the sentence (ticket
-  ;; fb82ba2c): the guard that said no, and what would open it
   (cond-> (assoc-in row [:data :reason] (:reason inp))
     (:answer inp) (assoc-in [:data :answer] (:answer inp))))
 
@@ -1134,7 +1133,7 @@
     [:answer {:optional true
               :x-display {:widget "prose"
                           :label "What the server answered"
-                          :help "The tool's answer after the allow, cut to 16 KB, or the refusal of the door a held call replayed. The caller reads it here."}}
+                          :help "The tool's answer after the allow, cut to 16 KB. The caller reads it here."}}
      [:maybe [:string {:max 16384}]]]
     [:answer_dropped {:optional true
                       :x-display {:label "Answer bytes dropped"
@@ -1722,9 +1721,9 @@
                  ;; reinstate is the person's own, the same way
                  (and (= "member" (str kind)) (some-> id str not-empty)
                       (contains? #{"suspend" "reinstate"} (str action)))
-                 ;; ticket 694bfbc8: an agent's integration approve is
-                 ;; the person's own, so the four-eyes wall reads them
-                 (and (= "integration" (str kind)) (= "approve" (str action)))))
+                 ;; tickets 694bfbc8, 5b68e142: an agent's integration or peer
+                 ;; approve is the person's own, so the walls read them
+                 (and (#{"integration" "peer"} (str kind)) (= "approve" (str action)))))
       ;; HC1 (ticket b83e690d): an agent's grant create past its leash
       ;; is the person's own create. The hand is the person's, so the
       ;; guards judge it as they judge that person's direct create, and
@@ -1752,16 +1751,6 @@
   [row]
   (when-some [cs (not-empty (get-in row [:data :choices]))]
     (get (vec cs) (or (get-in row [:data :chosen]) 0))))
-
-(defn- door-refusal
-  "What a replayed door's guard refusal said, as the held call keeps it
-  in `answer` (ticket fb82ba2c): the guard's name, its sentence and
-  what would open it, or nil for any other failure."
-  [d sentence]
-  (when (= :guard-refused (:waymark10/problem d))
-    (cond-> {:refused true :explain sentence}
-      (:guard d) (assoc :guard (name (:guard d)))
-      (some? (:open d)) (assoc :open (:open d)))))
 
 (defn- forward-door!
   "Replay one ALLOWED held seat call at its door, once (server/
@@ -1836,19 +1825,8 @@
                   :dropped 0})
         :done)
       (catch Exception e
-        (let [d (ex-data e)
-              sentence (str (or (:detail d) (ex-message e)))
-              {:keys [text]} (capped sentence 240)
-              refusal (door-refusal d sentence)]
-          (warn! "held call " (:id row) " failed at " (name kind) " "
-                 (name action)
-                 (when-some [g (:guard refusal)] (str ", refused by " g))
-                 ": " sentence)
-          (finish! eng (:id row) :fail
-                   (cond-> {:reason text}
-                     refusal (assoc :answer
-                                    (:text (capped (wire/write-json refusal)
-                                                   answer-cap-bytes))))))
+        (finish! eng (:id row) :fail
+                 (failure/fail-input e row kind action capped answer-cap-bytes))
         :failed))))
 
 (declare forward-tool!)
