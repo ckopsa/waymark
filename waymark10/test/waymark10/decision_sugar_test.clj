@@ -410,7 +410,11 @@
   ;; A PEER FILES NO ASK (ticket 13c46c30, R-1.25): create gained
   ;; a-peer-asks-for-nothing, which refuses a `peer:<id>` requester.
   ;; Re-pinned from the bench's run 47736081269.
-  "b77f6f0fe39b0da6dd49be06c4f1844ddb92083bc792d93139c0f35a4934d3ee")
+  ;;
+  ;; AN AWAY PEER'S KINDS STAY NAMEABLE (ticket ce40b7e3): scope-names-
+  ;; real-kinds reads `~` kinds against the peer's last known surface,
+  ;; not only a live one's. Re-pinned from the bench's run 48448225707.
+  "3224d9649523e438a7131db6f32f32fa115ab7998c5f7fe1981f9bf4b3af47d6")
 
 (deftest the-decision-sugar-moved-not-one-byte-of-law
   (is (= (fp/fingerprint-hash (r/fingerprint split))
