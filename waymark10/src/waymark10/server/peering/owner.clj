@@ -63,6 +63,17 @@
   [k]
   (boolean (some-> (split k) second (str/includes? "."))))
 
+(defn sweepable
+  "The entries of a seat's `stale` list that leave the grant the seat
+  wears (grants/worn-scope): each but an entry on a peer's `~` kind or
+  power (docs/spec-peering.md R-8.4a, ticket 47f784b7). Such an entry
+  stays in the grant whatever a sweep wrote about it, and `sees?` judges
+  it on each read against the peer's state then. So a peer that was
+  away when the engine started gives sight again when it is back, with
+  no restate, and a retired peer's entries give nothing."
+  [stale]
+  (into [] (remove #(remote? (:kind %))) stale))
+
 ;; ── the peers that stand ─────────────────────────────────────────────
 
 (def ^:private standing #{"live" "paused"})

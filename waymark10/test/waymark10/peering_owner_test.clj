@@ -181,6 +181,37 @@
     (testing "retired, its surface names nothing (R-8.4)"
       (is (nil? (owner/last-known (as :retired) remote-ticket))))))
 
+(deftest a-seat-keeps-a-peer-kind-the-sweep-wrote-stale
+  ;; ticket 47f784b7: the boot sweep ran while the peer was away and
+  ;; wrote laptop~ticket into the seat's stale list. The entry stays in
+  ;; the grant the seat wears, and gives sight when the peer is back.
+  (let [hosted (published-pair)
+        row (first ((owner/finder hosted) :peer {:name "laptop"} {:limit 1}))
+        as (fn [state] (fn [_ _ _] [(assoc row :state state)]))
+        entry {:kind remote-ticket :actions []}
+        worn (grants/worn-scope [entry {:kind "ticket" :actions []}]
+                                [entry {:kind "ticket" :actions []}])
+        ;; the visibility a grant of `scope` resolves to, as `named?` reads it
+        vis-of (fn [scope] {:surface (into {} (map (fn [e] [(:kind e) {:actions (set (:actions e))}])) scope)})]
+    (testing "the stale list takes the local entry and leaves the remote one (R-8.4a)"
+      (is (= [entry] worn)))
+    (testing "while the peer is away it still stands, and the entry gives sight (R-4.7)"
+      (is (true? (owner/sees? (as :live) {:principal colton} nil remote-ticket))))
+    (testing "when the peer is back the grant gives sight with no restate"
+      (is (true? (owner/sees? (owner/finder hosted) {:principal colton} (vis-of worn) remote-ticket))))
+    (testing "retired, the entry stays and gives nothing (R-8.4)"
+      (is (= [entry] (grants/worn-scope [entry] [entry])))
+      (is (false? (owner/sees? (as :retired) {:principal colton} nil remote-ticket))))))
+
+(deftest a-seat-keeps-a-peer-power-the-sweep-wrote-stale
+  ;; ticket 47f784b7: the same rule for an entry on a `~` power
+  (let [power {:kind "laptop~email.read" :actions []}
+        local {:kind "ticket" :actions ["close"]}]
+    (testing "a stale remote power stays; a stale local entry goes"
+      (is (= [power] (grants/worn-scope [power local] [power local]))))
+    (testing "with no stale list the scope is whole"
+      (is (= [power local] (grants/worn-scope [power local] nil))))))
+
 (deftest an-approval-cannot-go-past-the-serve-grant
   (let [hosted (published-pair)
         ask (fn [scope]
