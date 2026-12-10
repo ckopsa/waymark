@@ -192,6 +192,49 @@
         (is (= 404 (:status notes)) (pr-str notes)))
       (is (= 200 (:status (through hosted @gid "tickets"))) "the kind still given answers"))))
 
+(deftest allowing-a-wider-ask-keeps-a-live-peer-live
+  ;; ticket 87eff1a9: the Allow of a held peer.restate on a row that
+  ;; serves is its owner's approve, so the row stays live and its poll
+  ;; and its publication go on (R-1.18d)
+  (let [{:keys [hosted laptop hid lid]} (pair! {:serve true :serve_scope [{:kind "ticket" :actions []}]})
+        grant (:serve_grant (data-of laptop lid))]
+    (is (= "live" (state-of laptop lid)))
+    (restate! hosted hid {:wants [{:kind "ticket" :actions []} {:kind "note" :actions []}]})
+    (asks/send-wants! hosted hid)
+    (is (= 1 (count (held-asks laptop))))
+    (let [out (inv/invoke! laptop :held_call (str (:ask_hold (data-of laptop lid))) :allow {}
+                           {:principal colton})]
+      (held/forward! laptop (:row out)))
+    (let [d (data-of laptop lid)]
+      (is (= "live" (state-of laptop lid)) (pr-str (select-keys d [:widened_by :serve_scope :asked_scope])))
+      (is (nil? (:widened_by d)))
+      (is (= "colton" (:approved_by d)))
+      (is (some? (:serve_grant d)))
+      (is (not= grant (:serve_grant d)) "the serve grant is widened"))
+    (is (= #{"ticket" "note"} (served-kinds laptop lid)))
+    (asks/send-wants! hosted hid)
+    (is (= "given" (:wants_state (data-of hosted hid))))))
+
+(deftest allowing-an-ask-beyond-the-owner-keeps-a-live-peer-live
+  ;; ticket 87eff1a9: the owner holds ticket close only, so the Allow
+  ;; cannot give reopen; the row keeps what it served and stays live
+  (let [{:keys [hosted laptop hid lid]} (pair! {:serve true :serve_scope [{:kind "ticket" :actions []}]})
+        grant (:serve_grant (data-of laptop lid))]
+    (restate! hosted hid {:wants [{:kind "ticket" :actions ["reopen"]}]})
+    (asks/send-wants! hosted hid)
+    (is (= 1 (count (held-asks laptop))))
+    (let [out (inv/invoke! laptop :held_call (str (:ask_hold (data-of laptop lid))) :allow {}
+                           {:principal colton})]
+      (held/forward! laptop (:row out)))
+    (let [d (data-of laptop lid)]
+      (is (= "live" (state-of laptop lid)))
+      (is (= grant (:serve_grant d)) "it wears the grant it had")
+      (is (= [{:kind "ticket" :actions []}] (mapv #(update % :actions vec) (:serve_scope d))))
+      (is (nil? (:widened_by d))))
+    (is (= #{"ticket"} (served-kinds laptop lid)))
+    (asks/send-wants! hosted hid)
+    (is (= "waiting" (:wants_state (data-of hosted hid))))))
+
 (deftest a-peer-serving-an-empty-scope-publishes-no-kinds
   (let [{:keys [laptop lid]} (pair! {:serve true :serve_scope []})]
     (is (empty? (served-kinds laptop lid)))))

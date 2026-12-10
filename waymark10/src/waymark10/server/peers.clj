@@ -760,10 +760,6 @@
               :wants_at (when sent? (str (now-of ctx)))
               :wants_hash nil))))
 
-(defn- same-scope? [a b]
-  (let [norm (fn [s] (set (map (fn [{k :kind ds :actions}] [(some-> k name) (set (map name ds))]) s)))]
-    (= (norm a) (norm b))))
-
 (defn- ask-allowed
   "The owner's restate to exactly what the other engine asked (the Allow
   of its held ask, or the owner's own restate): the person who taps is
@@ -774,11 +770,7 @@
         person (maker ctx)]
     (if (and (:create ctx)
              (= "proposed" (some-> (:state row) name))
-             (true? (:serve d))
-             (seq (:asked_scope d))
-             (same-scope? (:serve_scope d) (:asked_scope d))
-             (some? person)
-             (= (str person) (some-> (:owner d) str))
+             (ceiling/owner-allows? row person)
              (not= "engine" (some-> (:audience d) name))
              (some? (:peer_public_key d))
              (ceiling/allowed-within? row person ctx))
@@ -805,10 +797,12 @@
 (defn- after-restate
   "The peer's step after its `restate`: the url (R-1.18a), then the
   wants it sends (R-1.18c), then the ceiling (R-1.18i), then the ask its
-  owner allowed (R-1.18d)."
+  owner allowed (R-1.18d), which leaves a live row live."
   [before row ctx]
-  (ask-allowed (ceiling-restated before (wants-restated before (url-restated before row ctx) ctx) ctx)
-               ctx))
+  (ceiling/live-kept before
+                     (ask-allowed (ceiling-restated before (wants-restated before (url-restated before row ctx) ctx) ctx)
+                                  ctx)
+                     (maker ctx)))
 
 (defhandler ceiling-opened [row _inp ctx]
   ;; R-1.18j: each kind of this engine, with each of its actions
