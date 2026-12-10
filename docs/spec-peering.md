@@ -1930,19 +1930,20 @@ routes only. R-5.9 names the change.
   - At `approve`, the guard `serve-scope-within-owner` refuses a
     `serve_scope` that the grant of the owner does not permit. The owner
     approves it (D-18). An agent of the owner proposes it, held for the
-    owner's tap. The bound is on kinds, actions and powers, and it has
-    two cases:
-    - The person who approves holds one live grant or more: the bound
-      is those grants, whatever the role of that person.
-    - The person who approves holds no live grant: the bound is what
-      the role of that person lets them reach, judged as the engine
-      judges that person on a read (`roles/role-scope-in`). No grant
-      never means each kind by itself. A member whose role sees only
-      their own tickets (`requester`) can serve only those tickets. No
-      role gives a power: a person with no grant serves none.
-    Example: the owner of a house holds no grant and sees each ticket
-    by the owner role. The owner approves "this laptop can read
-    `ticket`", and it is approved. A delegate, a seat, an integration
+    owner's tap. The bound is on kinds, actions and powers. For a
+    person it is the live grants that person holds *together with*
+    what the role of that person lets them reach, judged as the engine
+    judges that person on a read (`roles/role-scope-in`). A narrow
+    grant a person once accepted never caps them below their role.
+    No grant never means each kind by itself. A member whose role sees
+    only their own tickets (`requester`) can serve only those tickets,
+    and what their grants add. The role of a manager (the owner
+    among them) reaches every power; no other role gives a power, so
+    any other person serves only the powers their grants hold.
+    Example: the owner of a house sees each ticket by the owner role,
+    and holds a grant for `ticket` alone. The owner approves "this
+    laptop can read `invoice` and call `messages.read`", and it is
+    approved. A delegate, a seat, an integration
     and a peer are not persons: with no live grant they hold nothing,
     and each serve scope is refused. The refusal names the kinds past
     the bound.
