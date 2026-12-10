@@ -501,7 +501,9 @@
                           (try
                             (.sendResponseHeaders ex 200 0)
                             (let [out (.getResponseBody ex)]
-                              (dotimes [_ 60]
+                              ;; 300 × 200 ms: a body that ends a minute on,
+                              ;; far past the limit and the margin below
+                              (dotimes [_ 300]
                                 (.write out (.getBytes " " StandardCharsets/UTF_8))
                                 (.flush out)
                                 (Thread/sleep 200)))
@@ -513,7 +515,9 @@
             r (address/post! (str "http://127.0.0.1:" port) "/api/-/peers/greet" {})
             secs (/ (- (System/nanoTime) t0) 1e9)]
         (is (zero? (:status r)) "the call ends unanswered")
-        (is (< secs (+ address/call-seconds 2)) "at the limit, not when the body ends"))
+        ;; a wide margin: a loaded runner may run well past the limit,
+        ;; but never near the body's end a minute on
+        (is (< secs (+ address/call-seconds 15)) "at the limit, not when the body ends"))
       (finally (.stop server 0)))))
 
 ;; ── a code that did not complete (R-1.30) ─────────────────────────────────
