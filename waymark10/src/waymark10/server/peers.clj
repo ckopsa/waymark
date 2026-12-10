@@ -1381,6 +1381,29 @@
       (t/allow)
       (t/deny))))
 
+(g/defguard an-allowed-ask-within-the-owner
+  {:judges [:serve_scope]
+   :reads [:principal :within]
+   :explain "The serve scope of this peer is wider than the grant of its owner; the owner cannot give more than the owner holds."
+   :open "Make serve_scope narrower with restate, or ask an administrator to approve a peer with the audience engine."}
+  [row inp ctx]
+  ;; R-10.8 at the Allow of a held ask (R-1.18d): `ask-allowed` goes live
+  ;; only within the owner's bound, and `serve-scope-within-owner` refuses
+  ;; the approve past it, so an Allow past it is refused here and the
+  ;; peer is never left proposed with an approve nobody may give
+  (let [d (:data row)
+        wanted (vec (restated row inp :serve_scope))
+        person (maker ctx)]
+    (if (and (= "held_call" (some-> (get-in ctx [:within :kind]) name))
+             (seq (:asked_scope d))
+             (same-scope? wanted (:asked_scope d))
+             (some? person)
+             (= person (some-> (:owner d) str))
+             (not= "engine" (some-> (:audience d) name))
+             (not (ceiling/allowed-within? (assoc-in row [:data :serve_scope] wanted) person ctx)))
+      (t/deny)
+      (t/allow))))
+
 (defn narrowing-for
   "The narrowing of peer `row` that names the local caller `pc` (R-14.32):
   the one whose `caller` is its principal, else the one whose `caller`
@@ -1704,7 +1727,7 @@
                                 wants-needs-mount a-ceiling-reads-only a-ceiling-gives-no-ask
                                 a-ceiling-names-real-kinds]
                        :after [peer-name-is-free peer-limit-for-the-engine narrowings-within-serve-scope
-                               a-serve-scope-gives-no-ask]}}
+                               a-serve-scope-gives-no-ask an-allowed-ask-within-the-owner]}}
     :shown approve-shown
     :words words}
    :actions
