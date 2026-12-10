@@ -587,8 +587,10 @@
   has one. A scope the worn grant does not admit, or a `:when` turned
   on, sends the row to `proposed` with what is new in `widened_by`. A
   narrower scope applies at once and narrows the grant in the move's
-  transaction; one with nothing left revokes it. A `:when` turned off
-  revokes the grant, and a proposed row is `live` with none. The key's
+  transaction; one with nothing left revokes it. A proposed row that
+  wears a grant and is restated within it is `live` again (R-1.18p). A
+  `:when` turned off revokes the grant, and a proposed row is `live`
+  with none. The key's
   `:after-restate`, when it names one, then finishes the move: a fn of
   [the row before, the row this made, ctx] → the row (R-1.18a)."
   [{:keys [prefix scope grant restates after-restate] when-field :when} actor]
@@ -614,19 +616,20 @@
               (if-some [beyond (scope-beyond wanted [worn])]
                 (-> (assoc-in row' [:data :widened_by] beyond)
                     (assoc :state :proposed))
-                (cond
-                  (= :proposed st) (-> (update row' :data dissoc :widened_by)
-                                       (assoc :state st))
-                  (empty? wanted) (do (revoke-worn! grant actor row ctx)
-                                      (-> (update row' :data dissoc grant :widened_by)
-                                          (assoc :state st)))
-                  ;; the same scope keeps the grant it wears
-                  (nil? (scope-beyond worn [wanted])) (-> (update row' :data dissoc :widened_by)
-                                                          (assoc :state st))
-                  :else (-> (update row' :data #(-> %
-                                                    (dissoc :widened_by)
-                                                    (assoc grant (regrant! prefix grant actor row wanted ctx))))
-                            (assoc :state st)))))))]
+                ;; R-1.18p: a proposed row restated within the grant it
+                ;; wears takes back the old scope and is live again
+                (let [st (if (= :proposed st) :live st)]
+                  (cond
+                    (empty? wanted) (do (revoke-worn! grant actor row ctx)
+                                        (-> (update row' :data dissoc grant :widened_by)
+                                            (assoc :state st)))
+                    ;; the same scope keeps the grant it wears
+                    (nil? (scope-beyond worn [wanted])) (-> (update row' :data dissoc :widened_by)
+                                                            (assoc :state st))
+                    :else (-> (update row' :data #(-> %
+                                                      (dissoc :widened_by)
+                                                      (assoc grant (regrant! prefix grant actor row wanted ctx))))
+                              (assoc :state st))))))))]
     (stated
      (fn [row inp ctx]
        (let [out (step row inp ctx)]
