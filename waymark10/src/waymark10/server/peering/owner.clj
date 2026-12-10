@@ -32,6 +32,7 @@
   can read it."
   (:require [clojure.string :as str]
             [waymark10.guards :as g]
+            [waymark10.server.peering.link :as link]
             [waymark10.server.store :as store]
             [waymark10.types :as t]
             [waymark10.wire :as wire]))
@@ -85,9 +86,11 @@
       (vec (store/with-tx st #(store/query-rows st % kind (or where {}) (or opts {})))))))
 
 (defn stands?
-  "Is peer `row` live or paused, and mounted here?"
+  "Is peer `row` live or paused, or proposed while it keeps its link
+  (R-1.18p), and mounted here?"
   [row]
-  (and (contains? standing (some-> (:state row) text))
+  (and (or (contains? standing (some-> (:state row) text))
+           (link/linked? row))
        (true? (get-in row [:data :mount]))))
 
 (defn publication-of

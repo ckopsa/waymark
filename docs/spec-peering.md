@@ -566,6 +566,23 @@ The approval makes the grant. A wider scope sends the row back to
   the serve scope at once only when it is narrower, and else only when
   a person on this engine allows it. The same wall
   for an `integration:<id>` principal is not part of this rule.
+- **R-1.18p** *A peer that waits for an approve keeps its link.* A peer
+  can be away. When the engine of the peer runs and has network, the
+  link is up. A row that was live and goes to `proposed` because a
+  wider scope waits (a wider `restate`, or the start sweep that asks
+  again) keeps its serve grant. While `widened_by` is not empty and the
+  row names its serve grant, the row keeps its link: the dialer polls
+  it, it says `hello`, it publishes, and it answers the calls of the
+  other engine. It serves only the scope of the old serve grant. The
+  entries in `widened_by` are not served and are not in the
+  publication until a person approves them. `approve` makes the wider
+  grant and moves the row to `live`. A `restate` back within the old
+  grant is the refusal: it moves the row to `live` with that scope. The
+  page of the row and its `waiting_on` say in one sentence that the
+  link works with the old scope and which entries wait. A row in
+  `proposed` that has no serve grant (it was never approved) has no
+  link. Only `paused` and `retired`, the states a person chooses, stop
+  a link.
 - **R-1.18a** *A peer's `url` and `mount` after the create.* A mistake
   at the create does not cost a retire and a new pairing: `restate` of
   a peer also takes `url` and `mount` (`:restates`), and is a person's
@@ -1427,7 +1444,9 @@ spec-relay.md § 2 with the key of the peer row.
   each live peer row. It calls `hello`, publishes when its serve part
   is on, then polls. On a 401 it records the sentence in `refused` and
   waits 5, 10, 30, then 60 seconds. On a network failure it does the
-  same. A paused or retired row stops its loop.
+  same. A paused or retired row stops its loop. A row in `proposed`
+  that keeps its link (R-1.18p) has a loop too, and it has one again
+  after the engine starts.
 - **R-2.12** *Direct mode.* The mounting engine has the `url` of the
   serving engine. It sends each request directly, signed, to
   `POST /api/-/peers/{id}/forward` on the serving engine. The body is

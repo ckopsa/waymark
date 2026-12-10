@@ -58,6 +58,7 @@
             [waymark10.server.outside-principal :as op]
             [waymark10.server.peering.ask-names :as ask-names]
             [waymark10.server.peering.ceiling :as ceiling]
+            [waymark10.server.peering.link :as link]
             [waymark10.server.peering.owner :as owner]
             [waymark10.server.problems :as p]
             [waymark10.server.relays :as relays]
@@ -1025,6 +1026,8 @@
       "unanswering"
       l)))
 
+(def linked? link/linked?) ; api
+
 (defn- link-field [row ctx]
   (link-of row (:now ctx)))
 
@@ -1669,7 +1672,8 @@
                :x-display
                {:label "Its publication"
                 :help "Says so while a peer this engine mounts has published nothing here yet (R-4.7). Worked out at read time."}
-               :fn unpublished-field}}
+               :fn unpublished-field}
+              :waits link/waits-computed}
    :unique [[:name {:while #{:proposed :live :paused}}]]
    :schema (into [:map] (concat own-fields [narrowings-field] engine-fields))
    :create-schema (into [:map] (conj own-fields code-field))
