@@ -284,20 +284,29 @@
             audiences))))
 
 (defn- serve-bound
-  "The scopes that bound a serve scope the approver approves (R-10.8):
-  those of the live grants addressed to any of `audiences` (their
-  principal id and their member id); and for a PERSON who holds none, the one
-  scope their roles give them (`roles/role-scope-in`), so an owner who
-  sees every kind by role serves what they see. No grant never means
-  every kind by itself: a member whose role sees only tickets serves
-  only tickets. Any other principal with no live grant holds nothing,
-  as before. nil for a probe ctx with no :find hook."
-  [audiences ctx]
+  "The scopes that bound `scope`, a serve scope the approver approves
+  (R-10.8): those of the live grants addressed to any of `audiences`
+  (their principal id and their member id), and for a PERSON, beside
+  them, the one scope their roles give them (`roles/role-scope-in`), so
+  a narrow grant they once accepted never caps them below their roles.
+  A manager's roles reach every power as well: for one, each dotted
+  entry of `scope` is within. No grant never means every kind by
+  itself: a member whose role sees only tickets serves only tickets.
+  Any other principal holds only its live grants, as before. nil for a
+  probe ctx with no :find hook."
+  [audiences scope ctx]
   (when-some [held (live-scopes audiences ctx)]
-    (if (and (empty? held) (a-person? ctx))
-      (if-some [role (roles/role-scope-in ctx (:principal ctx))]
-        [role]
-        held)
+    (if (a-person? ctx)
+      (let [role (roles/role-scope-in ctx (:principal ctx))
+            powers (when (and role (a-manager? ctx))
+                     (not-empty
+                      (into [] (comp (map named-entry)
+                                     (filter #(str/includes? (:kind %) "."))
+                                     (map #(select-keys % [:kind :actions])))
+                            scope)))]
+        (cond-> held
+          role (conj role)
+          powers (conj powers)))
       held)))
 
 (defn- every-kind-written-out
@@ -318,7 +327,8 @@
   ctx with no :find hook."
   [row field pid ctx]
   (let [ctx (assoc ctx :principal (t/principal {:id pid :display pid}))]
-    (if-some [held (serve-bound (distinct (keep identity [pid (member-id (:principal ctx) ctx)])) ctx)]
+    (if-some [held (serve-bound (distinct (keep identity [pid (member-id (:principal ctx) ctx)]))
+                                (get-in row [:data field]) ctx)]
       (nil? (scope-beyond (every-kind-written-out ctx (get-in row [:data field]))
                           (mapv #(every-kind-written-out ctx %) held)))
       true)))
@@ -394,8 +404,8 @@
 
    :serve-scope-within-owner
    ;; the owner-bounded wall (R-10.8): the person who approves gives no
-   ;; more than the live grants they hold admit, or, holding none, than
-   ;; their roles let them reach (`serve-bound`). A row whose audience is
+   ;; more than the live grants they hold and their roles together let
+   ;; them reach (`serve-bound`). A row whose audience is
    ;; the engine is no member's to bound: it falls back to four-eyes, and
    ;; a person who did not propose it decides.
    (fn [w {:keys [field]}]
@@ -411,7 +421,7 @@
                                     ;; a person bound by subject holds their
                                     ;; standing grant on their member id
                                     (if-some [held (serve-bound (distinct (keep identity [me (member-id (:principal ctx) ctx)]))
-                                                                ctx)]
+                                                                (get-in row [:data field]) ctx)]
                                       (if-some [beyond (scope-beyond (every-kind-written-out ctx (get-in row [:data field]))
                                                                      (mapv #(every-kind-written-out ctx %) held))]
                                         (t/deny {:evidence {:beyond (mapv :kind beyond)}})
