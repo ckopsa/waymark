@@ -166,6 +166,21 @@
     (testing "restored and live again, they give sight again"
       (is (true? (owner/sees? (as :live) colton nil remote-ticket))))))
 
+(deftest a-scope-is-judged-against-an-away-peers-last-surface
+  ;; ticket ce40b7e3: a peer back in proposed while it is away still
+  ;; holds the surface it last sent; the scope guards read that one
+  (let [hosted (published-pair)
+        row (first ((owner/finder hosted) :peer {:name "laptop"} {:limit 1}))
+        as (fn [state] (fn [_ _ _] [(assoc row :state state)]))]
+    (testing "proposed, it gives no sight but its last surface still names its kinds"
+      (is (nil? (owner/published (as :proposed) remote-ticket)))
+      (is (some? (owner/last-known (as :proposed) remote-ticket)))
+      (is (contains? (owner/actions-of (constantly nil) (as :proposed) remote-ticket) "close")))
+    (testing "a kind that surface lacks is still unknown"
+      (is (nil? (owner/last-known (as :proposed) "laptop~widget"))))
+    (testing "retired, its surface names nothing (R-8.4)"
+      (is (nil? (owner/last-known (as :retired) remote-ticket))))))
+
 (deftest an-approval-cannot-go-past-the-serve-grant
   (let [hosted (published-pair)
         ask (fn [scope]
