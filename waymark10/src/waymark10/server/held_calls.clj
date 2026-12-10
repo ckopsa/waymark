@@ -1717,9 +1717,9 @@
                  ;; reinstate is the person's own, the same way
                  (and (= "member" (str kind)) (some-> id str not-empty)
                       (contains? #{"suspend" "reinstate"} (str action)))
-                 ;; ticket 694bfbc8: an agent's integration approve is
-                 ;; the person's own, so the four-eyes wall reads them
-                 (and (= "integration" (str kind)) (= "approve" (str action)))))
+                 ;; tickets 694bfbc8, 5b68e142: an agent's integration or peer
+                 ;; approve is the person's own, so the walls read them
+                 (and (#{"integration" "peer"} (str kind)) (= "approve" (str action)))))
       ;; HC1 (ticket b83e690d): an agent's grant create past its leash
       ;; is the person's own create. The hand is the person's, so the
       ;; guards judge it as they judge that person's direct create, and
@@ -1821,8 +1821,9 @@
                   :dropped 0})
         :done)
       (catch Exception e
-        (let [{:keys [text]} (capped (str (or (:detail (ex-data e))
-                                              (ex-message e)))
+        ;; never a failure with no sentence (ticket 5b68e142)
+        (let [{:keys [text]} (capped (or (some-> (or (:detail (ex-data e)) (ex-message e)) str str/trim not-empty)
+                                         (str "The replay failed: " (.getName (class e)) "."))
                                      240)]
           (finish! eng (:id row) :fail {:reason text}))
         :failed))))
