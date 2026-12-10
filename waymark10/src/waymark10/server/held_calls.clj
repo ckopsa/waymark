@@ -508,7 +508,10 @@
           :answer_dropped (long (or (:dropped inp) 0))))
 
 (defhandler record-failure [row inp _ctx]
-  (assoc-in row [:data :reason] (:reason inp)))
+  ;; a door's refusal rides `answer` beside the sentence (ticket
+  ;; fb82ba2c): the guard that said no, and what would open it
+  (cond-> (assoc-in row [:data :reason] (:reason inp))
+    (:answer inp) (assoc-in [:data :answer] (:answer inp))))
 
 (defhandler record-expiry [row inp _ctx]
   ;; the engine's sentence on a waiting merge whose moved head did not
@@ -1131,7 +1134,7 @@
     [:answer {:optional true
               :x-display {:widget "prose"
                           :label "What the server answered"
-                          :help "The tool's answer after the allow, cut to 16 KB. The caller reads it here."}}
+                          :help "The tool's answer after the allow, cut to 16 KB, or the refusal of the door a held call replayed. The caller reads it here."}}
      [:maybe [:string {:max 16384}]]]
     [:answer_dropped {:optional true
                       :x-display {:label "Answer bytes dropped"
@@ -1383,7 +1386,9 @@
     {:from #{:allowed :allowed_waiting} :to :failed
      :input [:map
              [:reason {:optional true :x-display {:hidden true}}
-              [:maybe [:string {:max 240}]]]]
+              [:maybe [:string {:max 240}]]]
+             [:answer {:optional true :x-display {:hidden true}}
+              [:maybe [:string {:max 16384}]]]]
      :guards [the-engine-finishes-it]
      :handler record-failure
      :edit {:fence false
@@ -1748,6 +1753,16 @@
   (when-some [cs (not-empty (get-in row [:data :choices]))]
     (get (vec cs) (or (get-in row [:data :chosen]) 0))))
 
+(defn- door-refusal
+  "What a replayed door's guard refusal said, as the held call keeps it
+  in `answer` (ticket fb82ba2c): the guard's name, its sentence and
+  what would open it, or nil for any other failure."
+  [d sentence]
+  (when (= :guard-refused (:waymark10/problem d))
+    (cond-> {:refused true :explain sentence}
+      (:guard d) (assoc :guard (name (:guard d)))
+      (some? (:open d)) (assoc :open (:open d)))))
+
 (defn- forward-door!
   "Replay one ALLOWED held seat call at its door, once (server/
   delegation). The write runs as the author, under `:within` naming
@@ -1821,10 +1836,19 @@
                   :dropped 0})
         :done)
       (catch Exception e
-        (let [{:keys [text]} (capped (str (or (:detail (ex-data e))
-                                              (ex-message e)))
-                                     240)]
-          (finish! eng (:id row) :fail {:reason text}))
+        (let [d (ex-data e)
+              sentence (str (or (:detail d) (ex-message e)))
+              {:keys [text]} (capped sentence 240)
+              refusal (door-refusal d sentence)]
+          (warn! "held call " (:id row) " failed at " (name kind) " "
+                 (name action)
+                 (when-some [g (:guard refusal)] (str ", refused by " g))
+                 ": " sentence)
+          (finish! eng (:id row) :fail
+                   (cond-> {:reason text}
+                     refusal (assoc :answer
+                                    (:text (capped (wire/write-json refusal)
+                                                   answer-cap-bytes))))))
         :failed))))
 
 (declare forward-tool!)
