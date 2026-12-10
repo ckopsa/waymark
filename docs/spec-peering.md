@@ -649,7 +649,11 @@ The approval makes the grant. A wider scope sends the row back to
     A restate by the owner of the row whose `serve_scope` is exactly
     `asked_scope` is its approve, within what that person holds: the
     person is the approver, so no second `approve` is asked, and the
-    row is `live` with the new serve grant. Refuse leaves `serve_scope`
+    row is `live` with the new serve grant. When the row was `live`
+    and that person does not hold all of it, the row stays `live`
+    with the `serve_scope` and the serve grant it had, so its poll and
+    its publication go on, and the state is `waiting`; an Allow never
+    sends a `live` row to `proposed`. Refuse leaves `serve_scope`
     as it is, and the state is `refused`.
 - **R-1.18e** *A peer cannot nag, and cannot ask for an ask.* B holds at
   most one ask for each peer: a new ask withdraws the held call of the

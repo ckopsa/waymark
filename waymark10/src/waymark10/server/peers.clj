@@ -764,6 +764,18 @@
   (let [norm (fn [s] (set (map (fn [{k :kind ds :actions}] [(some-> k name) (set (map name ds))]) s)))]
     (= (norm a) (norm b))))
 
+(defn- the-owner-allows?
+  "Is this the owner's restate to exactly what the other engine asked
+  (the Allow of its held ask, or the owner's own restate) (R-1.18d)?"
+  [row ctx]
+  (let [d (:data row)
+        person (maker ctx)]
+    (boolean (and (true? (:serve d))
+                  (seq (:asked_scope d))
+                  (same-scope? (:serve_scope d) (:asked_scope d))
+                  (some? person)
+                  (= (str person) (some-> (:owner d) str))))))
+
 (defn- ask-allowed
   "The owner's restate to exactly what the other engine asked (the Allow
   of its held ask, or the owner's own restate): the person who taps is
@@ -774,11 +786,7 @@
         person (maker ctx)]
     (if (and (:create ctx)
              (= "proposed" (some-> (:state row) name))
-             (true? (:serve d))
-             (seq (:asked_scope d))
-             (same-scope? (:serve_scope d) (:asked_scope d))
-             (some? person)
-             (= (str person) (some-> (:owner d) str))
+             (the-owner-allows? row ctx)
              (not= "engine" (some-> (:audience d) name))
              (some? (:peer_public_key d))
              (op/within-the-person? row :serve_scope person ctx))
@@ -786,6 +794,22 @@
         (-> (update row :data assoc :serve_grant gid :approved_by (str person) :widened_by nil)
             (assoc :state :live)))
       row)))
+
+(defn- live-kept
+  "A live row its owner's Allow widened stays live (R-1.18d): when
+  `ask-allowed` could not re-approve the asked scope within the owner's
+  bound, the row keeps the serve scope and the grant it wore, so its
+  poll and its publication go on, and the ask reads waiting."
+  [before row ctx]
+  (if (and (= "live" (some-> (:state before) name))
+           (= "proposed" (some-> (:state row) name))
+           (the-owner-allows? row ctx))
+    (-> (update row :data assoc
+                :serve (get-in before [:data :serve])
+                :serve_scope (get-in before [:data :serve_scope])
+                :widened_by nil)
+        (assoc :state :live))
+    row))
 
 (defn- ceiling-written
   "Who wrote the ceiling, and when (R-1.18i): the person whose hand
@@ -805,10 +829,12 @@
 (defn- after-restate
   "The peer's step after its `restate`: the url (R-1.18a), then the
   wants it sends (R-1.18c), then the ceiling (R-1.18i), then the ask its
-  owner allowed (R-1.18d)."
+  owner allowed (R-1.18d), which leaves a live row live."
   [before row ctx]
-  (ask-allowed (ceiling-restated before (wants-restated before (url-restated before row ctx) ctx) ctx)
-               ctx))
+  (live-kept before
+             (ask-allowed (ceiling-restated before (wants-restated before (url-restated before row ctx) ctx) ctx)
+                          ctx)
+             ctx))
 
 (defhandler ceiling-opened [row _inp ctx]
   ;; R-1.18j: each kind of this engine, with each of its actions
