@@ -216,3 +216,27 @@
       (is (some #(= "email.read" (name (:kind %))) (:serve_scope (:data row)))))
     (is (= "mirrored" (get-in (remote/publish! laptop lid) [:body :outcome]))
         "the next publication still reaches A")))
+
+(deftest allowing-an-ask-beyond-the-owner-is-refused
+  ;; the owner reads tickets only: the Allow of an ask to close them is
+  ;; judged as the approve is (R-10.8), refused with its sentence, and the
+  ;; peer stays live and unchanged instead of proposed and stuck
+  (let [{:keys [hosted laptop hid lid]} (pair! [{:kind "ticket" :actions []}])
+        before (peers/peer-row laptop lid)]
+    (inv/invoke! hosted :peer hid :restate {:wants [{:kind "ticket" :actions ["close"]}]}
+                 {:principal colton})
+    (asks/send-wants! hosted hid)
+    (is (= 1 (count (held-asks laptop))))
+    (let [hold (str (:ask_hold (data-of laptop lid)))
+          out (inv/invoke! laptop :held_call hold :allow {} {:principal colton})]
+      (is (= :failed (held/forward! laptop (:row out))))
+      (let [st (:storage laptop)
+            hc (store/with-tx st (fn [tx] (store/load-row st tx :held_call hold {})))]
+        (is (str/includes? (pr-str (:data hc)) "wider than the grant of its owner")
+            (pr-str (:data hc)))))
+    (let [row (peers/peer-row laptop lid)]
+      (is (= :live (keyword (:state row))) (pr-str (:data row)))
+      (is (= (:serve (:data before)) (:serve (:data row))))
+      (is (= (:serve_scope (:data before)) (:serve_scope (:data row))))
+      (is (= (:serve_grant (:data before)) (:serve_grant (:data row))))
+      (is (empty? (:widened_by (:data row)))))))

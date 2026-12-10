@@ -56,6 +56,7 @@
             [waymark10.server.keys :as keys]
             [waymark10.server.members :as members]
             [waymark10.server.outside-principal :as op]
+            [waymark10.server.peering.allow-bound :as allow-bound]
             [waymark10.server.peering.ask-names :as ask-names]
             [waymark10.server.peering.ceiling :as ceiling]
             [waymark10.server.peering.owner :as owner]
@@ -1704,7 +1705,7 @@
                                 wants-needs-mount a-ceiling-reads-only a-ceiling-gives-no-ask
                                 a-ceiling-names-real-kinds]
                        :after [peer-name-is-free peer-limit-for-the-engine narrowings-within-serve-scope
-                               a-serve-scope-gives-no-ask]}}
+                               a-serve-scope-gives-no-ask allow-bound/an-allowed-ask-within-the-owner]}}
     :shown approve-shown
     :words words}
    :actions
