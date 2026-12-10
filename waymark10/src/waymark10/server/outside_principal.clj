@@ -310,6 +310,16 @@
     (wscope/expand-every-kind (rdefs) scope)
     scope))
 
+(defn beyond-the-person
+  "The entries of the row's scope `field` that person `pid` does not
+  hold, read as `serve-scope-within-owner` reads an approver (R-10.8),
+  or nil when they hold it all. nil for a probe ctx with no :find hook."
+  [row field pid ctx]
+  (let [ctx (assoc ctx :principal (t/principal {:id pid :display pid}))]
+    (when-some [held (serve-bound (distinct (keep identity [pid (member-id (:principal ctx) ctx)])) ctx)]
+      (scope-beyond (every-kind-written-out ctx (get-in row [:data field]))
+                    (mapv #(every-kind-written-out ctx %) held)))))
+
 (defn within-the-person?
   "Is the row's scope `field` within what person `pid` holds, read as
   `serve-scope-within-owner` reads an approver (R-10.8)? A peer paired by
@@ -317,11 +327,7 @@
   create stood for the approve is bounded here instead. true for a probe
   ctx with no :find hook."
   [row field pid ctx]
-  (let [ctx (assoc ctx :principal (t/principal {:id pid :display pid}))]
-    (if-some [held (serve-bound (distinct (keep identity [pid (member-id (:principal ctx) ctx)])) ctx)]
-      (nil? (scope-beyond (every-kind-written-out ctx (get-in row [:data field]))
-                          (mapv #(every-kind-written-out ctx %) held)))
-      true)))
+  (nil? (beyond-the-person row field pid ctx)))
 
 (defn manager-person?
   "Does person `pid` pass as a manager (R-1.17f), judged as a person?"

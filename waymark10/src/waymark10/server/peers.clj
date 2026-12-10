@@ -1702,7 +1702,7 @@
                               a-serve-scope-gives-no-ask]}
              :restate {:before [a-peer-url-is-https a-star-entry-reads-only a-star-narrowing-reads-only
                                 wants-needs-mount a-ceiling-reads-only a-ceiling-gives-no-ask
-                                a-ceiling-names-real-kinds]
+                                a-ceiling-names-real-kinds ceiling/an-allowed-ask-within-the-owner]
                        :after [peer-name-is-free peer-limit-for-the-engine narrowings-within-serve-scope
                                a-serve-scope-gives-no-ask]}}
     :shown approve-shown

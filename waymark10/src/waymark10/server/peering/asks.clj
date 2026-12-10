@@ -24,6 +24,7 @@
             [waymark10.server.problems :as p]
             [waymark10.server.secrets :as secrets]
             [waymark10.server.store :as store]
+            [waymark10.types :as t]
             [waymark10.wire :as wire])
   (:import (java.net URLEncoder)
            (java.nio.charset StandardCharsets)
@@ -151,6 +152,24 @@
   (and (given? row asked)
        (some? (op/scope-beyond (vec (:serve_scope (:data row))) [asked]))))
 
+(defn- owner-lacks
+  "The sentence that says what of `asked` the owner of peer `row` does not
+  hold on this engine, or nil (R-10.8, ticket 1e1dba26)."
+  [eng row asked]
+  (ceiling/beyond-the-owner row asked
+                          (t/ctx (merge {:principal held/engine-actor
+                                         :now ((:now-fn eng))
+                                         :services (:services eng)}
+                                        (inv/render-hooks eng)))))
+
+(defn- failed-for-the-owner
+  "The sentence of an Allow of the held ask of peer `row` refused because
+  its owner does not hold what it names, or nil."
+  [eng row]
+  (let [d (:data row)]
+    (when (= "failed" (hold-state eng (:ask_hold d)))
+      (owner-lacks eng row (entries (:asked_scope d))))))
+
 (defn- state-of
   "Where the ask of hash `h`, recorded on peer `row`, is now."
   [eng row h]
@@ -162,7 +181,9 @@
       (do (peers/stamp! eng (:id row) {:ask_refused h})
           {:wants_state "refused" :refused refused-sentence})
 
-      :else {:wants_state "waiting"})))
+      :else (if-some [why (failed-for-the-owner eng row)]
+              {:wants_state "refused" :refused why}
+              {:wants_state "waiting"}))))
 
 (defn published-state
   "Where the ask recorded on peer `row` is, as this engine's publication
@@ -179,13 +200,18 @@
                (or (= h (:ask_refused d)) (= "refused" (hold-state eng (:ask_hold d))))
                {:wants_state "refused" :refused refused-sentence}
 
-               :else {:wants_state "waiting"})
+               :else (if-some [why (failed-for-the-owner eng row)]
+                       {:wants_state "refused" :refused why}
+                       {:wants_state "waiting"}))
              :wants_hash h))))
 
 (defn- shown
   "What the held ask says to the owner (R-1.18d)."
-  [d asked]
-  (str (or (some-> (:name d) str not-empty) "The other engine")
+  [d asked lacks]
+  ;; the line is cut at 140 characters: the owner's lack goes first, and
+  ;; its whole sentence rides the held call's why
+  (str (when lacks "The owner does not hold it all, so an Allow is refused. ")
+       (or (some-> (:name d) str not-empty) "The other engine")
        " asks to do this here: " (words asked)
        ". Now it may: " (or (when (true? (:serve d)) (words (:serve_scope d))) "nothing") "."))
 
@@ -194,13 +220,15 @@
   on and serve_scope = `asked`, exactly as the Allow runs it."
   [eng row asked]
   (let [d (:data row)
+        lacks (owner-lacks eng row asked)
         h (held/hold-door! eng {:kind :peer :action :restate :id (str (:id row))
                                 :body {:serve true :serve_scope asked}
                                 :caller (str (:id held/engine-actor))
                                 :owner (some-> (:owner d) str not-empty)
                                 :why (str "Peer " (:name d) " asks for more than it may do here; "
-                                          "the owner of the peer decides (R-1.18d).")
-                                :shown (shown d asked)})]
+                                          "the owner of the peer decides (R-1.18d)."
+                                          (when lacks (str " " lacks " An Allow is refused with this sentence.")))
+                                :shown (shown d asked lacks)})]
     (peers/stamp! eng (:id row) {:ask_hold (some-> (:id h) str)})
     h))
 

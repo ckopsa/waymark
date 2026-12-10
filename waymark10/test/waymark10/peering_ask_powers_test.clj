@@ -108,19 +108,21 @@
 
 (defn- pair!
   "Hosted (A) mounts the laptop; the laptop (B) serves nothing yet.
-  Colton, on B, holds tickets and email.read. → {:hosted :laptop :hid :lid}."
-  []
-  (let [{hosted :eng hosted-url :url} (engine-at)
-        {laptop :eng laptop-url :url} (engine-at laptop-opts)
-        _ (mail-server! laptop)
-        hid (str (:id (:row (inv/create! hosted :peer {:name "laptop" :url laptop-url :mount true :serve false}
-                                         {:principal colton}))))
-        _ (grant! laptop colton [{:kind "ticket" :actions ["close"]} {:kind "email.read" :actions []}])
-        lid (str (:id (:row (inv/create! laptop :peer {:name "hosted" :url hosted-url :mount false :serve false}
-                                         {:principal colton}))))]
-    (is (= 200 (:status (address/greet! laptop lid))))
-    (is (some? (:peer_public_key (data-of hosted hid))) "paired")
-    {:hosted hosted :laptop laptop :hid hid :lid lid}))
+  Colton, on B, holds `scope`: tickets and email.read unless said.
+  → {:hosted :laptop :hid :lid}."
+  ([] (pair! [{:kind "ticket" :actions ["close"]} {:kind "email.read" :actions []}]))
+  ([scope]
+   (let [{hosted :eng hosted-url :url} (engine-at)
+         {laptop :eng laptop-url :url} (engine-at laptop-opts)
+         _ (mail-server! laptop)
+         hid (str (:id (:row (inv/create! hosted :peer {:name "laptop" :url laptop-url :mount true :serve false}
+                                          {:principal colton}))))
+         _ (grant! laptop colton scope)
+         lid (str (:id (:row (inv/create! laptop :peer {:name "hosted" :url hosted-url :mount false :serve false}
+                                          {:principal colton}))))]
+     (is (= 200 (:status (address/greet! laptop lid))))
+     (is (some? (:peer_public_key (data-of hosted hid))) "paired")
+     {:hosted hosted :laptop laptop :hid hid :lid lid})))
 
 (defn- door
   "`method` on `uri` of `eng` as Colton wearing grant `gid`, with `body`
@@ -140,6 +142,36 @@
                10000 nil)]
     {:status status
      :body (try (some-> (:body resp) str wire/read-json) (catch Exception _ (:body resp)))}))
+
+(deftest an-ask-the-owner-does-not-hold-is-refused-at-the-allow
+  ;; ticket 1e1dba26: Colton, on B, holds tickets and not email.read
+  (let [{:keys [hosted laptop hid lid]} (pair! [{:kind "ticket" :actions ["close"]}])]
+    (inv/invoke! hosted :peer hid :restate {:wants [{:kind "email.read" :actions []}]}
+                 {:principal colton})
+    (asks/send-wants! hosted hid)
+    (let [before (peers/peer-row laptop lid)
+          hold (str (:ask_hold (:data before)))]
+      (testing "step 1: the held ask says, before the tap, that the owner does not hold email.read"
+        (is (= 1 (count (held-asks laptop))))
+        (let [d (:data (first (held-asks laptop)))]
+          (is (str/includes? (str (:shown d)) "The owner does not hold it all") (pr-str d))
+          (is (str/includes? (str (:why d)) "The ask names email.read, which the owner of this peer does not hold on this engine")
+              (pr-str d))))
+      (testing "step 2: the owner's Allow is refused; serve_scope is not written and the row does not move"
+        (try (let [out (inv/invoke! laptop :held_call hold :allow {} {:principal colton})]
+               (held/forward! laptop (:row out)))
+             (catch Exception _ nil))
+        (let [after (peers/peer-row laptop lid)
+              h (first (filter #(= hold (str (:id %))) (holds laptop)))]
+          (is (= "failed" (some-> (:state h) name)) (pr-str h))
+          (is (= (:state before) (:state after)))
+          (is (= (:serve (:data before)) (:serve (:data after))))
+          (is (= (:serve_scope (:data before)) (:serve_scope (:data after))))))
+      (testing "step 3: the asking engine is told refused, with the sentence"
+        (let [pub (asks/published-state laptop (peers/peer-row laptop lid))]
+          (is (= "refused" (:wants_state pub)) (pr-str pub))
+          (is (str/includes? (str (:refused pub)) "does not hold on this engine") (pr-str pub))
+          (is (str/includes? (str (:refused pub)) "email.read") (pr-str pub)))))))
 
 (deftest an-ask-for-a-power-is-held-and-one-allow-serves-it
   (let [{:keys [hosted laptop hid lid]} (pair!)]
