@@ -19,11 +19,14 @@
 
 (def ^:private items-field
   "A held bulk call's rows: each id with the input it was sent. As many
-  as a bulk door takes by default."
+  as a bulk door takes by default. The input is the door's own, so its
+  map is OPEN: held_call create closes a bare :map (mu/closed-schema),
+  which would refuse every key an item's input carries (ticket
+  b0d92650)."
   [:maybe [:vector {:max 100}
            [:map
             [:id [:string {:min 1 :max 128}]]
-            [:input {:optional true} [:maybe :map]]]]])
+            [:input {:optional true} [:maybe [:map {:closed false}]]]]]])
 
 (def field
   "The `door` field of a held call. `items` are a bulk call's held
