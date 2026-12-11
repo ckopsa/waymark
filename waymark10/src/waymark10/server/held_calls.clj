@@ -68,6 +68,7 @@
             [waymark10.server.delegation :as delegation]
             [waymark10.server.grants :as grants]
             [waymark10.server.held-calls.door :as door]
+            [waymark10.server.held-calls.failure :as failure]
             [waymark10.server.held-calls.nobody :as nobody]
             [waymark10.server.held-calls.peer-caller :as pc]
             [waymark10.server.held-calls.prefill :as prefill]
@@ -509,7 +510,8 @@
           :answer_dropped (long (or (:dropped inp) 0))))
 
 (defhandler record-failure [row inp _ctx]
-  (assoc-in row [:data :reason] (:reason inp)))
+  (cond-> (assoc-in row [:data :reason] (:reason inp))
+    (:answer inp) (assoc-in [:data :answer] (:answer inp))))
 
 (defhandler record-expiry [row inp _ctx]
   ;; the engine's sentence on a waiting merge whose moved head did not
@@ -1332,7 +1334,9 @@
     {:from #{:allowed :allowed_waiting} :to :failed
      :input [:map
              [:reason {:optional true :x-display {:hidden true}}
-              [:maybe [:string {:max 240}]]]]
+              [:maybe [:string {:max 240}]]]
+             [:answer {:optional true :x-display {:hidden true}}
+              [:maybe [:string {:max 16384}]]]]
      :guards [the-engine-finishes-it]
      :handler record-failure
      :edit {:fence false
@@ -1778,11 +1782,8 @@
                     :dropped 0}))
         :done)
       (catch Exception e
-        ;; never a failure with no sentence (ticket 5b68e142)
-        (let [{:keys [text]} (capped (or (some-> (or (:detail (ex-data e)) (ex-message e)) str str/trim not-empty)
-                                         (str "The replay failed: " (.getName (class e)) "."))
-                                     240)]
-          (finish! eng (:id row) :fail {:reason text}))
+        (finish! eng (:id row) :fail
+                 (failure/fail-input e row kind action capped answer-cap-bytes))
         :failed))))
 
 (declare forward-tool!)

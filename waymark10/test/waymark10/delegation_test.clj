@@ -9,6 +9,7 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [waymark10.dev :as dev]
+            [waymark10.guards :as g]
             [waymark10.resource :as r]
             [waymark10.server.consumers :as consumers]
             [waymark10.server.definitions :as defs]
@@ -50,6 +51,15 @@
 (r/defhandler poke-gadget [row _inp _ctx]
   (update-in row [:data :pokes] (fnil inc 0)))
 
+(g/defguard no-agent-jams-it
+  {:reads [:principal]
+   :explain "A gadget is jammed by a person's own hand, never an agent's."
+   :open "The person jams it themselves."}
+  [_row _inp ctx]
+  (if (= :agent (:type (:principal ctx)))
+    (t/deny)
+    (t/allow)))
+
 (r/defresource gadget
   ;; a FENCED door with no prefill list: the strict fence stays
   {:kind :dl_gadget
@@ -70,6 +80,10 @@
     :poke {:from #{:open} :to :open
            :safety {:idempotent true :reversible true :confirm false}
            :handler poke-gadget}
+    :jam {:from #{:open} :to :open
+          :guards [no-agent-jams-it]
+          :safety {:idempotent true :reversible true :confirm false}
+          :handler poke-gadget}
     :close {:from #{:open} :to :closed
             :safety {:idempotent true :reversible false :confirm false
                      :one-way "A closed gadget is history."}}}})
@@ -492,6 +506,31 @@
     (is (= 200 (:status (allow! h (:id call)))))
     (is (= "failed" (:state (get-row h "held_calls" (:id call) person))))
     (is (= "sprocket" (get-in (get-row h "dl_gadgets" gid person) [:data :name])))))
+
+(deftest a-held-call-the-door-refuses-keeps-the-refusal-on-the-row
+  ;; ticket fb82ba2c: a replay its door's guard refused ended failed
+  ;; with nothing on the row that said which guard, or why
+  (let [{:keys [h eng]} (world)
+        made (req h :post "/api/dl_gadgets" {:headers person :body {:name "sprocket"}})
+        gid (id-of made)
+        _ (assert (= 201 (:status made)) (pr-str (json made)))
+        call (held/hold-door! eng {:kind :dl_gadget :action :jam :id gid
+                                   :body {}
+                                   :caller "seat:gadget-author"
+                                   :owner "colton"
+                                   :why "Jam it."})]
+    (is (= 200 (:status (allow! h (:id call)))))
+    (let [row (get-row h "held_calls" (:id call) person)
+          answer (some-> (get-in row [:data :answer]) wire/read-json)]
+      (is (= "failed" (:state row)))
+      (is (str/includes? (str (get-in row [:data :reason])) "never an agent's")
+          (pr-str (:data row)))
+      (is (true? (:refused answer)) (pr-str answer))
+      (is (= "no-agent-jams-it" (:guard answer)))
+      (is (str/includes? (str (:explain answer)) "never an agent's"))
+      (is (= "The person jams it themselves." (:open answer))))
+    (is (nil? (get-in (get-row h "dl_gadgets" gid person) [:data :pokes]))
+        "the refused jam did not land")))
 
 (deftest a-held-self-restate-from-a-patch-replays-on-allow-and-stays-small
   (let [{:keys [h eng]} (fire-world)
