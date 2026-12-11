@@ -160,7 +160,8 @@
           (into {} (filter (comp some? val))
                 (select-keys inp [:last_delivered_at :skipped_count
                                   :last_skipped_at :last_skip_error
-                                  :last_refusal :last_refused_at]))))
+                                  :last_refusal :last_refused_at
+                                  :owner_grant]))))
 
 (g/defguard ^:private owner-only
   {:name :owner-revokes
@@ -912,7 +913,14 @@
                                                  :x-display
                                                  {:label "Last refused"
                                                   :help "When a walked door refused in this pass."}}
-                               [:maybe :waymark/instant]]]
+                               [:maybe :waymark/instant]]
+                              ;; a lapsed owner_grant rebound to the owner's
+                              ;; live grant for the same seat (ticket 5e61adaf)
+                              [:owner_grant {:optional true
+                                             :x-display
+                                             {:label "Rebound to grant"
+                                              :help "The owner's live grant a delivery judged in place of the lapsed one this row was written under."}}
+                               [:maybe [:string {:max 64}]]]]
                       :record true
                       :replay false
                       :guards [deliverer-only]
