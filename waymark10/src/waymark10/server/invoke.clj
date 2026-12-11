@@ -161,6 +161,7 @@
                      defaulted-lines engine-hand! hand-written-errors
                      sans-lines with-totals write-lines!]]
             [waymark10.server.invoke.bulk :as bulk]
+            [waymark10.server.invoke.held :as held]
             [waymark10.server.invoke.fan-out :as fan-out
              :refer [fan-out-replay fan-out-spec fan-out-store! report-doc]]
             [waymark10.server.invoke.judge
@@ -1110,16 +1111,8 @@
   refusal it threw, in a partial bulk and in an atomic one alike: the
   router's seam for what a single invoke does with its refusal (a self
   walk's recording, walks/record-refused!). A rehearsal runs none, and
-  a throw from it is logged and changes nothing.
-
-  `:hold?` and `:on-held`, when both are given, are the router's seam
-  for a HOLD (ticket 2ebdd214): in a partial bulk a refused row whose
-  problem `hold?` answers true is no refusal but held, and once every
-  item ran `on-held` is called with the held items, each {:id :input
-  :error}, and answers what the report's `held` says of the ONE held
-  call it minted. When it throws a refusal, the held rows are refused
-  with its sentence. `:within` rides every item, so the engine's replay
-  of that held call is judged as the person's yes."
+  a throw from it is logged and changes nothing. `:hold?`, `:on-held`
+  and `:within` are a HOLD's seams (invoke/held)."
   [engine kind action-name body
    {:keys [principal idempotency-key acknowledged correlation-id
            dry-run grant on-item on-refused where-ids hold? on-held within]
@@ -1250,26 +1243,8 @@
                                      (binding [*out* *err*]
                                        (println "waymark10 bulk item on-refused error:"
                                                 (name kind) id "-" (ex-message x)))))))
-                    ;; the held rows become ONE held call (`on-held`);
-                    ;; a hold with nobody to wait on refuses them all
-                    settle-held
-                    (fn [rep]
-                      (if-some [held (seq (:held rep))]
-                        (try
-                          (assoc rep :held (on-held (vec held)))
-                          (catch Exception e
-                            (if (refusal? e)
-                              (reduce (fn [rep {:keys [id]}]
-                                        (refused! id e)
-                                        (-> rep
-                                            (update :refused inc)
-                                            (update :refusals conj
-                                                    {:self (href id)
-                                                     :reason (problem-reason e)
-                                                     :problem (ex-data e)})))
-                                      (dissoc rep :held) held)
-                              (throw e))))
-                        rep))
+                    seams {:hold? hold? :on-held on-held :refused! refused!
+                           :href href :kind kind}
                     data
                     (if (= "atomic" mode)
                       ;; all-or-nothing: one transaction, any refusal
@@ -1318,42 +1293,15 @@
                                          (committed! id res)
                                          (update rep :succeeded inc))
                                        (catch Exception e
-                                         (cond
-                                           (and hold? on-held (refusal? e)
-                                                (hold? (ex-data e)))
-                                           (update rep :held (fnil conj [])
-                                                   (assoc (select-keys it [:id :input])
-                                                          :error e))
-
-                                           (refusal? e)
-                                           (-> (do (refused! id e) rep)
-                                               (update :refused inc)
-                                               (update :refusals conj
-                                                       {:self (href id)
-                                                        :reason (problem-reason e)
-                                                        ;; the router counts and
-                                                        ;; logs the 409s;
-                                                        ;; stripped below
-                                                        :problem (ex-data e)}))
-
-                                           :else
-                                           (do (binding [*out* *err*]
-                                                 (println "waymark10 bulk item error:"
-                                                          (name kind) id "-" (ex-message e)))
-                                               (-> rep
-                                                   (update :failed inc)
-                                                   (update :refusals conj
-                                                           {:self (href id)
-                                                            :reason "Internal error while processing this item."}))))))
-                                     ;; a held row did not land, but it is
-                                     ;; no refusal: stop runs on past it
+                                         (held/caught rep it e seams)))
+                                     ;; a held row is no refusal: stop runs past it
                                      ran (+ (:succeeded rep) (:refused rep) (:failed rep))]
                                  (if (and stop? (< (:succeeded rep) ran))
                                    (reduced (assoc rep :ran ran))
                                    rep)))
                              {:succeeded 0 :refused 0 :failed 0 :refusals []}
                              items)]
-                        (settle-held
+                        (held/settle
                          (if stop?
                            (let [ran (if-some [ran (:ran rep)]
                                        (+ ran (count (:held rep)))
@@ -1363,7 +1311,8 @@
                                  (assoc :skipped (count rest)
                                         :not-run (mapv #(hash-map :self (href (:id %)))
                                                        rest))))
-                           rep))))
+                           rep)
+                         seams)))
                     ;; per-item 409s leave beside the report, not in
                     ;; it: the stored replay and the wire stay the
                     ;; shape they were (waymark-fp62.7.11)
