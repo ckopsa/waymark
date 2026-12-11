@@ -24,7 +24,7 @@
     :plural "parcels"
     :states [:packed :shipped :loose :sealed]
     :initial :packed
-    :terminal #{}
+    :terminal #{:shipped :loose :sealed}
     :summary "{data.title} · {state}"
     :schema [:map [:title [:string {:min 1 :max 40}]]]
     :actions
