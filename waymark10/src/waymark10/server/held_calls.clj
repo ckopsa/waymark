@@ -1839,6 +1839,25 @@
   [m k]
   (if (contains? m k) (get m k) (get m (name k))))
 
+(defn- refusal-words
+  "What a tool that refused in its BODY said, or nil: an answer with no
+  `isError` whose result carries a non-blank `error` or `refused`
+  (ticket b369d264: vcs-mcp's run_pipeline_step refused a step name
+  this way, and the row landed `done` on a run that never happened).
+  A string is its own words; a map gives its message, reason or why,
+  or itself as JSON; a bare `refused: true` gives the result's reason."
+  [payload]
+  (when-some [result (answer-result payload)]
+    (let [said (fn [m]
+                 (some #(some-> (result-field m %) str str/trim not-empty)
+                       [:message :reason :why :error]))]
+      (some (fn [k]
+              (let [v (result-field result k)]
+                (cond (string? v) (not-empty (str/trim v))
+                      (map? v) (or (said v) (wire/write-json v))
+                      (true? v) (or (said result) (wire/write-json result)))))
+            [:error :refused]))))
+
 (defn- answered-waiting?
   "Did the server answer that it acted on nothing yet? The rig's
   `bench__merge` says `state: waiting` while a change's checks run
@@ -1859,7 +1878,10 @@
 
   AN ANSWER THAT SAYS `isError` IS A FAILURE. The server answered, and
   what it answered is that it did not do the thing: the row lands
-  `failed` with the server's own words, never `done`.
+  `failed` with the server's own words, never `done`. So does an
+  answer whose body is an `error` or a `refusal` (`refusal-words`).
+  Either way the whole answer stays on the row, capped, beside the
+  reason.
 
   A failure the server put a sentence on records that sentence FIRST
   and the engine's context after it, in brackets, so the cut at the
@@ -1870,9 +1892,14 @@
     (try
       (let [payload (servers/call! eng tool args)]
         (cond
-          (true? (:isError payload))
-          (let [{:keys [text]} (capped (error-words payload) 240)]
-            (finish! eng (:id row) :fail {:reason text})
+          (or (true? (:isError payload)) (refusal-words payload))
+          (let [said (if (true? (:isError payload))
+                       (error-words payload)
+                       (refusal-words payload))
+                {:keys [text]} (capped said 240)
+                answer (:text (capped (wire/write-json payload)
+                                      answer-cap-bytes))]
+            (finish! eng (:id row) :fail {:reason text :answer answer})
             :failed)
 
           (answered-waiting? row payload)

@@ -375,6 +375,47 @@
     (is (= 1 (count (calls w)))
         "the engine tried exactly once; nothing retries a person's yes")))
 
+(defn- allow-answered!
+  "`allow!`, with the server answering `payload` to the forward."
+  [w id payload]
+  (with-redefs [waymark10.server.mcp-servers/call! (fn [& _] payload)]
+    (allow! w id approver)))
+
+(deftest a-refusal-in-the-body-fails-the-held-call-with-its-words
+  ;; ticket b369d264: no isError, and the body says it did nothing
+  (let [w (world)
+        said "step '2. Update tag for PROD environment' does not match STEP"]
+    (doseq [body [{:error said}
+                  {:refused {:reason said}}
+                  {:refused true :why said}]]
+      (let [{:keys [id]} (send! w)
+            payload {:content [{:type "text" :text (wire/write-json body)}]
+                     :isError false}]
+        (is (= :failed (allow-answered! w id payload)) (pr-str body))
+        (let [row (held-row w id)]
+          (is (= said (get-in row [:data :reason]))
+              "the tool's own words are the reason")
+          (is (str/includes? (str (get-in row [:data :answer])) "STEP")
+              "and its whole answer stays on the row"))))
+    (testing "an isError answer keeps its answer beside the reason"
+      (let [{:keys [id]} (send! w)]
+        (is (= :failed (allow-answered!
+                        w id {:content [{:type "text" :text "no such step"}]
+                              :isError true})))
+        (let [row (held-row w id)]
+          (is (= "no such step" (get-in row [:data :reason])))
+          (is (str/includes? (str (get-in row [:data :answer]))
+                             "no such step")))))
+    (testing "a good answer, even one naming a nil error, lands with it"
+      (let [{:keys [id]} (send! w)]
+        (is (= :done (allow-answered!
+                      w id {:content [{:type "text"
+                                       :text (wire/write-json
+                                              {:ran true :error nil})}]
+                            :isError false})))
+        (is (str/includes? (str (get-in (held-row w id) [:data :answer]))
+                           "ran"))))))
+
 ;; ── 22 · the seat's wake on its own held call ───────────────────────
 
 (deftest a-seat-wakes-on-its-own-held-call-and-not-anothers
