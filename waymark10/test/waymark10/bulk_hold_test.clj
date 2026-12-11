@@ -18,6 +18,9 @@
 (defguard pat-ships
   (hold "A parcel ships only on Pat's tap."))
 
+(r/defhandler stamp-handler [row inp _ctx]
+  (assoc-in row [:data :label] (:label inp)))
+
 (def ^:private parcel
   (r/resource
    {:kind :parcel
@@ -26,13 +29,22 @@
     :initial :packed
     :terminal #{}
     :summary "{data.title} · {state}"
-    :schema [:map [:title [:string {:min 1 :max 40}]]]
+    :schema [:map [:title [:string {:min 1 :max 40}]]
+             [:label {:optional true} [:maybe [:string {:max 20}]]]]
     :actions
     {:ship {:from #{:packed} :to :shipped
             :guards [pat-ships]
             :bulk {:max-items 5}
             :safety {:idempotent true :reversible true :confirm false}
             :display {:label "Ship" :order 1}}
+     ;; a held bulk door whose items each carry their own input
+     :stamp {:from #{:packed} :to :shipped
+             :guards [pat-ships]
+             :bulk {:max-items 5}
+             :input [:map [:label [:string {:min 1 :max 20}]]]
+             :safety {:idempotent true :reversible true :confirm false}
+             :display {:label "Stamp" :order 5}
+             :handler stamp-handler}
      :seal {:from #{:packed} :to :sealed
             :guards [pat-ships]
             :safety {:idempotent true :reversible true :confirm false}
@@ -69,7 +81,7 @@
   [eng]
   (let [g (:row (inv/create! eng :grant
                              {:audience helper
-                              :scope [{:kind "parcel" :actions ["ship" "seal"]}]}
+                              :scope [{:kind "parcel" :actions ["ship" "seal" "stamp"]}]}
                              (as "pat")))
         agent (assoc (t/principal {:id helper :type :agent :display helper})
                      :acts-for "pat")]
@@ -137,6 +149,33 @@
     (is (= 200 (:status ok)) (pr-str (json ok)))
     (is (every? #(= "shipped" (state-of eng %)) ids))
     (is (= "done" (name (:state (row-of eng :held_call hid)))))))
+
+(deftest a-held-bulk-call-whose-items-carry-input-replays-each-its-own
+  (let [{:keys [eng h]} (world)
+        _ (inv/create! eng :member {:display "pat" :actor_type "human"}
+                       {:principal members/registrar :id "pat"})
+        [a b] (parcels! eng 2)
+        asked (req h :post "/api/parcels/-/stamp"
+                   {:headers (leash! eng)
+                    :body {:items [{:id a :input {:label "fragile"}}
+                                   {:id b :input {:label "urgent"}}]}})
+        doc (json asked)
+        hid (str (get-in doc [:data :held :held_call]))
+        held (row-of eng :held_call hid)]
+    (testing "items with input mint ONE held call keeping each input"
+      (is (= 200 (:status asked)) (pr-str doc))
+      (is (= 2 (get-in doc [:data :held :count])) (pr-str doc))
+      (is (= ["fragile" "urgent"]
+             (mapv #(str (get-in % [:input :label])) (get-in held [:data :door :items])))
+          (pr-str (get-in held [:data :door]))))
+    (testing "the allow replays each item with its own input"
+      (let [ok (req h :post (str "/api/held_calls/" hid "/-/allow")
+                    {:headers {"x-waymark-principal" "pat"}})]
+        (is (= 200 (:status ok)) (pr-str (json ok)))
+        (is (= "done" (name (:state (row-of eng :held_call hid)))))
+        (is (= ["shipped" "shipped"] (mapv #(state-of eng %) [a b])))
+        (is (= "fragile" (get-in (row-of eng :parcel a) [:data :label])))
+        (is (= "urgent" (get-in (row-of eng :parcel b) [:data :label])))))))
 
 (deftest a-single-held-call-is-held-and-replayed-as-ever
   (let [{:keys [eng h]} (world)
