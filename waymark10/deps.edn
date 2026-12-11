@@ -27,6 +27,10 @@
                        lambdaisland/kaocha    {:mvn/version "1.91.1392"}
                        localfire/localfire    {:local/root "../localfire"}}
          :main-opts   ["-m" "kaocha.runner"]}
+  ;; load every namespace named, no database (CI's `load` job):
+  ;;   clojure -M:test:load waymark10.foo waymark10.foo-test
+  ;; its :main-opts replace :test's, so kaocha does not run
+  :load {:main-opts ["../scripts/load-namespaces.clj"]}
   :dev  {:extra-paths ["dev"]}
   ;; the affordance-following CLI (phase 10):
   ;;   clojure -M:cli http://localhost:8010 index

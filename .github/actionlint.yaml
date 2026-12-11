@@ -1,0 +1,5 @@
+# The self-hosted runner's labels, so actionlint knows `waymark`
+# (the load job in tests.yml runs on [self-hosted, waymark]).
+self-hosted-runner:
+  labels:
+    - waymark
