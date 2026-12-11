@@ -24,7 +24,7 @@
     :plural "parcels"
     :states [:packed :shipped :loose :sealed]
     :initial :packed
-    :terminal #{:shipped :loose :sealed}
+    :terminal #{}
     :summary "{data.title} · {state}"
     :schema [:map [:title [:string {:min 1 :max 40}]]]
     :actions
@@ -39,7 +39,10 @@
             :display {:label "Seal" :order 2}}
      :unpack {:from #{:packed} :to :loose
               :safety {:idempotent true :reversible true :confirm false}
-              :display {:label "Unpack" :order 3}}}}))
+              :display {:label "Unpack" :order 3}}
+     :repack {:from #{:shipped :loose :sealed} :to :packed
+              :safety {:idempotent true :reversible true :confirm false}
+              :display {:label "Repack" :order 4}}}}))
 
 (defn- world []
   (let [eng (dev/scratch! [parcel])]
