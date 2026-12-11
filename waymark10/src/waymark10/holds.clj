@@ -73,7 +73,12 @@
           (when (and (= :allowed (state-of h))
                      (= (name kind) (str (:kind door)))
                      (or (nil? action) (= (name action) (str (:action door))))
-                     (= (some-> target str) (nonblank (:id door)))
+                     (let [t (some-> target str)]
+                       (or (= t (nonblank (:id door)))
+                           ;; a held bulk call admits each row it lists
+                           ;; (ticket 2ebdd214)
+                           (and t (some #(= t (nonblank (or (:id %) (get % "id"))))
+                                        (:items door)))))
                      (= (str (get-in ctx [:principal :id]))
                         (str (get-in h [:data :caller]))))
             h))))))

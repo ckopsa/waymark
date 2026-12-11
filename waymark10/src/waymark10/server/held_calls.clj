@@ -128,6 +128,15 @@
   said."
   16384)
 
+(def ^:private door-items
+  "A held bulk call's rows (ticket 2ebdd214): each id with the input it
+  was sent, which the allow replays as one bulk call. As many as a bulk
+  door takes by default."
+  [:maybe [:vector {:max 100}
+           [:map
+            [:id [:string {:min 1 :max 128}]]
+            [:input {:optional true} [:maybe :map]]]]])
+
 (def ^:private sweep-cap
   "How many rows one expiry pass reads. The pass runs on a cadence, so
   an overflow is picked up by the next one."
@@ -1056,12 +1065,14 @@
     ;; `for_role` is the role a (hold "…" :for :role "x") waits on: a
     ;; member holding it answers, in place of the owner. `for_member`
     ;; or `for_team` is the addressee a (hold "…" :by …) named, with its
-    ;; `for_name` and the row's `for_field` that named it.
+    ;; `for_name` and the row's `for_field` that named it. `items` are
+    ;; a bulk call's held rows (ticket 2ebdd214), in place of `id`.
     [:door {:optional true
             :x-display {:label "The door"
                         :help "The kind, the action and the row a held seat call would write, and the seat that asked."}}
      [:maybe [:map
               [:kind {:x-display {:raw true :label "Kind"}} [:string {:min 1 :max 64}]]
+              [:items {:optional true :x-display {:label "Rows"}} door-items]
               [:for_role {:optional true :x-display {:raw true :label "Waits on the role"}}
                [:maybe [:string {:min 1 :max 64}]]]
               [:for_member {:optional true :x-display {:raw true :label "Waits on the member"}}
@@ -1229,6 +1240,7 @@
                         :help "The kind, the action and the row a held seat call would write, and the seat that asked."}}
      [:maybe [:map
               [:kind {:x-display {:raw true :label "Kind"}} [:string {:min 1 :max 64}]]
+              [:items {:optional true :x-display {:label "Rows"}} door-items]
               [:for_role {:optional true :x-display {:raw true :label "Waits on the role"}}
                [:maybe [:string {:min 1 :max 64}]]]
               [:for_member {:optional true :x-display {:raw true :label "Waits on the member"}}
@@ -1506,7 +1518,7 @@
   moved, so a transition that touched none of them (a seat's `fire`)
   does not spend the person's tap."
   [eng {:keys [kind action id body caller peer-caller owner role addressee author why rule if-match
-               choices proposed replay] said :shown}]
+               choices proposed replay items] said :shown}]
   (let [kind (name kind)
         ;; SEVERAL DOORS ON ONE ROW (ticket 50351c4c): each choice is a
         ;; door of this kind on this row with its own input, and the
@@ -1538,7 +1550,15 @@
                                             named)))
         ;; a hold guard may say what the call is, as its evidence's
         ;; `shown` (org_plan's hire offer, M4b)
+        ;; a bulk call's held rows (ticket 2ebdd214): the allow replays
+        ;; exactly these, each with the input it was sent
+        items (not-empty (mapv (fn [{:keys [id input]}]
+                                 (cond-> {:id (str id)} (map? input) (assoc :input input)))
+                               items))
         shown (or (some-> said str not-empty)
+                  (when items
+                    (str action " " kind " on " (count items) " rows: "
+                         (str/join ", " (map :id items))))
                   (when picks
                     (str "one of " (count picks) " doors on " kind
                          (when what (str " " what))))
@@ -1561,6 +1581,7 @@
                                           140))
                     :door (cond-> {:kind kind :action action}
                             (some-> id str not-empty) (assoc :id (str id))
+                            items (assoc :items items)
                             (some-> author str not-empty) (assoc :author (str author))
                             (some-> role str not-empty) (assoc :for_role (str role))
                             (some-> (:member addressee) str not-empty) (assoc :for_member (str (:member addressee)))
@@ -1830,6 +1851,43 @@
 
 (declare forward-tool!)
 
+(defn- forward-items!
+  "Replay one ALLOWED held BULK call (ticket 2ebdd214): its door's
+  items, as written, through the bulk door as one call, each its own
+  transition, under `:within` naming this row, which admits each row
+  it lists. A row that moved since is refused in the report while the
+  others land. The call lands `done` with that report when a row
+  landed, and `failed` with the first refusal's sentence when none did."
+  [eng row]
+  (let [{:keys [kind action items]} (get-in row [:data :door])]
+    (try
+      (let [{:keys [report]}
+            (inv/bulk! eng (keyword (str kind)) (keyword (str action))
+                       {:items (mapv (fn [it]
+                                       (cond-> {:id (str (field-of it :id))}
+                                         (map? (field-of it :input))
+                                         (assoc :input (field-of it :input))))
+                                     items)
+                        :on_error "continue"}
+                       {:principal (door-principal row)
+                        :within {:kind :held_call :action :allow :id (str (:id row))}
+                        :idempotency-key (str "held_call:" (:id row))})
+            doc (wire/read-json (wire/write-json report))
+            {:keys [succeeded refusals]} (:data doc)]
+        (when-not (pos? (or succeeded 0))
+          (let [s (or (some-> (:reason (first refusals)) str not-empty)
+                      "No row of the call landed.")]
+            (throw (ex-info s {:detail s}))))
+        (let [{:keys [text dropped]} (capped (wire/write-json doc) answer-cap-bytes)]
+          (finish! eng (:id row) :land {:answer text :dropped dropped}))
+        :done)
+      (catch Exception e
+        (let [{:keys [text]} (capped (or (some-> (or (:detail (ex-data e)) (ex-message e)) str str/trim not-empty)
+                                         (str "The replay failed: " (.getName (class e)) "."))
+                                     240)]
+          (finish! eng (:id row) :fail {:reason text}))
+        :failed))))
+
 (defn forward!
   "Forward one ALLOWED held call, once, and land its ending. → the
   row's new state, or nil when there was nothing to forward.
@@ -1849,9 +1907,10 @@
   ([eng row] (forward! eng row nil))
   ([eng row sink]
    (when (= :allowed (:state row))
-     (if (some? (get-in row [:data :door]))
-       (forward-door! eng row sink)
-       (forward-tool! eng row)))))
+     (cond
+       (seq (get-in row [:data :door :items])) (forward-items! eng row)
+       (some? (get-in row [:data :door])) (forward-door! eng row sink)
+       :else (forward-tool! eng row)))))
 
 (defn- error-words
   "What a tool that answered `isError` said: its first text part, or the
