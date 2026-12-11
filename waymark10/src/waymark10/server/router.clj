@@ -987,65 +987,84 @@
 ;; other refusal is the 409 it always was, and a dry run rehearses the
 ;; hold as the refusal it would be, because a rehearsal writes nothing.
 
+(defn- hold-of?
+  "Is the refusal whose ex-data is `d` a hold this call may wait on? A
+  dry run rehearses the hold as the refusal it would be."
+  [eng opts d]
+  (and (= :guard-refused (:waymark10/problem d))
+       (delegation/hold-guard? (:guard d))
+       (not (:dry-run opts))
+       (contains? (inv/resources eng) :held_call)))
+
+(defn- hold-row!
+  "The `held_call` row the hold `e` becomes. `id` is nil at a create
+  door, and at a bulk door, whose held rows are `items`, each {:id
+  :input} (ticket 2ebdd214). A hold with nobody to wait on is no hold:
+  it throws the refusal again, with the sentence that says so."
+  [eng opts kind action id body e items]
+  (let [d (ex-data e)
+        p (:principal opts)
+        hooks (inv/render-hooks eng)
+        ctx {:principal p :now ((:now-fn eng))
+             :read (:read hooks) :find (:find hooks)}
+        ev (:evidence d)
+        ;; an addressed hold (spec-teams §5) waits on its addressee,
+        ;; so a person's own call is held as well as an agent's
+        addressed (or (:member ev) (:team ev))
+        _ (when-some [why (some-> (:refused ev) str not-empty)]
+            (throw (ex-info (str (:title d) ": " why) (assoc d :detail why) e)))
+        owner (delegation/hold-owner ctx)
+        _ (when (and (nil? owner) (not addressed))
+            (let [detail (str/join " " (remove str/blank?
+                                              [(str (:detail d))
+                                               delegation/no-person]))]
+              (throw (ex-info (str (:title d) ": " detail)
+                              (assoc d :detail detail)
+                              e))))
+        author (delegation/author-seat ctx)]
+    (held/hold-door! eng {:kind kind :action action :id id
+                          :body body
+                          :items items
+                          :caller (:id p)
+                          :peer-caller (:peer-caller p)
+                          :owner owner
+                          :role (:role ev)
+                          :addressee (when addressed
+                                       (select-keys ev [:member :team :name :field]))
+                          :author (some-> author :id str)
+                          :if-match (:if-match opts)
+                          ;; the caller's own why when it gave
+                          ;; one (ticket 1d8f5f1c), else the wall's
+                          :why (or (:why p) (:detail d))
+                          ;; and the wall's own sentence beside a
+                          ;; caller's why, for the band (ticket 0ee7ab2d)
+                          :rule (when (:why p) (:detail d))
+                          :shown (get-in d [:evidence :shown])
+                          ;; a seat restate's replay findings (ticket 6a100156)
+                          :replay (get-in d [:evidence :replay])})))
+
+(defn- held-doc
+  "What the caller is told of the held call `row` its hold `d` became."
+  [d row]
+  (cond-> {:held true
+           :held_call (str (:id row))
+           :note held/held-note
+           :why (:detail d)
+           :self (str "/api/held_calls/" (:id row))}
+    ;; a role hold nobody can allow says so, as the row
+    ;; and a held tool call's answer do (ticket bc9fc3c1)
+    (get-in row [:data :nobody_allows])
+    (assoc :nobody_allows (get-in row [:data :nobody_allows]))))
+
 (defn- held-instead
   "The 202 a hold becomes, or nil when `e` is not a hold. `id` is nil
-  at a create door. A hold with nobody to wait on is no hold: it
-  throws the refusal again, with the sentence that says so."
+  at a create door."
   [eng opts kind action id body e]
-  (let [d (ex-data e)]
-    (when (and (= :guard-refused (:waymark10/problem d))
-               (delegation/hold-guard? (:guard d))
-               (not (:dry-run opts))
-               (contains? (inv/resources eng) :held_call))
-      (let [p (:principal opts)
-            hooks (inv/render-hooks eng)
-            ctx {:principal p :now ((:now-fn eng))
-                 :read (:read hooks) :find (:find hooks)}
-            ev (:evidence d)
-            ;; an addressed hold (spec-teams §5) waits on its addressee,
-            ;; so a person's own call is held as well as an agent's
-            addressed (or (:member ev) (:team ev))
-            _ (when-some [why (some-> (:refused ev) str not-empty)]
-                (throw (ex-info (str (:title d) ": " why) (assoc d :detail why) e)))
-            owner (delegation/hold-owner ctx)
-            _ (when (and (nil? owner) (not addressed))
-                (let [detail (str/join " " (remove str/blank?
-                                                  [(str (:detail d))
-                                                   delegation/no-person]))]
-                  (throw (ex-info (str (:title d) ": " detail)
-                                  (assoc d :detail detail)
-                                  e))))
-            author (delegation/author-seat ctx)
-            row (held/hold-door! eng {:kind kind :action action :id id
-                                      :body body
-                                      :caller (:id p)
-                                      :peer-caller (:peer-caller p)
-                                      :owner owner
-                                      :role (:role ev)
-                                      :addressee (when addressed
-                                                   (select-keys ev [:member :team :name :field]))
-                                      :author (some-> author :id str)
-                                      :if-match (:if-match opts)
-                                      ;; the caller's own why when it gave
-                                      ;; one (ticket 1d8f5f1c), else the wall's
-                                      :why (or (:why p) (:detail d))
-                                      ;; and the wall's own sentence beside a
-                                      ;; caller's why, for the band (ticket 0ee7ab2d)
-                                      :rule (when (:why p) (:detail d))
-                                      :shown (get-in d [:evidence :shown])
-                                      ;; a seat restate's replay findings (ticket 6a100156)
-                                      :replay (get-in d [:evidence :replay])})
-            doc (cond-> {:held true
-                         :held_call (str (:id row))
-                         :note held/held-note
-                         :why (:detail d)
-                         :self (str "/api/held_calls/" (:id row))}
-                  ;; a role hold nobody can allow says so, as the row
-                  ;; and a held tool call's answer do (ticket bc9fc3c1)
-                  (get-in row [:data :nobody_allows])
-                  (assoc :nobody_allows (get-in row [:data :nobody_allows])))]
-        (json-response 202 doc media-type
-                       {"Location" (:self doc)})))))
+  (when (hold-of? eng opts (ex-data e))
+    (let [doc (held-doc (ex-data e)
+                        (hold-row! eng opts kind action id body e nil))]
+      (json-response 202 doc media-type
+                     {"Location" (:self doc)}))))
 
 (defn- confirm-required
   "The 409 a confirm door answers when the `waymark-confirm` header does
@@ -1731,6 +1750,19 @@
                                        on-each!))
                                    :on-item
                                    #(count-committed! eng req (:kind rdef) %)
+                                   ;; an agent's held rows wait as ONE
+                                   ;; held call the person's Allow replays
+                                   ;; whole (ticket 2ebdd214)
+                                   :hold? #(hold-of? eng opts %)
+                                   :on-held
+                                   (fn [held]
+                                     (let [e (:error (first held))
+                                           row (hold-row! eng opts (:kind rdef)
+                                                          (keyword action) nil {} e
+                                                          (mapv #(select-keys % [:id :input])
+                                                                held))]
+                                       (assoc (held-doc (ex-data e) row)
+                                              :count (count held))))
                                    :on-refused
                                    (fn [id e]
                                      (when-not (= :warning-required

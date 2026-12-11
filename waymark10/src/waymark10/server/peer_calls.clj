@@ -348,7 +348,7 @@
     (cond
       (nil? row) (answer-of (p/not-found :peer (str id)))
 
-      (not= "live" st)
+      (not (peers/linked? row))
       (problem :peer-not-live 409 "The peer is not live"
                {:detail (str "Peer " (peer-name row) " is " st ", so no call is forwarded to it.")
                 :peer (peer-name row)})
@@ -501,7 +501,8 @@
                                      (map (fn [c] [c (serve-visibility eng row {:principal c})])))
                                (get-in row [:data :narrowings]))))))
   ([eng row pc]
-   (when (and (= "live" (some-> (:state row) name)) (true? (get-in row [:data :serve])))
+   ;; R-1.18p: while a wider scope waits, the old grant still serves
+   (when (and (peers/linked? row) (true? (get-in row [:data :serve])))
      (when-some [gid (some-> (get-in row [:data :serve_grant]) str not-empty)]
        (let [{:keys [standing grant]} (grants/grant-standing eng gid)
              who (op/principal peers/principal-prefix row)]
@@ -588,7 +589,7 @@
       (problem :peer-not-served 403 "This engine does not serve the peer"
                {:detail (cond
                           (nil? row) "No peer has this id."
-                          (not= "live" st) (str "This peer is " st ", so this engine runs no call for it.")
+                          (not (peers/linked? row)) (str "This peer is " st ", so this engine runs no call for it.")
                           :else "This peer has no approved serve grant, so this engine runs no call for it.")
                 :peer (peer-name row)
                 :standing st})

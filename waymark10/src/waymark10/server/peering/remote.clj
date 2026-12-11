@@ -73,7 +73,7 @@
                (servers/prefixed-name row (str (:name tool)))))))
 
 (defn- serving? [row]
-  (and (= "live" (some-> (:state row) name)) (true? (get-in row [:data :serve]))))
+  (and (peers/linked? row) (true? (get-in row [:data :serve]))))
 
 (defn- visibility
   "What peer `row` may read here: its serve grant's visibility, or nil
@@ -413,7 +413,8 @@
         (assoc resp :calls (count calls))))))
 
 (defn- live? [eng id]
-  (= "live" (some-> (peers/peer-row eng id) :state name)))
+  ;; R-1.18p: a row that waits for a wider scope keeps its link
+  (peers/linked? (peers/peer-row eng id)))
 
 (defn- wait-out!
   "Sleep `seconds`, waking early when the loop is to stop."
@@ -451,10 +452,11 @@
   (atom {}))
 
 (defn dial-each!
-  "Start a loop for each live peer with a url that runs none now."
+  "Start a loop for each linked peer (`peers/linked?`) with a url that
+  runs none now."
   [eng stop?]
   (doseq [row (peer-rows eng)
-          :when (and (= "live" (some-> (:state row) name))
+          :when (and (peers/linked? row)
                      (some-> (get-in row [:data :url]) str not-empty))]
     (let [k (str (:id row))
           f (get @dialers k)]
@@ -657,7 +659,7 @@
   its frames when this engine serves it."
   [eng stop?]
   (doseq [row (peer-rows eng)
-          :when (and (= "live" (some-> (:state row) name))
+          :when (and (peers/linked? row)
                      (some-> (get-in row [:data :url]) str not-empty))
           [side run want?] [[:pull pull! (true? (get-in row [:data :mount]))]
                             [:push push! (true? (get-in row [:data :serve]))]]
@@ -677,7 +679,7 @@
   (let [row (peers/peer-row eng id)
         d (:data row)]
     (boolean
-     (and row (= "live" (some-> (:state row) name)) (true? (:mount d))
+     (and row (peers/linked? row) (true? (:mount d))
           (not= (events/hash-of (events/listen-set eng (:name d)))
                 (get-in @listened [(str id) :taken]))))))
 
@@ -685,7 +687,7 @@
   "The id of each live peer this engine mounts."
   [eng]
   (set (for [row (peer-rows eng)
-             :when (and (= "live" (some-> (:state row) name)) (true? (get-in row [:data :mount])))]
+             :when (and (peers/linked? row) (true? (get-in row [:data :mount])))]
          (str (:id row)))))
 
 (defn reckon-listen!

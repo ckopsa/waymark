@@ -386,13 +386,23 @@
         (let [v (judge (into own-tickets invoices) ctx)]
           (is (t/deny? v))
           (is (= ["invoice"] (get-in v [:evidence :beyond]))))))
-    (testing "a member with a grant for ticket only is bounded by it, as before"
+    (testing "a requester with a grant for ticket is bounded by the two together"
       (let [v (judge (into [{:kind "ticket" :actions ["read"]}] invoices)
-                     (by-role sam {:id "sam" :data {:roles []}} tickets))]
+                     (by-role sam {:id "sam" :data {:roles ["requester"]}} tickets))]
         (is (t/deny? v))
         (is (= ["invoice"] (get-in v [:evidence :beyond])))))
-    (testing "a grant narrower than the role bounds the person, as before"
-      (is (t/deny? (judge invoices (by-role colton {:id "colton" :data {:roles []}} tickets)))))
+    (testing "a grant narrower than the owner's roles never caps the owner (R-10.8)"
+      (is (t/allow? (judge invoices (by-role colton {:id "colton" :data {:roles []}} tickets)))))
+    (testing "the owner's roles reach every power, held grant or none"
+      (is (t/allow? (judge [{:kind "messages.read" :actions ["read"]}]
+                           (by-role colton {:id "colton" :data {:roles []}} tickets))))
+      (is (t/allow? (judge [{:kind "messages.read"}]
+                           (by-role colton {:id "colton" :data {:roles []}})))))
+    (testing "a member who is no manager serves no power their grants do not hold"
+      (let [v (judge [{:kind "messages.read" :actions ["read"]}]
+                     (by-role sam {:id "sam" :data {:roles ["requester"]}} tickets))]
+        (is (t/deny? v))
+        (is (= ["messages.read"] (get-in v [:evidence :beyond])))))
     (testing "a principal that is not a person, with no grant, is refused as before"
       (is (t/deny? (judge [{:kind "ticket" :actions ["edit"]}]
                           (by-role an-agent {:id "seat:mayor" :data {:roles []}})))))))
@@ -423,6 +433,15 @@
       (let [r (restate live {:serve_scope tickets} ctx)]
         (is (= :live (:state r)))
         (is (= "g1" (get-in r [:data :serve_grant])))
+        (is (empty? @moves))))
+    (testing "a proposed row restated within the grant it wears is live again with it (R-1.18p)"
+      (reset! moves [])
+      (let [waits (-> (assoc live :state :proposed)
+                      (assoc-in [:data :widened_by] [{:kind "member" :actions ["read"]}]))
+            r (restate waits {:serve_scope tickets} ctx)]
+        (is (= :live (:state r)))
+        (is (= "g1" (get-in r [:data :serve_grant])))
+        (is (nil? (get-in r [:data :widened_by])))
         (is (empty? @moves))))
     (testing "serve turned on from off is wider; turned off revokes the grant"
       (reset! moves [])

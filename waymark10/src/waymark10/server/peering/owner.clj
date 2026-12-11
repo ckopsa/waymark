@@ -32,6 +32,7 @@
   can read it."
   (:require [clojure.string :as str]
             [waymark10.guards :as g]
+            [waymark10.server.peering.link :as link]
             [waymark10.server.store :as store]
             [waymark10.types :as t]
             [waymark10.wire :as wire]))
@@ -62,6 +63,17 @@
   [k]
   (boolean (some-> (split k) second (str/includes? "."))))
 
+(defn sweepable
+  "The entries of a seat's `stale` list that leave the grant the seat
+  wears (grants/worn-scope): each but an entry on a peer's `~` kind or
+  power (docs/spec-peering.md R-8.4a, ticket 47f784b7). Such an entry
+  stays in the grant whatever a sweep wrote about it, and `sees?` judges
+  it on each read against the peer's state then. So a peer that was
+  away when the engine started gives sight again when it is back, with
+  no restate, and a retired peer's entries give nothing."
+  [stale]
+  (into [] (remove #(remote? (:kind %))) stale))
+
 ;; ── the peers that stand ─────────────────────────────────────────────
 
 (def ^:private standing #{"live" "paused"})
@@ -74,9 +86,11 @@
       (vec (store/with-tx st #(store/query-rows st % kind (or where {}) (or opts {})))))))
 
 (defn stands?
-  "Is peer `row` live or paused, and mounted here?"
+  "Is peer `row` live or paused, or proposed while it keeps its link
+  (R-1.18p), and mounted here?"
   [row]
-  (and (contains? standing (some-> (:state row) text))
+  (and (or (contains? standing (some-> (:state row) text))
+           (link/linked? row))
        (true? (get-in row [:data :mount]))))
 
 (defn publication-of

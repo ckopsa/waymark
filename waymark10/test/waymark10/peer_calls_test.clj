@@ -42,13 +42,29 @@
                       :one-way "Closing is acknowledged."}
              :display {:label "Close" :order 1 :description "Close this ticket"}}}}))
 
+(def ^:private note
+  ;; a second kind, for a scope wider than the tickets (R-1.18p)
+  (r/resource
+   {:kind :note
+    :plural "notes"
+    :states [:open :closed]
+    :initial :open
+    :terminal #{:closed}
+    :summary "{data.title} · {state}"
+    :schema [:map [:title [:string {:min 1 :max 60}]]]
+    :actions
+    {:close {:from #{:open} :to :closed
+             :safety {:idempotent true :reversible false :confirm false
+                      :one-way "Closing is acknowledged."}
+             :display {:label "Close" :order 1 :description "Close this note"}}}}))
+
 (def ^:private counter (atom 0))
 
 (defn- engine-at
   "A fresh engine with tickets, reachable from the other at its own url."
   []
   (let [url (str "http://localhost:" (+ 7400 (swap! counter inc)))
-        eng (engine/engine {:storage (memory/storage) :resources [ticket]})]
+        eng (engine/engine {:storage (memory/storage) :resources [ticket note]})]
     (swap! peers/handlers assoc url (engine/handler eng))
     {:eng eng :url url}))
 
@@ -220,6 +236,48 @@
       (inv/invoke! laptop :peer lid :pause {} {:principal colton})
       (let [answer (peer-calls/forward! hosted hid {:method :get :path (str "/api/tickets/" tid)})]
         (is (= 401 (:status answer)))))))
+
+(defn- polled-get
+  "The hosted engine's GET of `path` on the laptop, carried by one poll
+  of the laptop's row."
+  [hosted laptop hid lid path]
+  (let [answer (future (peer-calls/forward! hosted hid {:method :get :path path}))]
+    (remote/poll-once! laptop lid 5)
+    (deref answer 10000 nil)))
+
+(deftest a-row-that-waits-for-a-wider-scope-keeps-its-link
+  (let [{:keys [hosted laptop hid lid tid]} (paired {:serve? true})
+        wider (conj scope {:kind "note" :actions []})
+        _ (holding! laptop colton wider)
+        nid (str (:id (:row (inv/create! laptop :note {:title "A note"} {:principal colton}))))]
+    (inv/invoke! laptop :peer lid :restate {:serve_scope wider} {:principal colton})
+    (let [row (peers/peer-row laptop lid)]
+      (testing "a wider restate moves the row to proposed and keeps its link (R-1.18p)"
+        (is (= :proposed (keyword (name (:state row)))))
+        (is (= ["note"] (mapv :kind (get-in row [:data :widened_by]))))
+        (is (peers/linked? row))))
+    (testing "the next poll still arrives and a read of an old kind answers"
+      (is (= 200 (:status (polled-get hosted laptop hid lid (str "/api/tickets/" tid))))))
+    (testing "a read of the new entry is refused while it waits"
+      (is (not= 200 (:status (polled-get hosted laptop hid lid (str "/api/notes/" nid))))))
+    (testing "after approve the new entry answers"
+      (inv/invoke! laptop :peer lid :approve {} {:principal colton})
+      (is (= :live (keyword (name (:state (peers/peer-row laptop lid))))))
+      (is (= 200 (:status (polled-get hosted laptop hid lid (str "/api/notes/" nid))))))))
+
+(deftest a-waiting-row-polls-after-the-engine-starts
+  (let [{:keys [hosted laptop hid lid tid]} (paired {:serve? true})
+        wider (conj scope {:kind "note" :actions []})
+        stop (atom false)]
+    (holding! laptop colton wider)
+    (inv/invoke! laptop :peer lid :restate {:serve_scope wider} {:principal colton})
+    (is (= :proposed (keyword (name (:state (peers/peer-row laptop lid))))))
+    (testing "the start's dialer polls the row with no hand on it (R-2.11)"
+      (remote/dial-each! laptop #(deref stop))
+      (try
+        (let [answer (peer-calls/forward! hosted hid {:method :get :path (str "/api/tickets/" tid)})]
+          (is (= 200 (:status answer)) (pr-str answer)))
+        (finally (reset! stop true))))))
 
 (deftest a-peer-with-no-serve-grant-is-refused
   (let [{:keys [hosted laptop hid lid tid]} (paired {:serve? false :direct? true})]

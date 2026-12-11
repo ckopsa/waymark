@@ -566,6 +566,23 @@ The approval makes the grant. A wider scope sends the row back to
   the serve scope at once only when it is narrower, and else only when
   a person on this engine allows it. The same wall
   for an `integration:<id>` principal is not part of this rule.
+- **R-1.18p** *A peer that waits for an approve keeps its link.* A peer
+  can be away. When the engine of the peer runs and has network, the
+  link is up. A row that was live and goes to `proposed` because a
+  wider scope waits (a wider `restate`, or the start sweep that asks
+  again) keeps its serve grant. While `widened_by` is not empty and the
+  row names its serve grant, the row keeps its link: the dialer polls
+  it, it says `hello`, it publishes, and it answers the calls of the
+  other engine. It serves only the scope of the old serve grant. The
+  entries in `widened_by` are not served and are not in the
+  publication until a person approves them. `approve` makes the wider
+  grant and moves the row to `live`. A `restate` back within the old
+  grant is the refusal: it moves the row to `live` with that scope. The
+  page of the row and its `waiting_on` say in one sentence that the
+  link works with the old scope and which entries wait. A row in
+  `proposed` that has no serve grant (it was never approved) has no
+  link. Only `paused` and `retired`, the states a person chooses, stop
+  a link.
 - **R-1.18a** *A peer's `url` and `mount` after the create.* A mistake
   at the create does not cost a retire and a new pairing: `restate` of
   a peer also takes `url` and `mount` (`:restates`), and is a person's
@@ -1427,7 +1444,9 @@ spec-relay.md § 2 with the key of the peer row.
   each live peer row. It calls `hello`, publishes when its serve part
   is on, then polls. On a 401 it records the sentence in `refused` and
   waits 5, 10, 30, then 60 seconds. On a network failure it does the
-  same. A paused or retired row stops its loop.
+  same. A paused or retired row stops its loop. A row in `proposed`
+  that keeps its link (R-1.18p) has a loop too, and it has one again
+  after the engine starts.
 - **R-2.12** *Direct mode.* The mounting engine has the `url` of the
   serving engine. It sends each request directly, signed, to
   `POST /api/-/peers/{id}/forward` on the serving engine. The body is
@@ -1792,6 +1811,16 @@ routes only. R-5.9 names the change.
   give nothing. The boot sweep of seats reports them as refused entries.
   When the peer is restored, they give sight again. When the peer is
   away, they stay and give sight of the away kinds (R-4.7).
+- **R-8.4a** A seat's entry on a `~` kind or a `~` power stays in the
+  grant of the seat. The stale list of the boot sweep does not remove
+  it. Each read judges the entry against the state of the peer at that
+  time. When the peer is live and away, or paused, the entry gives
+  the away answer (R-4.7). When the peer comes back, the entry gives
+  sight again. A restate is not necessary, and a tap is not necessary.
+  When the peer is retired, the entry gives nothing (R-8.4). The
+  subtraction is `grants/worn-scope`. Before this rule, a sweep that
+  ran while the peer was away wrote the entries as stale. The grant
+  then lost them until the next boot or a restate (ticket 47f784b7).
 - **R-8.5** A seat on the local engine can hold remote scope, as any
   grant can. The fire of a seat does not change (§ 13).
 - **R-8.6** An `approval_request` on the local engine can name remote
@@ -1930,19 +1959,20 @@ routes only. R-5.9 names the change.
   - At `approve`, the guard `serve-scope-within-owner` refuses a
     `serve_scope` that the grant of the owner does not permit. The owner
     approves it (D-18). An agent of the owner proposes it, held for the
-    owner's tap. The bound is on kinds, actions and powers, and it has
-    two cases:
-    - The person who approves holds one live grant or more: the bound
-      is those grants, whatever the role of that person.
-    - The person who approves holds no live grant: the bound is what
-      the role of that person lets them reach, judged as the engine
-      judges that person on a read (`roles/role-scope-in`). No grant
-      never means each kind by itself. A member whose role sees only
-      their own tickets (`requester`) can serve only those tickets. No
-      role gives a power: a person with no grant serves none.
-    Example: the owner of a house holds no grant and sees each ticket
-    by the owner role. The owner approves "this laptop can read
-    `ticket`", and it is approved. A delegate, a seat, an integration
+    owner's tap. The bound is on kinds, actions and powers. For a
+    person it is the live grants that person holds *together with*
+    what the role of that person lets them reach, judged as the engine
+    judges that person on a read (`roles/role-scope-in`). A narrow
+    grant a person once accepted never caps them below their role.
+    No grant never means each kind by itself. A member whose role sees
+    only their own tickets (`requester`) can serve only those tickets,
+    and what their grants add. The role of a manager (the owner
+    among them) reaches every power; no other role gives a power, so
+    any other person serves only the powers their grants hold.
+    Example: the owner of a house sees each ticket by the owner role,
+    and holds a grant for `ticket` alone. The owner approves "this
+    laptop can read `invoice` and call `messages.read`", and it is
+    approved. A delegate, a seat, an integration
     and a peer are not persons: with no live grant they hold nothing,
     and each serve scope is refused. The refusal names the kinds past
     the bound.
