@@ -422,6 +422,71 @@
     (seat-do! seat :retire)
     (seat-do! mayor :retire)))
 
+;; ticket 5e61adaf: a person who sits a seat owns what it writes there,
+;; under that seat's grant, which each re-sit turns over
+(defn- person-sits! [person seat-id]
+  (grants/accept-as-audience!
+   *eng* (seat-grant/mint-seat-grant! *eng* (:id person) (raw :seat seat-id) ((:now-fn *eng*)))
+   person))
+
+(defn- lapse! [g]
+  (inv/invoke! *eng* :grant (str (:id g)) :revoke {} {:principal grants/approvals-actor}))
+
+(deftest a-person-owned-subscription-rebinds-to-its-live-grant-for-the-seat
+  (let [fc :door-rebind-fires
+        _ (drain-fires! fc)
+        {:keys [seat]} (linked-seat! "doorrebindd" {} fc)
+        mayor (seat! "doorrebindr" {:scope [{:kind "seat" :actions ["fire"]}]})
+        who (t/principal {:id "pat-session" :type :agent :display "Pat's session"})
+        old (person-sits! who mayor)
+        sub (subscribe! seat on-complete {:principal who
+                                          :grant (assoc (granted) :id (str (:id old)))})
+        _ (lapse! old)
+        live (person-sits! who mayor)]
+    (is (= "pat-session" (get-in sub [:data :owner])))
+    (is (not= :active (:standing (grants/grant-standing *eng* (str (:id old))))))
+    (task-do! (task! "a thing the re-sat person still hears") :complete)
+    (doors/drain! *eng*)
+    (testing "the owner's live grant for the seat is judged, so the wake waits"
+      (is (true? (get-in (sched-of seat) [:data :wake_pending])))
+      (is (zero? (or (get-in (raw :subscription (:id sub)) [:data :skipped_count]) 0))))
+    (testing "the row is rebound to the live grant"
+      (let [row (raw :subscription (:id sub))]
+        (is (= :active (:state row)))
+        (is (= (str (:id live)) (str (get-in row [:data :owner_grant]))))))
+    (seat-do! seat :retire)
+    (seat-do! mayor :retire)))
+
+(deftest a-person-owned-subscription-with-no-live-grant-fails-once-and-resumes
+  (let [fc :door-personlapse-fires
+        _ (drain-fires! fc)
+        {:keys [seat]} (linked-seat! "doorpersonlapsed" {} fc)
+        mayor (seat! "doorpersonlapser" {:scope [{:kind "seat" :actions ["fire"]}]})
+        who (t/principal {:id "quinn-session" :type :agent :display "Quinn's session"})
+        old (person-sits! who mayor)
+        sub (subscribe! seat on-complete {:principal who
+                                          :grant (assoc (granted) :id (str (:id old)))})]
+    (lapse! old)
+    (task-do! (task! "a thing nobody holds a live grant to wake for") :complete)
+    (task-do! (task! "a second thing, which must not skip quietly") :complete)
+    (doors/drain! *eng*)
+    (testing "the first skip fails the row, naming the lapsed grant, and no more skip"
+      (let [row (raw :subscription (:id sub))]
+        (is (= :failed (:state row)))
+        (is (= 1 (get-in row [:data :skipped_count])))
+        (is (str/includes? (str (get-in row [:data :failure_reason]))
+                           (str "stored grant " (:id old) " lapsed")))))
+    (let [live (person-sits! who mayor)]
+      (task-do! (task! "a thing heard once the person sits again") :complete)
+      (doors/drain! *eng*)
+      (testing "the live grant resumes the row, rebinds it, and its match wakes the seat"
+        (let [row (raw :subscription (:id sub))]
+          (is (= :active (:state row)))
+          (is (= (str (:id live)) (str (get-in row [:data :owner_grant])))))
+        (is (true? (get-in (sched-of seat) [:data :wake_pending])))))
+    (seat-do! seat :retire)
+    (seat-do! mayor :retire)))
+
 (deftest an-owner-who-lost-seat-fire-fires-nothing
   (let [fc :door-lost-fires
         _ (drain-fires! fc)
