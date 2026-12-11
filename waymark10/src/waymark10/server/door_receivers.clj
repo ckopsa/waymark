@@ -64,20 +64,41 @@
             (fn [tx] (store/query-rows st tx :grant {:seat (str seat-id)}
                                        {:limit 100 :newest-first true}))))))
 
+(defn- stored-grant-seat
+  "The seat the stored `owner_grant` cites, or nil: a person who sits a
+  seat writes under that seat's grant, which turns over at each re-sit
+  (ticket 5e61adaf)."
+  [eng sub]
+  (when-some [gid (some-> (get-in sub [:data :owner_grant]) str not-empty)]
+    (let [st (:storage eng)]
+      (some-> (store/with-tx st #(store/load-row st % :grant gid {}))
+              (get-in [:data :seat]) str not-empty))))
+
+(defn- owner-seat
+  "The seat whose authority the owner wrote under: a `seat:` owner's own,
+  or the seat its stored grant cites."
+  [eng sub]
+  (or (members/seat-id (str (get-in sub [:data :owner])))
+      (stored-grant-seat eng sub)))
+
 (defn- seat-grant-now
   "The grant a `seat:` owner wears NOW: its authority is the seat's, not
   one sitting's (R-5.3), so a re-sit's fresh grant stands in for the
   lapsed one the row was written under. It is the pick the sit makes
   (`seat-grant/standing-seat-grant`): the newest standing grant whose
-  audience is the seat's sitter and which cites that seat. nil for any
-  other owner (ticket 8084e5b7)."
-  [eng owner]
-  (let [owner (str owner)]
-    (when-some [seat-id (members/seat-id owner)]
-      (or (some-> (grants/standing-grant-for
-                   eng owner #(= seat-id (str (get-in % [:data :seat]))))
-                  :id str)
-          (seat-cited-grant eng seat-id)))))
+  audience is the seat's sitter and which cites that seat (ticket
+  8084e5b7). Any other owner whose stored grant cites a seat wears its
+  own newest standing grant citing that seat (ticket 5e61adaf); nil when
+  the stored grant cites none."
+  [eng sub]
+  (let [owner (str (get-in sub [:data :owner]))
+        citing (fn [seat-id]
+                 (some-> (grants/standing-grant-for
+                          eng owner #(= seat-id (str (get-in % [:data :seat]))))
+                         :id str))]
+    (if-some [seat-id (members/seat-id owner)]
+      (or (citing seat-id) (seat-cited-grant eng seat-id))
+      (some-> (stored-grant-seat eng sub) citing))))
 
 (defn- owner-grant
   "The id of the grant a delivery judges the owner under, or nil when
@@ -87,9 +108,9 @@
   `owner_grant`, while it is active, is the fallback, and the only grant
   for any other owner."
   [eng sub]
-  (let [{:keys [owner owner_grant]} (:data sub)
+  (let [{:keys [owner_grant]} (:data sub)
         stored (some-> owner_grant str not-empty)
-        gid (or (seat-grant-now eng owner)
+        gid (or (seat-grant-now eng sub)
                 (when (and stored (grant-active? eng stored)) stored))]
     (when (and gid (grant-active? eng gid)) gid)))
 
@@ -173,6 +194,23 @@
     (catch Exception x
       (warn! "could not note the match on subscription " (:id sub) ": "
              (ex-message x)))))
+
+(defn- rebind!
+  "Write the live grant a delivery judged in place of a lapsed stored
+  `owner_grant` onto the row, by the deliverer's logged door, so the
+  row names the grant that stands and its history says when it moved
+  (ticket 5e61adaf). Nothing when the stored grant still stands."
+  [eng sub]
+  (let [stored (some-> (get-in sub [:data :owner_grant]) str not-empty)
+        used (owner-grant eng sub)]
+    (when (and stored used (not= stored used) (not (grant-active? eng stored)))
+      (try
+        (inv/invoke! eng :subscription (str (:id sub)) :note_deliveries
+                     {:owner_grant used}
+                     {:principal webhooks/deliverer-actor})
+        (catch Exception x
+          (warn! "could not rebind subscription " (:id sub) " to grant " used
+                 ": " (ex-message x)))))))
 
 (declare record-skip!)
 
@@ -303,6 +341,7 @@
                           n)))
                   0 ids)]
       (when (pos? (long walked))
+        (rebind! eng sub)
         (note-match! eng sub ((:now-fn eng)))))))
 
 (defn- deliver!
@@ -332,6 +371,7 @@
 
       :else
       (when-some [wake (wake-of eng seat (get-in sub [:data :receiver]) t)]
+        (rebind! eng sub)
         (let [at ((:now-fn eng))]
           (wakes/mark-door-wake! eng seat-id t
                                  (assoc wake :at at
@@ -340,13 +380,14 @@
           (note-match! eng sub at))))))
 
 (defn- lapsed-seat-owner?
-  "Is this skip a seat owner's lost grant: the owner is a seat and no
-  grant stands for it, neither the stored one nor a live one. Such a
-  row would skip every match while it reads `active` (ticket a2050d46)."
+  "Is this skip a seat owner's lost grant: the owner is a seat, or wrote
+  under a grant citing one (ticket 5e61adaf), and no grant stands for
+  it, neither the stored one nor a live one. Such a row would skip every
+  match while it reads `active` (ticket a2050d46)."
   [eng sub e]
   (boolean
    (and (= :not-granted (::skip (ex-data e)))
-        (members/seat-id (get-in sub [:data :owner]))
+        (owner-seat eng sub)
         (some-> (get-in sub [:data :owner_grant]) str not-empty)
         (nil? (owner-grant eng sub)))))
 
@@ -412,7 +453,7 @@
               :when (and (webhooks/door-receiver? sub)
                          (not (contains? #{"seat" "kind"}
                                          (some-> (get-in sub [:data :managed_by]) name)))
-                         (members/seat-id (str (get-in sub [:data :owner])))
+                         (owner-seat eng sub)
                          (owner-grant eng sub)
                          (or (webhooks/walk-receiver? sub)
                              (owner-holds-fire? eng sub
@@ -420,6 +461,7 @@
         (try
           (inv/invoke! eng :subscription (str (:id sub)) :resume nil
                        {:principal webhooks/deliverer-actor})
+          (rebind! eng sub)
           (catch Exception x
             (warn! "could not resume subscription " (:id sub) ": "
                    (ex-message x))))))))
