@@ -767,11 +767,15 @@ jobs:
   # every test10 shard after Postgres setup. scripts/load-check.sh picks
   # the namespaces (all of them when deps or the checker change, or when
   # there is no base to diff) and starts the JVM through jvm-retry.sh.
+  # It runs on the self-hosted runner, which runs only this repository's
+  # own work: a fork's pull request never reaches it, and `gate` reads
+  # that skip as on purpose.
   load:
     needs: changes
     if: >-
       needs.changes.outputs.code == 'true' && needs.changes.outputs.waymark10 == 'true' &&
-      (inputs.lane || 'engine') == 'engine'
+      (inputs.lane || 'engine') == 'engine' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, waymark]
     timeout-minutes: 10
     steps:
@@ -2831,6 +2835,7 @@ jobs:
           ORG_LAW: ${{ needs.org-law.result }}
           ORG_FINDINGS: ${{ needs.org-findings.result }}
           LANE: ${{ inputs.lane }}
+          OWN_BRANCH: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           set -euo pipefail
           echo "changes=$CHANGES code=${CODE:-} quick=$QUICK load=$LOAD test-factory=$TEST_FACTORY test-factory10=$TEST_FACTORY10 test10=$TEST10 test-queue=$TEST_QUEUE"
@@ -2902,8 +2907,12 @@ jobs:
           # factorykit/ pull request must run that namespace.
           test10_sel=${RUN_WAYMARK10:-}
           if [ -n "${FOCUS_WAYMARK10:-}" ]; then test10_sel=true; fi
+          # load runs on the self-hosted runner, never for a fork's pull
+          # request: there its skip is on purpose.
+          load_sel=
+          if [ "${OWN_BRANCH:-}" = true ]; then load_sel=${RUN_WAYMARK10:-}; fi
           for job in "quick $QUICK $quick_sel" \
-                     "load $LOAD ${RUN_WAYMARK10:-}" \
+                     "load $LOAD $load_sel" \
                      "test-factory $TEST_FACTORY ${RUN_FACTORY10:-}" \
                      "test-factory10 $TEST_FACTORY10 ${RUN_FACTORY10:-}" \
                      "test10 $TEST10 $test10_sel" \
