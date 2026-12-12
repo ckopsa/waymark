@@ -370,7 +370,7 @@
    "members" "roles" "grants" "approval_requests" "attachments"
    "subscriptions" "jobs" "invitations" "walkthroughs"
    "waymark10_transitions" "waymark10_idempotency" "waymark10_cursors"
-   "waymark10_drafts"])
+   "waymark10_drafts" "postings" "leases"])
 
 (def ^:dynamic *eng* nil)
 (def ^:dynamic *fire* nil)
