@@ -381,11 +381,12 @@
            (offers change (assoc a-pull-request :state :stuck) the-person))
         "a stuck change is the house asking a person to look at it, and
          one with a pull request goes back under review (ticket 6bdaf6fe)")
-    (is (= #{:unstick}
+    (is (= #{:unstick :close_without_pr}
            (offers change (-> a-pull-request (update :data dissoc :number)
                                       (assoc :state :stuck))
                    the-person))
-        "one with no pull request yet goes back to open for its next round")
+        "one with no pull request yet goes back to open for its next round,
+         or a person closes it, since no pull request will ever close it")
     (is (empty? (offers change (assoc a-pull-request :state :stuck)
                         the-classifier))
         "and the model that stalled it may not put itself back to work"))
