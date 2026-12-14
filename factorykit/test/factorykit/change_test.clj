@@ -196,6 +196,44 @@
     (is (= {:number 7 :rounds 3}
            (:data (kit/reopened {:data {:number 7 :rounds 3}}))))))
 
+(defn- judged
+  "Each of `close_without_pr`'s guards' verdicts on `row` for a caller
+  of `type`, in the door's order."
+  [state data type]
+  (let [row {:id "c" :state state :data data}
+        ctx {:principal {:type type :id "p"}}]
+    (mapv (fn [g] [(:name g) (:verdict ((:check g) row {:why "done"} ctx))])
+          (get-in kit/core [:actions :close_without_pr :guards]))))
+
+(deftest a-person-closes-a-stuck-change-with-no-pull-request
+  (testing "a person passes every guard on stuck, as on open"
+    (doseq [state [:stuck :open]]
+      (is (= [[:no-pull-request-to-close :allow]
+              [:the-engine-closes-a-stopped-change :allow]
+              [:only-a-person-closes-a-change :allow]]
+             (judged state {} :person))
+          (name state))))
+  (testing "a seat's call on stuck reaches the hold, as from open"
+    (is (true? (:hold kit/only-a-person-closes-a-change)))
+    (doseq [state [:stuck :open]]
+      (is (= [[:no-pull-request-to-close :allow]
+              [:the-engine-closes-a-stopped-change :allow]
+              [:only-a-person-closes-a-change :deny]]
+             (judged state {} :agent))
+          (name state))))
+  (testing "a stuck change with a pull request still ends at GitHub"
+    (is (= [:no-pull-request-to-close :deny]
+           (first (judged :stuck {:number 7} :person)))))
+  (testing "failing stays the engine's alone"
+    (doseq [type [:person :agent]]
+      (is (= [:the-engine-closes-a-stopped-change :deny]
+             (second (judged :failing {} type)))
+          (name type)))
+    (is (= [[:no-pull-request-to-close :allow]
+            [:the-engine-closes-a-stopped-change :allow]
+            [:only-a-person-closes-a-change :allow]]
+           (judged :failing {} :system)))))
+
 (deftest the-sweep-closes-through-close-without-pr-and-moves-nothing-else
   (let [walked (atom [])
         told (atom [])
