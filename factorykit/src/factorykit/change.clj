@@ -169,10 +169,13 @@
    :hide true
    :explain "A failing change and a stuck one are ended by the engine's sweep when their work is over. A person puts a stuck change back to work, and closes one that is open or submitted."}
   [row _inp ctx]
-  ;; `close_without_pr` leaves `failing` and `stuck` for `sweep!` and
-  ;; for no other hand: a stuck change is the house asking a person to
-  ;; look at it, and the doors it offers that person stay the way back.
-  (if (and (contains? #{:failing :stuck} (some-> (:state row) name keyword))
+  ;; `close_without_pr` leaves `failing` for `sweep!` and for no other
+  ;; hand: a seat is still working it. A stuck change is the house
+  ;; asking a person to look at it, and letting it go is one answer
+  ;; (ticket 2361c759): a person closes it, and a seat's call is held
+  ;; for the person's tap by `only-a-person-closes-a-change`, as from
+  ;; open. A stuck change with a pull request still ends at GitHub.
+  (if (and (= :failing (some-> (:state row) name keyword))
            (not= :system (:type (:principal ctx))))
     (t/deny)
     (t/allow)))
