@@ -9,6 +9,7 @@
             [waymark10.server.held-calls :as held]
             [waymark10.server.invoke :as inv]
             [waymark10.server.mcp :as mcp]
+            [waymark10.server.mcp.surface :as surface]
             [waymark10.server.oidc :as oidc]
             [waymark10.server.seats :as seats]
             [waymark10.server.store :as store]
@@ -259,9 +260,65 @@
     (is (= (assoc named :app_ui false :app_tools false)
            (stamps colton {}))
         "a session without the extension")
-    (is (= (assoc named :app_ui true :app_tools false)
+    (is (= (assoc named :app_ui true :app_tools true)
            (stamps (delegate "other" "colton") ui-capability))
-        "a declared session on an unlisted delegate client")))
+        "a declared session on an unlisted client: the sat seat's person counts")
+    (is (= (assoc named :app_ui false :app_tools false)
+           (stamps (delegate "other" "colton") {}))
+        "an undeclared session on an unlisted client")))
+
+(deftest a-sat-seats-session-that-declared-it-gets-the-page-and-the-tools
+  (let [app-names ["waymark_show" "waymark_app_read" "waymark_app_act"]
+        local (delegate "other" "colton")
+        names-of (fn [h as] (set (map :name (tools-of h as))))]
+    (testing "a seat key on an unlisted client, app_ui true: the tools and the page"
+      (let [{:keys [h] :as w} (world)
+            {:keys [as]} (seat-sat! w local ui-capability)
+            listed (names-of h as)]
+        (is (every? listed app-names) (pr-str listed))
+        (is (= [mcp/app-resource-uri]
+               (mapv :uri (get-in (json (rpc h as "resources/list" nil))
+                                  [:result :resources]))))
+        (is (= "text/html;profile=mcp-app"
+               (get-in (json (rpc h as "resources/read" {:uri mcp/app-resource-uri}))
+                       [:result :contents 0 :mimeType])))))
+    (testing "app_ui false: no app tool, no page"
+      (let [{:keys [h] :as w} (world)
+            {:keys [as]} (seat-sat! w local {})]
+        (is (not-any? (names-of h as) app-names))
+        (is (= -32601 (get-in (json (rpc h as "resources/list" nil)) [:error :code])))))
+    (testing "the signing key is still asked for"
+      (let [{:keys [h] :as w} (world {:app-ticket-secret nil})
+            {:keys [as]} (seat-sat! w local ui-capability)]
+        (is (not-any? (names-of h as) app-names))))
+    (testing "a seat with no owning person: no app tools"
+      (let [{:keys [eng]} (world)
+            sitter {:id "seat:x" :type :agent}
+            bearer {:id "other:colton" :type :agent}]
+        (is (false? (surface/app-session? eng {:app-ui true :bearer bearer
+                                               :principal sitter})))
+        (is (false? (surface/app-session? eng {:app-ui true :bearer bearer
+                                               :principal sitter :sat-for ""})))
+        (is (true? (surface/app-session? eng {:app-ui true :bearer bearer
+                                              :principal sitter :sat-for "colton"}))
+            "the same session, with a person behind the sitter")))))
+
+(deftest a-sat-seats-page-taps-as-the-person-and-the-model-cannot
+  (let [{:keys [eng h] :as w} (world)
+        {:keys [as sitter]} (seat-sat! w (delegate "other" "colton") ui-capability)
+        id (hold! eng sitter "colton")
+        own (tool h as "waymark_invoke" {:kind "held_call" :id id :action "allow"})]
+    (is (true? (:isError own)) "the model's own tools/call allow is refused")
+    (is (= [] (taps eng id)))
+    (testing "a ticket this engine did not sign is refused"
+      (let [r (act! h as id "allow" "not.a-ticket")]
+        (is (true? (:isError r)))
+        (is (= [] (taps eng id)))))
+    (let [r (act! h as id "allow" (ticket-of h as id))
+          [tap & more] (taps eng id)]
+      (is (false? (:isError r)) (text-of r))
+      (is (= [:allow nil] [(:action tap) more]))
+      (is (= "colton" (get-in tap [:actor :id])) "the tap is the person's"))))
 
 (deftest the-read-says-the-call-in-words-and-links-the-row
   (let [{:keys [eng h] :as w} (world {:app-url "https://work.example/"})

@@ -498,34 +498,48 @@
      :client-version (some-> (get-in params [:clientInfo :version]) str)
      :client-caps (sessions/caps-shape (:capabilities params))}))
 
+(defn app-person
+  "The person the app tools act as on this session, or nil. Either the
+  person its BEARER acts for, when the bearer is a delegate of a client
+  the owner listed in :app-clients; or, on a session bound to a sat
+  seat, the person its sitter acts for (`:sat-for`, ticket 7ad0416a):
+  the member who sat it, whatever bearer carried the sit. The tap stays
+  that person's: the page's door runs under `person-session` and meets
+  the person walls a feed tap meets."
+  [eng session]
+  (let [oidc (:oidc eng)
+        bearer (:bearer session)
+        person (some-> (:acts-for bearer) str not-empty)]
+    (or (when (and person
+                   (some #(and (contains? (:delegate-clients oidc) %)
+                               (= (str (:id bearer)) (oidc/delegate-id % person)))
+                         (:app-clients oidc)))
+          person)
+        (some-> (:sat-for session) str not-empty))))
+
 (defn app-session?
   "Does this session get the app tools? Its client declared the
-  extension, its BEARER is a delegate of a client the owner listed in
-  :app-clients, and the ticket's signing key is set.
+  extension, `app-person` names somebody — a listed delegate client's
+  bearer, or a sat seat's sitter — and the ticket's signing key is set.
 
   A session whose recorded clientInfo NAME is on :app-undeclared-clients
   (WAYMARK10_MCP_APP_UNDECLARED_CLIENTS) is taken as having declared the
   extension: Claude Code draws pages and declares nothing. The trade:
   clientInfo is self-reported, so that list is the owner trusting a host
   by its name, behind the connector login. It stands in for the
-  declaration and for nothing else; the delegate client and the signing
-  key are still asked for. It is an experiment (docs/spec-mcp-apps.md,
+  declaration and for nothing else; the person and the signing key are
+  still asked for. It is an experiment (docs/spec-mcp-apps.md,
   section 1): the owner empties the list when the model sees an app-only
   tool or a ticket."
   [eng session]
   (let [oidc (:oidc eng)
-        bearer (:bearer session)
-        person (some-> (:acts-for bearer) str not-empty)
         client-name (some-> (:client-name session) str not-empty)]
     (boolean
      (and (or (:app-ui session)
               (and client-name
                    (some #(= client-name (str %)) (:app-undeclared-clients oidc))))
-          person
           (not (str/blank? (str (:app-ticket-secret oidc))))
-          (some #(and (contains? (:delegate-clients oidc) %)
-                      (= (str (:id bearer)) (oidc/delegate-id % person)))
-                (:app-clients oidc))))))
+          (app-person eng session)))))
 
 (def ^:private row-ref-schema
   {:kind {:type "string"} :id {:type "string"}})
@@ -906,12 +920,12 @@
            (catch Exception _ nil)))))
 
 (defn- person-session
-  "The session the app tools run as: the PERSON the bearer acts for,
+  "The session the app tools run as: the PERSON `app-person` names,
   resolved by the identity boundary's own gate, under what a human
   presenting no grant wears. No seat binding or sitting rides it."
   [eng session]
   (let [person (members/gate! eng (t/principal
-                                   {:id (str (:acts-for (:bearer session)))
+                                   {:id (str (app-person eng session))
                                     :type :human :roles #{}}))]
     {:principal person :visibility (grants/unscoped-visibility eng person)}))
 
@@ -1088,7 +1102,7 @@
                 :doors (mapv door doors)
                 :ticket (sign-ticket
                          eng {:session (sessions/id-hash (:mcp-session-id session))
-                              :person (str (:acts-for (:bearer session)))
+                              :person (str (app-person eng session))
                               :kind (name (:kind rdef))
                               :id (str id)
                               :version (get-in resp [:headers "ETag"])
@@ -1115,7 +1129,7 @@
         ^Instant now ((:now-fn eng))
         _ (when-not (and claims
                          (= (:session claims) (sessions/id-hash (:mcp-session-id session)))
-                         (= (:person claims) (str (:acts-for (:bearer session))))
+                         (= (:person claims) (str (app-person eng session)))
                          (= [(:kind claims) (:id claims)] [(name (:kind rdef)) (str id)])
                          (>= (long (:expires claims)) (.getEpochSecond now))
                          (some #{(str action)} (:doors claims)))
