@@ -1485,7 +1485,12 @@
                                      {:client-name (:client-name session)
                                       :client-version (:client-version session)
                                       :app-ui (:app-ui session)
-                                      :app-tools (app-session? eng session)}))
+                                      ;; … as the bound session will judge it:
+                                      ;; a sat seat's person counts (ticket 7ad0416a)
+                                      :app-tools (app-session?
+                                                  eng (cond-> session
+                                                        (or taken (not held-by))
+                                                        (assoc :sat-for person)))}))
             ;; g'' · the transcript's key (docs/spec-transcript.md R-4):
             ;; born with the first sit, a fresh key at each sit after,
             ;; and nil when the seat keeps no transcript of this

@@ -288,6 +288,11 @@
                     ;; …and the principal the BEARER resolved: the app tools
                     ;; read the person from it (docs/spec-mcp-apps.md § 2)
                     true (assoc :bearer principal)
+                    ;; …and, on a session bound to a sat seat, the person
+                    ;; its sitter acts for: the app tools' other person
+                    ;; (ticket 7ad0416a)
+                    (get-in entry [:bound :sitter :acts-for])
+                    (assoc :sat-for (str (get-in entry [:bound :sitter :acts-for])))
                     (:app-ui entry) (assoc :app-ui true)
                     ;; …and the clientInfo it named, which the sit copies
                     ;; onto the sitting (ticket b9f90987) and `app-session?`
