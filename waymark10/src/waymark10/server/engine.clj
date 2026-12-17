@@ -306,6 +306,15 @@
                                       (not-empty (System/getenv "WAYMARK10_SOLO_OWNER"))
                                       (claim/read-owner
                                        (claim/keys-dir opts #(System/getenv ^String %)))))
+                    ;; the MCP Apps settings of an engine with no
+                    ;; :oidc (docs/spec-mcp-apps.md section 1): the
+                    ;; :mcp-apps option, else oidc/apps-from-env. A
+                    ;; dev-header delegate is an app session by them
+                    ;; without the engine turning on token checks;
+                    ;; beside :oidc, its own four keys say it
+                    :mcp-apps (when-not (:oidc opts)
+                                (or (not-empty (:mcp-apps opts))
+                                    (oidc/apps-from-env)))
                     ;; when this engine ends: the :expires-at option, else
                     ;; WAYMARK_ENGINE_EXPIRES_AT, read once at boot. Only
                     ;; a demo clone carries one (docs/spec-demo-clones.md

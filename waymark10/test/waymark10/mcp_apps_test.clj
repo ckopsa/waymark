@@ -198,6 +198,72 @@
     (is (not (contains? (oidc/from-env env) :app-undeclared-clients))
         "empty by default")))
 
+;; ── a header-auth engine: no issuer, the dev headers, the same tools ──
+
+(def ^:private header-apps
+  {:delegate-clients {"claude-code-local" "Claude Code"}
+   :app-clients ["claude-code-local"]
+   :app-undeclared-clients ["claude-code"]
+   :app-ticket-secret "a-ticket-secret-for-the-test"})
+
+(def ^:private local-colton (delegate "claude-code-local" "colton"))
+
+(defn- header-world
+  "An engine with NO :oidc, every caller signing with the dev headers,
+  and `apps` as its :mcp-apps, as apps-from-env reads them."
+  [apps]
+  {:h (engine/handler (engine/engine {:storage (memory/storage)
+                                      :resources [fx/meal]
+                                      :mcp-apps apps}))})
+
+(deftest apps-from-env-reads-the-four-without-an-issuer
+  (let [env {"WAYMARK10_OIDC_DELEGATE_CLIENTS" "claude-code-local=Claude Code"
+             "WAYMARK10_MCP_APP_CLIENTS" "claude-code-local"
+             "WAYMARK10_MCP_APP_UNDECLARED_CLIENTS" "claude-code"
+             "WAYMARK10_MCP_APP_TICKET_SECRET" "a-ticket-secret-for-the-test"}]
+    (is (= header-apps (oidc/apps-from-env env)))
+    (is (nil? (oidc/from-env env)) "no issuer: still no token checks")
+    (is (nil? (oidc/apps-from-env {})) "no app client listed: nothing")
+    (is (not (contains? (oidc/apps-from-env (dissoc env "WAYMARK10_MCP_APP_TICKET_SECRET"))
+                        :app-ticket-secret)))
+    (is (= header-apps
+           (select-keys (oidc/from-env (assoc env "WAYMARK10_OIDC_ISSUER"
+                                              "https://idp.test/realms/home"))
+                        (keys header-apps)))
+        "an issuer engine reads the same four")))
+
+(deftest a-header-auth-engine-turns-on-the-app-tools
+  (let [with-apps (into the-fixed ["waymark_show" "waymark_app_read" "waymark_app_act"])]
+    (testing "no issuer, the settings set: claude-code acting for colton is an app session"
+      (let [{:keys [h]} (header-world header-apps)
+            as (initialize! h local-colton {} "claude-code")
+            listed (tools-of h as)
+            ui-of (fn [n] (some #(when (= n (:name %)) (get-in % [:_meta :ui])) listed))]
+        (is (= with-apps (mapv :name listed)))
+        (is (= {:resourceUri "ui://waymark/row"} (ui-of "waymark_show")))
+        (doseq [n ["waymark_app_read" "waymark_app_act"]]
+          (is (= ["app"] (:visibility (ui-of n))) n))
+        (testing "what it lists is what an OIDC engine lists"
+          (let [{oh :h} (world {:delegate-clients {"claude-code-local" "Claude Code"}
+                                :app-clients ["claude-code-local"]
+                                :app-undeclared-clients ["claude-code"]})]
+            (is (= listed (tools-of oh (initialize! oh local-colton {} "claude-code"))))))))
+    (testing "without the secret it is not"
+      (let [{:keys [h]} (header-world (dissoc header-apps :app-ticket-secret))]
+        (is (= the-fixed (mapv :name (tools-of h (initialize! h local-colton {} "claude-code")))))))
+    (testing "an unlisted delegate client is not"
+      (let [{:keys [h]} (header-world header-apps)]
+        (is (= the-fixed (mapv :name (tools-of h (initialize! h (delegate "other" "colton")
+                                                              {} "claude-code")))))))
+    (testing "an issuer-configured engine keeps its :oidc and takes no :mcp-apps"
+      (is (nil? (:mcp-apps (engine/engine
+                            {:storage (memory/storage)
+                             :resources [fx/meal]
+                             :oidc {:issuer "https://idp.test/realms/home"
+                                    :audience "apps-test"
+                                    :jwks-uri "https://idp.test/certs"}
+                             :mcp-apps header-apps})))))))
+
 (deftest the-persons-tap-moves-the-seats-held-call
   (let [{:keys [eng h] :as w} (world)
         {:keys [as sitter sitting]} (seat-sat! w)

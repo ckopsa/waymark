@@ -498,6 +498,13 @@
      :client-version (some-> (get-in params [:clientInfo :version]) str)
      :client-caps (sessions/caps-shape (:capabilities params))}))
 
+(defn- app-config
+  "Where this engine's MCP Apps settings live: its :oidc config, else
+  the :mcp-apps an issuer-less engine read at boot
+  (oidc/apps-from-env). Both carry the same four keys."
+  [eng]
+  (or (:oidc eng) (:mcp-apps eng)))
+
 (defn app-session?
   "Does this session get the app tools? Its client declared the
   extension, its BEARER is a delegate of a client the owner listed in
@@ -513,7 +520,7 @@
   section 1): the owner empties the list when the model sees an app-only
   tool or a ticket."
   [eng session]
-  (let [oidc (:oidc eng)
+  (let [oidc (app-config eng)
         bearer (:bearer session)
         person (some-> (:acts-for bearer) str not-empty)
         client-name (some-> (:client-name session) str not-empty)]
@@ -893,14 +900,14 @@
   (let [body (.encodeToString
               (.withoutPadding (Base64/getUrlEncoder))
               (.getBytes ^String (wire/write-json claims) StandardCharsets/UTF_8))]
-    (str body "." (hmac (:app-ticket-secret (:oidc eng)) body))))
+    (str body "." (hmac (:app-ticket-secret (app-config eng)) body))))
 
 (defn- read-ticket
   "The claims of a ticket this engine signed, or nil."
   [eng ticket]
   (let [[body sig] (str/split (str ticket) #"\." 2)]
     (when (and (seq body) (seq sig)
-               (keys/equal? (hmac (:app-ticket-secret (:oidc eng)) body) sig))
+               (keys/equal? (hmac (:app-ticket-secret (app-config eng)) body) sig))
       (try (wire/read-json (String. (.decode (Base64/getUrlDecoder) ^String body)
                                     StandardCharsets/UTF_8))
            (catch Exception _ nil)))))
