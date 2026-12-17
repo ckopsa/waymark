@@ -143,6 +143,22 @@ its tool list, and `waymark_show`'s text content must carry no ticket.
 If either shows, the owner empties the list. A client on neither list
 is listed as before.
 
+**An engine with no issuer.** A header-auth engine (no
+`WAYMARK10_OIDC_ISSUER`, every seat signing with
+`x-waymark-principal` / `x-waymark-acts-for`) reads the same four
+settings, `WAYMARK10_OIDC_DELEGATE_CLIENTS`,
+`WAYMARK10_MCP_APP_CLIENTS`, `WAYMARK10_MCP_APP_UNDECLARED_CLIENTS` and
+`WAYMARK10_MCP_APP_TICKET_SECRET`, at boot into `:mcp-apps`
+(`oidc/apps-from-env`) without turning on token checks; nothing is read
+unless an app client is listed, and a listed one with no secret warns
+as on an OIDC engine. The gate is unchanged: a dev-header delegate,
+principal `<client>:<person>` acting for `<person>`, with `<client>` in
+both lists, passes exactly as an OIDC delegate does, and what it lists
+and how app-only tools are marked is identical. The trade is the
+header engine's own: whoever reaches it may sign as any client, so the
+list trusts the network the engine sits on. An engine with `:oidc`
+reads these from its `:oidc` config and ignores `:mcp-apps`.
+
 **The per-render ticket, and what it is not.** `waymark_app_read`
 answers a ticket beside the row. `waymark_app_act` requires it. The
 ticket is a signed statement of `{session, person, kind, id, version,

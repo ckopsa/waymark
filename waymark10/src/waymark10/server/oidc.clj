@@ -186,6 +186,28 @@
                      :mayor? (contains? words "mayor")}))))
         (remove str/blank? (map str/trim (str/split (str s) #";")))))
 
+(defn- app-settings
+  "The MCP Apps settings off `env` — :delegate-clients, :app-clients,
+  :app-undeclared-clients and :app-ticket-secret — each present only
+  when its variable is set. from-env and apps-from-env both read them
+  here, so an issuer-less engine reads them as an OIDC one does."
+  [env]
+  (let [delegates (parse-delegates (env "WAYMARK10_OIDC_DELEGATE_CLIENTS"))
+        app-clients (parse-list (env "WAYMARK10_MCP_APP_CLIENTS"))
+        undeclared (parse-list (env "WAYMARK10_MCP_APP_UNDECLARED_CLIENTS"))
+        ticket-secret (some-> (env "WAYMARK10_MCP_APP_TICKET_SECRET")
+                              str str/trim not-empty)]
+    (cond-> {}
+      (seq delegates) (assoc :delegate-clients delegates)
+      (seq app-clients) (assoc :app-clients app-clients)
+      (seq undeclared) (assoc :app-undeclared-clients undeclared)
+      ticket-secret (assoc :app-ticket-secret ticket-secret))))
+
+(defn- warn-no-ticket-secret! []
+  (binding [*out* *err*]
+    (println "waymark10 mcp apps: WAYMARK10_MCP_APP_TICKET_SECRET is not"
+             "set, so the app tools are listed for nobody.")))
+
 (defn from-env
   "The :oidc engine opts off the process environment — nil when no
   WAYMARK10_OIDC_ISSUER rides it, so an app writes
@@ -270,29 +292,22 @@
   ([env]
    (when-some [issuer (env "WAYMARK10_OIDC_ISSUER")]
      (let [client-id (env "WAYMARK10_OIDC_CLIENT_ID")
-           delegates (parse-delegates (env "WAYMARK10_OIDC_DELEGATE_CLIENTS"))
+           apps (app-settings env)
            scopes (parse-list (env "WAYMARK10_OIDC_RESOURCE_SCOPES"))
            redirects (parse-list (env "WAYMARK10_OIDC_CONNECTOR_REDIRECT_URIS"))
            confidential? (= "1" (some-> (env "WAYMARK10_OIDC_CONNECTOR_CLIENT_SECRET_REQUIRED")
                                         str str/trim))
-           connectors (parse-connector-clients (env "WAYMARK10_OIDC_CONNECTOR_CLIENTS"))
-           app-clients (parse-list (env "WAYMARK10_MCP_APP_CLIENTS"))
-           undeclared (parse-list (env "WAYMARK10_MCP_APP_UNDECLARED_CLIENTS"))
-           ticket-secret (some-> (env "WAYMARK10_MCP_APP_TICKET_SECRET")
-                                 str str/trim not-empty)]
-       (when-not ticket-secret
-         (binding [*out* *err*]
-           (println "waymark10 mcp apps: WAYMARK10_MCP_APP_TICKET_SECRET is not"
-                    "set, so the app tools are listed for nobody.")))
-       (cond-> {:issuer issuer
-                :audience (or (env "WAYMARK10_OIDC_AUDIENCE") client-id)
-                :jwks-uri (or (env "WAYMARK10_OIDC_JWKS_URI")
-                              (str issuer "/protocol/openid-connect/certs"))
-                :roles-claim [:realm_access :roles]}
+           connectors (parse-connector-clients (env "WAYMARK10_OIDC_CONNECTOR_CLIENTS"))]
+       (when-not (:app-ticket-secret apps)
+         (warn-no-ticket-secret!))
+       (cond-> (merge {:issuer issuer
+                       :audience (or (env "WAYMARK10_OIDC_AUDIENCE") client-id)
+                       :jwks-uri (or (env "WAYMARK10_OIDC_JWKS_URI")
+                                     (str issuer "/protocol/openid-connect/certs"))
+                       :roles-claim [:realm_access :roles]}
+                      apps)
          (env "WAYMARK10_OIDC_APP_URL")
          (assoc :app-url (env "WAYMARK10_OIDC_APP_URL"))
-         (seq delegates)
-         (assoc :delegate-clients delegates)
          (seq scopes)
          (assoc :resource-scopes scopes)
          (seq redirects)
@@ -301,12 +316,6 @@
          (assoc :connector-confidential? true)
          (seq connectors)
          (assoc :connector-clients connectors)
-         (seq app-clients)
-         (assoc :app-clients app-clients)
-         (seq undeclared)
-         (assoc :app-undeclared-clients undeclared)
-         ticket-secret
-         (assoc :app-ticket-secret ticket-secret)
          client-id
          (assoc :rp
                 (cond-> {:client-id client-id
@@ -322,6 +331,24 @@
                   (env "WAYMARK10_OIDC_SESSION_TTL_S")
                   (assoc :session-ttl-s
                          (parse-long (env "WAYMARK10_OIDC_SESSION_TTL_S"))))))))))
+
+(defn apps-from-env
+  "The MCP Apps settings of an engine WITHOUT an issuer, off the
+  process environment: the same four variables from-env reads
+  (WAYMARK10_OIDC_DELEGATE_CLIENTS, WAYMARK10_MCP_APP_CLIENTS,
+  WAYMARK10_MCP_APP_UNDECLARED_CLIENTS, WAYMARK10_MCP_APP_TICKET_SECRET),
+  read without turning on token checks, so a dev-header delegate
+  passes app-session? exactly as an OIDC one does
+  (docs/spec-mcp-apps.md section 1). nil when no app client is listed;
+  listed with no ticket secret, it warns as from-env does. The engine
+  reads it at boot when it has no :oidc."
+  ([] (apps-from-env #(System/getenv ^String %)))
+  ([env]
+   (let [apps (app-settings env)]
+     (when (seq (:app-clients apps))
+       (when-not (:app-ticket-secret apps)
+         (warn-no-ticket-secret!))
+       apps))))
 
 (defn client-credentials-fn
   "The engine's own outbound credential: a zero-arg token source over
