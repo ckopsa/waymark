@@ -44,6 +44,38 @@
            (op/within-the-person? (update-in row [:data :serve_scope] #(filterv (complement power-entry?) %))
                                   :serve_scope person ctx))))
 
+(defn- same-scope? [a b]
+  (let [norm (fn [s] (set (map (fn [{k :kind ds :actions}] [(some-> k name) (set (map name ds))]) s)))]
+    (= (norm a) (norm b))))
+
+(defn owner-allows?
+  "Is this `person`'s restate of peer `row` the owner's, to exactly what
+  the other engine asked (the Allow of its held ask, or the owner's own
+  restate) (R-1.18d)?"
+  [row person]
+  (let [d (:data row)]
+    (boolean (and (true? (:serve d))
+                  (seq (:asked_scope d))
+                  (same-scope? (:serve_scope d) (:asked_scope d))
+                  (some? person)
+                  (= (str person) (some-> (:owner d) str))))))
+
+(defn live-kept
+  "A live row its owner's Allow widened stays live (R-1.18d): when the
+  asked scope could not be re-approved within `person`'s bound, the row
+  keeps the serve scope and the grant it wore, so its poll and its
+  publication go on, and the ask reads waiting."
+  [before row person]
+  (if (and (= "live" (some-> (:state before) name))
+           (= "proposed" (some-> (:state row) name))
+           (owner-allows? row person))
+    (-> (update row :data assoc
+                :serve (get-in before [:data :serve])
+                :serve_scope (get-in before [:data :serve_scope])
+                :widened_by nil)
+        (assoc :state :live))
+    row))
+
 (defn- power-known?
   "Is `k` a power token of this engine, as the guard's ctx `:find` reads
   it: a non-retired server's power, or an active capability row?"
