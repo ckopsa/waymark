@@ -2037,7 +2037,7 @@
                  views))
     rmap))
 
-(def ^:private own-surface-keys #{:by :actions :all :grantable :delegates :seats})
+(def ^:private own-surface-keys #{:by :actions :all :grantable :delegates :seats :mayor})
 
 (defn- normalize-own-surface
   "The own-surface declaration, canonicalized (spec-decision-kind seam
@@ -2087,7 +2087,12 @@
   reach the rows the seat owns: a branch names the sitter when it names
   `seat:<id>` for the seat its grant cites, so a connector sitting as a
   seat reads the memory the seat's other sitters left. It ends with
-  the grant. Kept only when true, like :delegates."
+  the grant. Kept only when true, like :delegates.
+
+  :mayor true lets a person's MAYOR — an agent acting for the person and
+  sitting in the active seat named `mayor` that person owns — reach the
+  rows its person owns (ticket 7a544339). Unlike :delegates, no other
+  delegate of the person does. Kept only when true, like :delegates."
   [rmap]
   (if-some [os (:own-surface rmap)]
     (let [kind (:kind rmap)]
@@ -2103,6 +2108,8 @@
         (sugar-err kind ":own-surface" ":delegates is true or false"))
       (when-not (boolean? (:seats os false))
         (sugar-err kind ":own-surface" ":seats is true or false"))
+      (when-not (boolean? (:mayor os false))
+        (sugar-err kind ":own-surface" ":mayor is true or false"))
       (when-not (or (:by os) (:all os))
         (sugar-err kind ":own-surface"
                    (str "names neither :by (whose id the row carries) nor "
@@ -2120,7 +2127,8 @@
                         :actions (into #{} (map name) (:actions os))}
                  (false? (:grantable os)) (assoc :grantable false)
                  (true? (:delegates os)) (assoc :delegates true)
-                 (true? (:seats os)) (assoc :seats true)))))
+                 (true? (:seats os)) (assoc :seats true)
+                 (true? (:mayor os)) (assoc :mayor true)))))
     rmap))
 
 (defn- normalize-creates
