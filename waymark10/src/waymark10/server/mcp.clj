@@ -1686,7 +1686,8 @@
    "waymark_resolve" resolve-rows
    "waymark_in_flight" in-flight-read
    "waymark_held" mcp-act/held-read
-   "waymark_inbox" mcp-served/inbox-read})
+   "waymark_inbox" mcp-served/inbox-read
+   "waymark_checkpoint" mcp-served/checkpoint-write})
 
 ;; the power answer's shape, its byte counts and its refusal test live
 ;; in mcp.gate (ticket 5ef47ef7)
@@ -1935,6 +1936,7 @@
              (record-call! eng session served (:arguments params) out)
              (count-refused! eng session (:name params) out)
              (mcp-served/count-rejected! eng session (:name params) out)
-             (rpc-result id (mcp-served/with-inbox-hint eng session out)))))
+             (rpc-result id (->> (mcp-served/with-inbox-hint eng session out)
+                                 (mcp-served/with-checkpoint-hint eng session))))))
        (rpc-error id method-not-found
                   (str "Method not found: " method))))))

@@ -465,6 +465,8 @@
    "waymark_held"
    ;; the seat's inbox read (ticket 2a2efae1)
    "waymark_inbox"
+   ;; the sitter's checkpoint (ticket e52f6cd8)
+   "waymark_checkpoint"
    ;; the eighth (spec-seat.md R-12.14): the keyed sitter session's
    ;; door, present for every caller and called only by a session that
    ;; was handed a key

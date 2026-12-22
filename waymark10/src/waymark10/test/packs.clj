@@ -107,6 +107,7 @@
             [waymark10.server.seams :as seams]
             [waymark10.server.store :as store]
             [waymark10.test.conformance :as conf]
+            [waymark10.test.mcp-tools :refer [mcp-tool-names]]
             [waymark10.wire :as wire]))
 
 (set! *warn-on-reflection* true)
@@ -1520,26 +1521,7 @@
 ;; these obligations hold on an engine with no application kinds at all
 ;; — which is exactly the engine an integrator assembles first.
 
-(def ^:private mcp-tool-names
-  #{"waymark_discover" "waymark_schema" "waymark_query"
-    "waymark_get" "waymark_invoke" "waymark_history"
-    ;; the seventh fixed tool (waymark-pywy.3): generic, still no
-    ;; route of its own
-    "waymark_resolve"
-    ;; the in-flight and held reads (tickets 524a4705, 14cbd2f4)
-    "waymark_in_flight" "waymark_held" "waymark_inbox"
-    ;; the eighth fixed tool (spec-seat.md R-12.14): how ONE session of
-    ;; a person's connector becomes a seat's sitter, by the key in its
-    ;; instructions — fixed for every caller, because a list that only
-    ;; showed it to a keyed session would leak which seats exist
-    "waymark_sit"
-    ;; the two power tools (waymark-912p): the Gate door's MCP
-    ;; surface, fixed for every caller — what a grant admits is read
-    ;; through waymark_powers, never appended to this list
-    "waymark_powers" "waymark_power"
-    ;; the pursuit tool (GRAIL 3/3): a goal reached through ordinary
-    ;; invokes under the caller's own grant — fixed for every caller
-    "waymark_pursue"})
+;; the fixed tool names live in waymark10.test.mcp-tools
 
 (defn- mcp-rpc
   "One JSON-RPC message at the MCP door, as whichever principal the

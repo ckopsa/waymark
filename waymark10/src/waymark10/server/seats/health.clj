@@ -1455,3 +1455,54 @@
                                               (str (java.time.Instant/now))))
                                      nil)
                  line)))))))))
+
+;; ── checkpoints (ticket e52f6cd8) ───────────────────────────────────
+
+(def uncounted-tools
+  "The calls that do not count toward a checkpoint: the sit, the
+  checkpoint itself, and a call that only polls for a result."
+  #{:waymark_sit :waymark_checkpoint :bench__status})
+
+(defn counted-calls
+  "The calls a sitting's `served` counts toward a checkpoint."
+  [data]
+  (reduce-kv (fn [n k line]
+               (if (contains? uncounted-tools (keyword k))
+                 n
+                 (+ n (long (or (:calls line) 0)))))
+             0 (or (:served data) {})))
+
+(defn checkpoint-due?
+  "Has this sitting made `every` counted calls since its last
+  checkpoint, or since the sit when it has none? A nil or zero `every`
+  is off."
+  [data every]
+  (let [every (long (or every 0))]
+    (and (pos? every)
+         (<= every (- (counted-calls data)
+                      (long (or (:counted (peek (vec (:checkpoints data)))) 0)))))))
+
+(defn add-checkpoint!
+  "Append one checkpoint to an open sitting's `checkpoints`: `doing`,
+  and `found` and `next` when given, with the call it was written at
+  and the moment. The document only, as `add-served!` writes. → the
+  entry, or nil when the sitting is unknown or no longer open."
+  [eng sitting-id {:keys [doing found] then :next}]
+  (when (and sitting-id (get (inv/resources eng) :sitting))
+    (store/with-tx (:storage eng)
+      (fn [tx]
+        (when-some [row (store/load-row (:storage eng) tx :sitting
+                                        (str sitting-id) {:for-update true})]
+          (when (= :open (:state row))
+            (let [data (:data row)
+                  entry (cond-> {:doing doing
+                                 :n (inc (reduce + 0 (map #(long (or (:calls %) 0))
+                                                          (vals (:served data)))))
+                                 :counted (counted-calls data)
+                                 :at (str (java.time.Instant/now))}
+                          found (assoc :found found)
+                          then (assoc :next then))]
+              (store/maintain! :counter (:storage eng) tx :sitting (str sitting-id)
+                               (update data :checkpoints #(conj (vec %) entry))
+                               nil)
+              entry)))))))

@@ -160,6 +160,70 @@
                                          :text (str "inbox_hint: " (wire/write-json hint))})))
     out))
 
+;; ── checkpoints (ticket e52f6cd8) ───────────────────────────────────
+
+(def not-sat
+  "What `waymark_checkpoint` answers a session with no sitting."
+  (str "This session has not sat, so it has no sitting to write a checkpoint on. "
+       "Call waymark_sit with your seat's key first."))
+
+(def checkpoint-hint
+  "The line an answer carries when the seat's count of calls is reached."
+  (str "Write a checkpoint: call waymark_checkpoint with what you are doing, "
+        "what you found and what comes next."))
+
+(defn- checkpoint-text
+  "One checkpoint argument, trimmed: text of at most 500 characters, nil
+  when an optional one is absent or blank. Anything else is refused."
+  [args k required?]
+  (let [v (get args k)
+        s (when (string? v) (str/trim v))]
+    (cond
+      (and (nil? v) (not required?)) nil
+      (or (nil? s) (and required? (str/blank? s)) (< 500 (count s)))
+      (throw (p/problem :invalid-argument 422 "Invalid argument"
+                        {:detail (str "`" (name k) "` must be text of at most 500 characters"
+                                      (when required? ", and not empty") ".")}))
+      :else (not-empty s))))
+
+(defn checkpoint-write
+  "waymark_checkpoint: one checkpoint on the calling sitting
+  (`seats/add-checkpoint!`), answered with the entry; a session with no
+  open sitting is refused with `not-sat`."
+  [eng _call session args]
+  (let [entry {:doing (checkpoint-text args :doing true)
+               :found (checkpoint-text args :found false)
+               :next (checkpoint-text args :next false)}
+        sid (calling-sitting eng session)]
+    (if-some [written (when sid (seats/add-checkpoint! eng sid entry))]
+      (mcp-wire/value-result {:sitting (str sid) :checkpoint written})
+      (throw (p/problem :not-sat 409 "Not sat" {:detail not-sat})))))
+
+(defn with-checkpoint-hint
+  "The answer, with `checkpoint_hint` beside the content and the same as
+  a last text part, when the session's seat asks for a checkpoint every
+  so many calls and the sitting has made that many since its last one
+  (`seats/checkpoint-due?`). The number is read off the seat row, by
+  id, on each call, so a change applies on the next one; a session in
+  no seat reads nothing, a seat with no number or zero reads nothing
+  more and its answer is as it was. A hint that cannot be read never
+  costs the answer."
+  [eng session out]
+  (if (and (map? out)
+           (try (when-some [seat-id (seat-routes/seat-of (:visibility session))]
+                  (let [every (get-in (row-of eng :seat seat-id) [:data :checkpoint_every])]
+                    (when (and every (pos? (long every)))
+                      (some-> (calling-sitting eng session)
+                              (->> (row-of eng :sitting))
+                              :data
+                              (seats/checkpoint-due? every)))))
+                (catch Exception _ nil)))
+    (-> out
+        (assoc :checkpoint_hint checkpoint-hint)
+        (update :content #(conj (vec %) {:type "text"
+                                         :text (str "checkpoint_hint: " checkpoint-hint)})))
+    out))
+
 ;; ── the list-changed notice ─────────────────────────────────────────
 ;;
 ;; `tools/list` is computed per call from the visibility the router

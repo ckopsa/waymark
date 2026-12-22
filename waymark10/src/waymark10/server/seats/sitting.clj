@@ -521,6 +521,22 @@
                [:errors {:optional true} [:maybe [:vector [:string {:max 200}]]]]
                [:principal {:optional true} [:maybe [:string {:max 200}]]]
                [:at [:string {:max 64}]]]]]]
+    ;; what the sitter said it is doing (ticket e52f6cd8): each
+    ;; `waymark_checkpoint`, oldest first, so a page can show the
+    ;; newest beside the calls
+    [:checkpoints {:optional true
+                   :x-display
+                   {:raw true
+                    :label "Checkpoints"
+                    :help "What the sitter wrote with waymark_checkpoint, oldest first: what it is doing, what it found, what comes next, the call it was written at, and when. Written by the engine, never by hand."}}
+     [:maybe [:vector
+              [:map
+               [:doing [:string {:min 1 :max 500}]]
+               [:found {:optional true} [:maybe [:string {:max 500}]]]
+               [:next {:optional true} [:maybe [:string {:max 500}]]]
+               [:n [:int {:min 1}]]
+               [:counted [:int {:min 0}]]
+               [:at [:string {:max 64}]]]]]]
     ;; THE THIRD THE ENGINE COUNTS (R-10.6a). The transcript is the
     ;; larger part of the bill, and the transcript is what the MCP
     ;; door answered. `served` is the record of it: tool name → the
