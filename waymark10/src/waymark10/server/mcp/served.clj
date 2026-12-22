@@ -203,23 +203,26 @@
   "The answer, with `checkpoint_hint` beside the content and the same as
   a last text part, when the session's seat asks for a checkpoint every
   so many calls and the sitting has made that many since its last one
-  (`seats/checkpoint-due?`). The number rides on the visibility, read
-  off the seat row the request already loaded, so a seat with none
-  reads nothing more and its answer is as it was. A hint that cannot be
-  read never costs the answer."
+  (`seats/checkpoint-due?`). The number is read off the seat row, by
+  id, on each call, so a change applies on the next one; a session in
+  no seat reads nothing, a seat with no number or zero reads nothing
+  more and its answer is as it was. A hint that cannot be read never
+  costs the answer."
   [eng session out]
-  (let [every (get-in session [:visibility :seat :checkpoint_every])]
-    (if (and (map? out) every (pos? (long every))
-             (try (some-> (calling-sitting eng session)
-                          (->> (row-of eng :sitting))
-                          :data
-                          (seats/checkpoint-due? every))
-                  (catch Exception _ nil)))
-      (-> out
-          (assoc :checkpoint_hint checkpoint-hint)
-          (update :content #(conj (vec %) {:type "text"
-                                           :text (str "checkpoint_hint: " checkpoint-hint)})))
-      out)))
+  (if (and (map? out)
+           (try (when-some [seat-id (seat-routes/seat-of (:visibility session))]
+                  (let [every (get-in (row-of eng :seat seat-id) [:data :checkpoint_every])]
+                    (when (and every (pos? (long every)))
+                      (some-> (calling-sitting eng session)
+                              (->> (row-of eng :sitting))
+                              :data
+                              (seats/checkpoint-due? every)))))
+                (catch Exception _ nil)))
+    (-> out
+        (assoc :checkpoint_hint checkpoint-hint)
+        (update :content #(conj (vec %) {:type "text"
+                                         :text (str "checkpoint_hint: " checkpoint-hint)})))
+    out))
 
 ;; ── the list-changed notice ─────────────────────────────────────────
 ;;
