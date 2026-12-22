@@ -8,6 +8,7 @@
             [waymark10.server.invoke :as inv]
             [waymark10.server.seats :as seats]
             [waymark10.server.seats.guards :as seat-guards]
+            [waymark10.server.seats.wakes :as sw]
             [waymark10.server.store :as store]))
 
 (set! *warn-on-reflection* true)
@@ -111,8 +112,11 @@
 
 (defn named-texts
   "Of the waiting `texts`, in order, those that name a walk row
-  (`seats/fire-names`) the sit would hand by name (`handed-by-name?`)."
+  (`seats/fire-names`) the sit would hand by name (`handed-by-name?`).
+  An event text the engine wrote (`sw/event-text?`) is never one: it
+  is no fire somebody sent, and a withheld row keeps it silent."
   [eng seat-row texts extra]
-  (filterv #(handed-by-name? eng seat-row (seats/fire-names eng seat-row %)
-                             extra)
+  (filterv #(and (not (sw/event-text? %))
+                 (handed-by-name? eng seat-row (seats/fire-names eng seat-row %)
+                                  extra))
            texts))

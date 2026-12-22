@@ -1583,7 +1583,8 @@
   tick releases it then. A waiting text whose row the sit hands by name
   (`wake-walk/named-texts`) is judged as its fire sent at once is, and
   goes out (`by-name?`); the other texts are dropped with the flag
-  (ticket 6858c883). A dropped wake leaves its reason on the row.
+  (ticket 6858c883). An event text the engine wrote (`wake-text`) is no
+  fire that names a row: on a withheld row it runs nothing, as before. A dropped wake leaves its reason on the row.
 
   A seat of several slots is held by `damped?` rather than by the two
   walls above, and `slot?` (a sitting of it closed) lets it fire with
