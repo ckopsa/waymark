@@ -155,6 +155,7 @@
             [waymark10.server.seats.inbox :as seat-inbox]
             [waymark10.server.seats.wakes :as sw]
             [waymark10.server.store :as store]
+            [waymark10.server.wakes.walk :as wake-walk]
             [waymark10.types :as t]
             [waymark10.wire :as wire])
   (:import (java.time Instant)))
@@ -906,10 +907,6 @@
   sittings, one count of the runs in flight reads."
   50)
 
-(def ^:private queue-page
-  "The most walk rows one count of the unclaimed rows reads."
-  200)
-
 (defn- flying-fires
   "The fires of this seat that are runs that have not sat yet, oldest
   first, each as `{:at … :text …}`. A fire
@@ -1016,59 +1013,6 @@
            [[] #{}]
            texts)))
 
-(defn- walk-query
-  "The kind the seat's sit walks and the filter it walks it under, as
-  [kind filter-map], or nil when the seat walks nothing this engine
-  serves: the judgment's `queue` for a seat that says one, and the
-  walk's scope entry filter otherwise (`mcp/walk-of`'s own choice)."
-  [eng seat-row]
-  (when-some [walk (some->> (get-in seat-row [:data :walk]) str not-empty
-                            keyword)]
-    (when (serves? eng walk)
-      [walk (if-some [judgment (raw-row eng :judgment
-                                        (some-> (get-in seat-row [:data :judgment])
-                                                str not-empty))]
-              (get-in judgment [:data :queue])
-              (seats/walk-filter seat-row))])))
-
-(defn- ids-under
-  "`count-under`'s rows by id rather than by number, at most
-  `queue-page` of them, as a set of strings; nil when the kind is not
-  served or the filter cannot be answered. `extra` is store conds read
-  under beside the filter's own (`judged-out`)."
-  [eng kind filter-map extra]
-  (when-some [rdef (get (inv/resources eng) kind)]
-    (try
-      (let [params (into {} (map (fn [[f v]] [(name f) (str v)])) filter-map)
-            conds (into (vec (:conds (collections/parse-query rdef params)))
-                        extra)
-            st (:storage eng)]
-        (into #{} (map str)
-              (store/with-tx st
-                (fn [tx] (store/ids-matching st tx (:kind rdef) conds
-                                             queue-page)))))
-      (catch Exception e
-        (warn! "the walk over " (name kind) " could not be read — "
-               (ex-message e))
-        nil))))
-
-(defn- walk-ids
-  "The ids of the seat's walk of `walk` under `f`, as `ids-under` reads
-  them, or nil when they cannot be read. A walk under no one filter
-  whose scope names the kind in several filtered entries
-  (`seat-guards/walk-filters`) reads the union of those filters' rows, as the
-  grant the sit reads under sees them (tickets 9afe8b49, 8bcefe2c): read
-  as the whole kind, a row the grant conceals counted in the walk's
-  count and its lifts."
-  [eng seat-row walk f extra]
-  (if-some [union (when (nil? f) (seat-guards/walk-filters seat-row))]
-    (reduce (fn [ids g]
-              (if-some [more (ids-under eng walk g extra)]
-                (into ids more)
-                (reduced nil)))
-            #{} union)
-    (ids-under eng walk f extra)))
-
 (defn- withheld-rows
   "The walk row ids a sit of this seat would leave off its page after
   the queue is read: `seats/unwalkable-rows`. → a set of ids."
@@ -1109,8 +1053,8 @@
   (let [seat-id (str (:id seat-row))
         flying (long (in-flight eng seat-id at))
         sitting-down (long (seats/sitting-down-count eng seat-id))
-        queue (when-some [[kind f] (walk-query eng seat-row)]
-                (ids-under eng kind f (judged-out eng seat-row)))
+        queue (when-some [[kind f] (wake-walk/walk-query eng seat-row)]
+                (wake-walk/ids-under eng kind f (judged-out eng seat-row)))
         unclaimed (count (remove (withheld-rows eng seat-row) queue))]
     {:busy (+ (long (seats/busy-sitting-count eng seat-id)) flying)
      :free (max 0 (- unclaimed flying sitting-down))}))
@@ -1181,10 +1125,10 @@
   (boolean
    (when-some [id (some-> (get-in schedule-row [:data :last_withheld_wake])
                           str not-empty)]
-     (when-some [[kind f] (walk-query
+     (when-some [[kind f] (wake-walk/walk-query
                            eng (raw-row eng :seat
                                         (get-in schedule-row [:data :seat])))]
-       (when-some [queue (ids-under eng kind f nil)]
+       (when-some [queue (wake-walk/ids-under eng kind f nil)]
          (not (contains? queue id)))))))
 
 (defn- silent
@@ -1295,7 +1239,7 @@
 
         (and (sw/own-move? (:id seat) t text)
              (when-some [[k f] (some->> (raw-row eng :seat (:id seat))
-                                        (walk-query eng))]
+                                        (wake-walk/walk-query eng))]
                (and (= k (keyword (name (:kind t))))
                     (not (moved-under? eng k (:resource-id t) f)))))
         nil
@@ -1457,13 +1401,13 @@
   every open ticket of every other and sat to an empty walk (ticket
   9afe8b49)."
   [eng seat-row]
-  (when-some [[walk f] (walk-query eng seat-row)]
+  (when-some [[walk f] (wake-walk/walk-query eng seat-row)]
     (let [skip (withheld-rows eng seat-row)
           out (judged-out eng seat-row)
           union (when (nil? f) (seat-guards/walk-filters seat-row))]
       (cond
         union
-        (some->> (walk-ids eng seat-row walk f out)
+        (some->> (wake-walk/walk-ids eng seat-row walk f out)
                  (remove skip)
                  count)
 
@@ -1471,7 +1415,7 @@
         (count-under eng walk f out)
 
         :else
-        (some->> (ids-under eng walk f out) (remove skip) count)))))
+        (some->> (wake-walk/ids-under eng walk f out) (remove skip) count)))))
 
 (defn- unjudged-transcripts
   "How many sealed transcripts under the entry's filter record a
@@ -1545,7 +1489,7 @@
                    (raw-row eng :judgment
                             (some-> (get-in seat-row [:data :judgment])
                                     str not-empty)))
-        [walk f] (when seat-row (walk-query eng seat-row))]
+        [walk f] (when seat-row (wake-walk/walk-query eng seat-row))]
     (cond
       (and judgment (= :transcript kind))
       (unjudged-transcripts eng (:id judgment) filter-map (:id seat-row))
@@ -1558,8 +1502,8 @@
             out (judged-out eng seat-row)]
         (cond
           (and (nil? f) (seat-guards/walk-filters seat-row))
-          (when-some [seen (walk-ids eng seat-row walk f out)]
-            (some->> (ids-under eng kind filter-map out)
+          (when-some [seen (wake-walk/walk-ids eng seat-row walk f out)]
+            (some->> (wake-walk/ids-under eng kind filter-map out)
                      (filter seen)
                      (remove skip)
                      count))
@@ -1568,7 +1512,7 @@
           (count-under eng kind filter-map out)
 
           :else
-          (some->> (ids-under eng kind filter-map out)
+          (some->> (wake-walk/ids-under eng kind filter-map out)
                    (remove skip)
                    count)))
 
@@ -1588,8 +1532,8 @@
   (ticket 1a4038bf). The walk is read as the sit reads it (`walk-ids`),
   so a row the grant conceals defers no wake (ticket 8bcefe2c)."
   [eng seat-row ^Instant at]
-  (when-some [[kind f] (walk-query eng seat-row)]
-    (when-some [queue (not-empty (walk-ids eng seat-row kind f nil))]
+  (when-some [[kind f] (wake-walk/walk-query eng seat-row)]
+    (when-some [queue (not-empty (wake-walk/walk-ids eng seat-row kind f nil))]
       (seats/grace-lifts-at eng seat-row queue at))))
 
 (defn- elsewhere-lift
@@ -1599,8 +1543,8 @@
   the tick asks again then (ticket cbe4d495). The walk is read as the
   sit reads it (`walk-ids`, ticket 8bcefe2c)."
   [eng seat-row ^Instant at]
-  (when-some [[kind f] (walk-query eng seat-row)]
-    (when-some [queue (not-empty (walk-ids eng seat-row kind f nil))]
+  (when-some [[kind f] (wake-walk/walk-query eng seat-row)]
+    (when-some [queue (not-empty (wake-walk/walk-ids eng seat-row kind f nil))]
       (seats/elsewhere-lifts-at eng seat-row queue at))))
 
 (defn- empty-walk?
@@ -1636,7 +1580,11 @@
   took the row. Its flag is cleared without a fire, and one line says
   so — unless a row of the walk only rests in a closed sitting's grace
   (`grace-lift`): then the wake is due when the grace ends, and the
-  tick releases it then.
+  tick releases it then. A waiting text whose row the sit hands by name
+  (`wake-walk/named-texts`) is judged as its fire sent at once is, and
+  goes out (`by-name?`); the other texts are dropped with the flag
+  (ticket 6858c883). An event text the engine wrote (`wake-text`) is no
+  fire that names a row: on a withheld row it runs nothing, as before. A dropped wake leaves its reason on the row.
 
   A seat of several slots is held by `damped?` rather than by the two
   walls above, and `slot?` (a sitting of it closed) lets it fire with
@@ -1646,7 +1594,9 @@
   → true when a fire went out."
   ([eng seat-row schedule-row key at]
    (release! eng seat-row schedule-row key at false))
-  ([eng seat-row schedule-row key ^Instant at slot?]
+  ([eng seat-row schedule-row key at slot?]
+   (release! eng seat-row schedule-row key at slot? false))
+  ([eng seat-row schedule-row key ^Instant at slot? by-name?]
   (when (and seat-row schedule-row
              (= :active (:state seat-row))
              (or (get-in schedule-row [:data :wake_pending])
@@ -1657,7 +1607,7 @@
     (when (get-in schedule-row [:data :wake_pending])
       (stamp-silent! eng schedule-row at why))
     (cond
-      (empty-walk? eng seat-row)
+      (and (not by-name?) (empty-walk? eng seat-row))
       (if-some [lift (grace-lift eng seat-row at)]
         ;; a row still in a closed sitting's grace: held until it ends
         (mark-settling! eng schedule-row (due-at schedule-row lift 0))
@@ -1665,10 +1615,26 @@
           ;; another seat's run still holds the row: asked again when
           ;; that hold lapses (ticket cbe4d495)
           (mark-settling! eng schedule-row (due-at schedule-row lift 0))
-          (do (write-pending! eng (silent schedule-row at "empty_walk") false)
-              (warn! "seat " (:id seat-row) " has an empty queue — its pending"
-                     " wake is cleared without a fire")
-              nil)))
+          (if-some [named (not-empty
+                           (wake-walk/named-texts
+                            eng seat-row
+                            (schedules/waiting-texts (:data schedule-row))
+                            (judged-out eng seat-row)))]
+            ;; the plain walk leaves out a stuck or parent ticket that
+            ;; the sit hands by name: those texts go out as their fire
+            ;; sent at once would, the rest are dropped (ticket 6858c883)
+            (release! eng seat-row
+                      (update schedule-row :data
+                              #(-> (assoc % :wake_texts named
+                                          :wake_text (first named))
+                                   (dissoc :wake_textless)))
+                      key at slot? true)
+            ;; the stamp first: `mark_wake` writes the marks alone
+            (do (stamp-silent! eng schedule-row at "empty_walk")
+                (write-pending! eng schedule-row false)
+                (warn! "seat " (:id seat-row) " has an empty queue — its pending"
+                       " wake is cleared without a fire")
+                nil))))
 
       ;; the fuel wall still holds: the wake keeps waiting, and the
       ;; next release after the window rolls fires it. A door's wake
@@ -1723,7 +1689,8 @@
             sent (mapv (fn [[text k]] (fire! eng (:id seat-row) text k by)) sends)]
         (cond
           (and (empty? sends) (empty? kept))
-          (do (write-pending! eng (silent schedule-row at "rows_taken") false)
+          (do (stamp-silent! eng schedule-row at "rows_taken")
+              (write-pending! eng schedule-row false)
               (warn! "seat " (:id seat-row) " had only waiting wakes on rows"
                      " a run of it already has — its release fires nothing")
               nil)
@@ -1793,8 +1760,8 @@
   closed sitting's leases held, `seats/handed-row-ids`) does not name: `walk-count`'s rows, by id,
   less those. nil when the walk cannot be read."
   [eng seat-row handed]
-  (when-some [[walk f] (walk-query eng seat-row)]
-    (some->> (ids-under eng walk f (judged-out eng seat-row))
+  (when-some [[walk f] (wake-walk/walk-query eng seat-row)]
+    (some->> (wake-walk/ids-under eng walk f (judged-out eng seat-row))
              (remove (into (withheld-rows eng seat-row) handed))
              count)))
 

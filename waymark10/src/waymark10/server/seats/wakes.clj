@@ -45,6 +45,23 @@
                             :to (some-> (:to-state t) name)}
                      (:ids t) (assoc :ids (:ids t)))))
 
+(defn event-text?
+  "Is `text` one `wake-text` wrote: the engine's own event, the JSON of
+  a transition a door or a wake heard, and not words somebody sent with
+  a fire? Read back and written again by `wake-text`, it is the same
+  text, byte for byte. A waiting event text names the row it heard, but
+  it is no fire that names a row (ticket 6858c883): on a walk that
+  withholds that row it keeps the old rule, and runs nothing."
+  [text]
+  (boolean
+   (when (string? text)
+     (let [m (try (wire/read-json text) (catch Exception _ nil))]
+       (and (map? m) (string? (:kind m)) (string? (:id m))
+            (string? (:action m))
+            (= text (wake-text {:kind (:kind m) :resource-id (:id m)
+                                :action (:action m) :from-state (:from m)
+                                :to-state (:to m) :ids (:ids m)})))))))
+
 (defn own-move?
   "Did this seat's own sitter make `t`, and is the wake it earned the
   moved row's own (`text` the transition's `wake-text`, not a count's)?

@@ -107,6 +107,8 @@
             [waymark10.server.schedules :as sch]
             [waymark10.server.seats :as seats]
             [waymark10.server.seats.grant :as seat-grant]
+            [waymark10.server.seats.holds :as seat-holds]
+            [waymark10.server.seats.wakes :as sw]
             [waymark10.server.store :as store]
             [waymark10.server.store.postgres :as pg]
             [waymark10.server.wakes :as wakes]
@@ -2626,6 +2628,221 @@
           (is (not (get-in (sched-of seat) [:data :wake_pending])))
           (is (nil? (get-in (sched-of seat) [:data :wake_texts])))
           (is (nil? (get-in (sched-of seat) [:data :wake_text]))))
+        (seat-do! seat :retire)))))
+
+;; ── a waiting text the sit hands by name ──────────────────────────────────────
+;;
+;; Production, 2026-12-22: a person's fire naming a ticket waited out a
+;; grace, and its release found the plain walk empty: the ticket had
+;; children, so the walk left it out as a parent. The pending wake was
+;; cleared and the text lost, though the same fire sent a minute later
+;; went out at once and its sit handed the ticket by name. A waiting
+;; text is now judged by the named walk's rules (ticket 6858c883). Here
+;; the plain walk leaves the row out as it leaves a stuck ticket out.
+
+(defn- withheld-from-the-plain-walk
+  "Run `f` with the rows `ids` left out of the plain walk, as the walk
+  leaves out a stuck or parent ticket the sit still hands by name."
+  [ids f]
+  (with-redefs [seat-holds/stuck-walk-rows (fn [_ _] (into #{} (map str) ids))]
+    (f)))
+
+(defn- named-seat!
+  "A seat of `slots` over the batch `batch`, whose sitting walked
+  `items` and closed at `t0`."
+  [nm batch slots items ^Instant t0 fn']
+  (let [{:keys [seat] :as s}
+        (linked-seat! nm
+                      {:walk "wake_item"
+                       :scope [{:kind "wake_item" :actions ["complete" "touch"]
+                                :filter {:batch batch}}]
+                       :max_open_sittings slots}
+                      fn')
+        closed (sitting! seat)]
+    (close-sitting! closed)
+    (walked-and-ended! closed items t0)
+    (drain-fires! fn')
+    s))
+
+(deftest a-waiting-fire-the-sit-hands-by-name-goes-out-on-an-empty-walk
+  (let [fn' :fire-named-empty-fires
+        _ (drain-fires! fn')
+        item (item! "named-empty")
+        ^Instant t0 (Instant/now)
+        clock (atom t0)
+        at (fn [secs] (reset! clock (.plusSeconds ^Instant t0 (long secs))))
+        text (str "Walk " item " again.")]
+    (binding [*eng* (assoc *eng* :now-fn (fn [] @clock))]
+      (let [{:keys [seat token]} (named-seat! "namedempty" "named-empty" 2
+                                              [item] t0 fn')]
+        (at 21)
+        (fire-with! seat text)
+        (drain-fires! fn')
+        (is (empty? (fires-of token)))
+        (testing "the plain walk reads empty past the grace, and the text
+                  whose row the sit hands by name goes out with its words"
+          (at 121)
+          (withheld-from-the-plain-walk [item] #(wakes/tick! *eng*))
+          (drain-fires! fn')
+          (let [fs (fires-of token)]
+            (is (= 1 (count fs)))
+            (is (str/includes? (str (:text (first fs))) (str item))))
+          (is (= text (get-in (last (seat-fires seat)) [:inputs :text])))
+          (is (not (get-in (sched-of seat) [:data :wake_pending])))
+          (is (nil? (get-in (sched-of seat) [:data :wake_texts]))))
+        (testing "and the next tick starts no second run"
+          (withheld-from-the-plain-walk [item] #(wakes/tick! *eng*))
+          (drain-fires! fn')
+          (is (= 1 (count (fires-of token)))))
+        (seat-do! seat :retire)))))
+
+(deftest a-waiting-text-on-an-ended-row-is-dropped-and-the-good-one-fires
+  (let [fn' :fire-named-ended-fires
+        _ (drain-fires! fn')
+        good (item! "named-ended")
+        gone (item! "named-ended")
+        ^Instant t0 (Instant/now)
+        clock (atom t0)
+        at (fn [secs] (reset! clock (.plusSeconds ^Instant t0 (long secs))))
+        text-good (str "Walk " good " again.")
+        text-gone (str "Walk " gone " again.")]
+    (binding [*eng* (assoc *eng* :now-fn (fn [] @clock))]
+      (let [{:keys [seat token]} (named-seat! "namedended" "named-ended" 1
+                                              [good gone] t0 fn')]
+        (at 20)
+        (fire-with! seat text-gone)
+        (fire-with! seat text-good)
+        (drain-fires! fn')
+        (is (empty? (fires-of token)))
+        (at 30)
+        (item-do! gone :complete)
+        (testing "on a seat of one slot, the text on the ended row is
+                  dropped and the one beside it still goes out"
+          (at 121)
+          (withheld-from-the-plain-walk [good] #(wakes/tick! *eng*))
+          (drain-fires! fn')
+          (let [fs (fires-of token)]
+            (is (= 1 (count fs)))
+            (is (str/includes? (str (:text (first fs))) (str good))))
+          (is (= text-good (get-in (last (seat-fires seat)) [:inputs :text])))
+          (is (not (get-in (sched-of seat) [:data :wake_pending])))
+          (is (nil? (get-in (sched-of seat) [:data :wake_texts]))))
+        (seat-do! seat :retire)))))
+
+(deftest two-waiting-texts-naming-one-withheld-row-start-one-run
+  (let [fn' :fire-named-twice-fires
+        _ (drain-fires! fn')
+        item (item! "named-twice")
+        ^Instant t0 (Instant/now)
+        clock (atom t0)
+        at (fn [secs] (reset! clock (.plusSeconds ^Instant t0 (long secs))))]
+    (binding [*eng* (assoc *eng* :now-fn (fn [] @clock))]
+      (let [{:keys [seat token]} (named-seat! "namedtwice" "named-twice" 2
+                                              [item] t0 fn')]
+        (at 20)
+        (fire-with! seat (str "Walk " item " again."))
+        (fire-with! seat (str "Finish " item ", please."))
+        (drain-fires! fn')
+        (is (= 2 (count (get-in (sched-of seat) [:data :wake_texts]))))
+        (at 121)
+        (withheld-from-the-plain-walk [item] #(wakes/tick! *eng*))
+        (drain-fires! fn')
+        (is (= 1 (count (fires-of token))) "one run for the one row")
+        (seat-do! seat :retire)))))
+
+(deftest a-dropped-waiting-wake-says-why-on-the-row
+  (let [fn' :fire-named-why-fires
+        _ (drain-fires! fn')
+        item (item! "named-why")
+        ^Instant t0 (Instant/now)
+        clock (atom t0)
+        at (fn [secs] (reset! clock (.plusSeconds ^Instant t0 (long secs))))]
+    (binding [*eng* (assoc *eng* :now-fn (fn [] @clock))]
+      (let [{:keys [seat token]} (named-seat! "namedwhy" "named-why" 2
+                                              [item] t0 fn')]
+        (at 20)
+        (fire-with! seat (str "Walk " item " again."))
+        (drain-fires! fn')
+        (at 30)
+        (item-do! item :complete)
+        (testing "a release that drops the wake leaves `empty_walk` on the
+                  row, not the reason a tick before held it"
+          (at 121)
+          (wakes/tick! *eng*)
+          (drain-fires! fn')
+          (is (empty? (fires-of token)))
+          (is (not (get-in (sched-of seat) [:data :wake_pending])))
+          (is (= "empty_walk" (get-in (sched-of seat) [:data :last_silent_wake]))))
+        (seat-do! seat :retire)))))
+
+;; A door's match leaves the engine's own event text (`wake-text`) in
+;; wake_texts, and that text names the row it heard. It is no fire
+;; somebody sent: on a row the walk withholds it keeps the old rule, an
+;; empty walk and no run (ticket 6858c883).
+
+(deftest an-event-text-is-what-wake-text-writes-and-nothing-else
+  (let [t {:kind :wake_item :resource-id (random-uuid) :action :create
+           :from-state nil :to-state :open}]
+    (is (sw/event-text? (sw/wake-text t)))
+    (is (sw/event-text? (sw/wake-text (assoc t :from-state :open
+                                             :ids ["a" "b"]))))
+    (is (not (sw/event-text? (str "Walk " (:resource-id t) " again."))))
+    (is (not (sw/event-text? (wire/write-json {:kind "wake_item"
+                                               :id (str (:resource-id t))
+                                               :note "walk it"}))))
+    (is (not (sw/event-text? nil)))))
+
+(defn- event-text-of [item]
+  (sw/wake-text {:kind :wake_item :resource-id item :action :touch
+                 :from-state :open :to-state :open}))
+
+(deftest a-waiting-event-text-on-a-withheld-row-runs-nothing
+  (let [fn' :fire-named-event-fires
+        _ (drain-fires! fn')
+        item (item! "named-event")
+        ^Instant t0 (Instant/now)
+        clock (atom t0)
+        at (fn [secs] (reset! clock (.plusSeconds ^Instant t0 (long secs))))
+        sent (str "Walk " item " again.")]
+    (binding [*eng* (assoc *eng* :now-fn (fn [] @clock))]
+      (let [{:keys [seat token]} (named-seat! "namedevent" "named-event" 2
+                                              [item] t0 fn')]
+        (at 20)
+        (fire-with! seat (event-text-of item))
+        (fire-with! seat sent)
+        (drain-fires! fn')
+        (is (empty? (fires-of token)))
+        (testing "an event text and a sent text on the same withheld row:
+                  only the sent one goes out"
+          (at 121)
+          (withheld-from-the-plain-walk [item] #(wakes/tick! *eng*))
+          (drain-fires! fn')
+          (is (= 1 (count (fires-of token))))
+          (is (= sent (get-in (last (seat-fires seat)) [:inputs :text]))))
+        (seat-do! seat :retire)))))
+
+(deftest a-waiting-event-text-alone-is-dropped-as-an-empty-walk
+  (let [fn' :fire-named-event-alone-fires
+        _ (drain-fires! fn')
+        item (item! "named-event-alone")
+        ^Instant t0 (Instant/now)
+        clock (atom t0)
+        at (fn [secs] (reset! clock (.plusSeconds ^Instant t0 (long secs))))]
+    (binding [*eng* (assoc *eng* :now-fn (fn [] @clock))]
+      (let [{:keys [seat token]} (named-seat! "namedeventalone"
+                                              "named-event-alone" 2
+                                              [item] t0 fn')]
+        (at 20)
+        (fire-with! seat (event-text-of item))
+        (drain-fires! fn')
+        (testing "the event text alone names a withheld row: no run, and
+                  the row says empty_walk"
+          (at 121)
+          (withheld-from-the-plain-walk [item] #(wakes/tick! *eng*))
+          (drain-fires! fn')
+          (is (empty? (fires-of token)))
+          (is (not (get-in (sched-of seat) [:data :wake_pending])))
+          (is (= "empty_walk" (get-in (sched-of seat) [:data :last_silent_wake]))))
         (seat-do! seat :retire)))))
 
 ;; The damped wake of NO text beside a deferred text was the `wake_on`
