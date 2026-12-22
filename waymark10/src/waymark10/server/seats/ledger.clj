@@ -492,7 +492,7 @@
   [:charter :instructions :mode :scope :held_for
    :substitute_for
    :standing_ttl_seconds :cadence_seconds :sitting_idle_seconds
-   :keep_transcripts :transcript_days :inbox :feed_url
+   :keep_transcripts :transcript_days :inbox :feed_url :checkpoint_every
    :budget_usd_per_week
    :sitting_budget_tokens :walk :judgment
    :rows_per_firing :fire_interval_seconds :max_open_sittings

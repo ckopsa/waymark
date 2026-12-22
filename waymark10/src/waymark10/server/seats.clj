@@ -199,7 +199,8 @@
             ;; the seat's field schemas and their help (ticket 9b8c96ae,
             ;; round six)
             [waymark10.server.seats.fields
-             :refer [acts-as-cast-help polls-help charter-example delegates-field-help
+             :refer [acts-as-cast-help polls-help charter-example checkpoint-every-field
+                     delegates-field-help
                      delegates-schema delivers-help delivers-schema feed-url-field
                      idle-help inbox-field instructions-example keep-transcripts-field
                      max-open-sittings-help mode-choices mode-help serves-choices
@@ -965,6 +966,7 @@
     transcript-days-field
     inbox-field
     feed-url-field
+    checkpoint-every-field
     [:budget_usd_per_week {:examples [5M]
                            :x-display
                            {:label "Fuel for seven days, in dollars"
@@ -1310,6 +1312,7 @@
     transcript-days-field
     inbox-field
     feed-url-field
+    checkpoint-every-field
     [:budget_usd_per_week {:examples [5M]
                            :x-display
                            {:label "Fuel for seven days, in dollars"
@@ -1518,6 +1521,7 @@
              transcript-days-field
              inbox-field
              feed-url-field
+             checkpoint-every-field
              [:budget_usd_per_week {:examples [5M]
                                     :x-display
                                     {:label "Fuel for seven days, in dollars"
@@ -1638,6 +1642,7 @@
                       :substitute_for :standing_ttl_seconds :cadence_seconds
                       :sitting_idle_seconds
                       :keep_transcripts :transcript_days :inbox :feed_url
+                      :checkpoint_every
                       :budget_usd_per_week :sitting_budget_tokens
                       :walk :walk_promises
                       :judgment :rows_per_firing
@@ -2156,6 +2161,8 @@
 (def after-write seat-health/after-write)
 (def count-correction! seat-health/count-correction!)
 (def add-served! seat-health/add-served!)
+(def add-checkpoint! seat-health/add-checkpoint!)
+(def checkpoint-due? seat-health/checkpoint-due?)
 
 (def seat-halt! seat-halts/seat-halt!)
 (def seat-clear-halt! seat-halts/seat-clear-halt!)

@@ -1528,6 +1528,8 @@
     "waymark_resolve"
     ;; the in-flight and held reads (tickets 524a4705, 14cbd2f4)
     "waymark_in_flight" "waymark_held" "waymark_inbox"
+    ;; the sitter's checkpoint (ticket e52f6cd8)
+    "waymark_checkpoint"
     ;; the eighth fixed tool (spec-seat.md R-12.14): how ONE session of
     ;; a person's connector becomes a seat's sitter, by the key in its
     ;; instructions — fixed for every caller, because a list that only

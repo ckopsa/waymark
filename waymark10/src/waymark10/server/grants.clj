@@ -2745,11 +2745,16 @@
           ;; 5 · the seat's scope, 6 · minus the sweep's stale entries,
           ;; and the sitter's own read of the seat row beside it (R-4.9),
           ;; and the door to stand down from the grant it wears
-          {:id seat-id :halt halt :reason nil :detail nil :haltable? true
+          (cond->
+           {:id seat-id :halt halt :reason nil :detail nil :haltable? true
            :scope (conj (worn-scope (vec (get-in seat [:data :scope]))
                                     (get-in seat [:data :stale]))
                         (own-seat-entry seat-id)
-                        (own-grant-entry (:id row)))})))))
+                        (own-grant-entry (:id row)))}
+            ;; the checkpoint reminder's number (ticket e52f6cd8), off
+            ;; when absent: read off the row this request already loaded
+            (pos? (long (or (get-in seat [:data :checkpoint_every]) 0)))
+            (assoc :checkpoint_every (long (get-in seat [:data :checkpoint_every])))))))))
 
 (defn seat-of-grant
   "The seat a grant row cites, as the welcome document names it:

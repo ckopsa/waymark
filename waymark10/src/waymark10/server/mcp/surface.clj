@@ -623,7 +623,7 @@
   exist."
   [discover-tool schema-tool query-tool get-tool invoke-tool pursue-tool
    history-tool resolve-tool in-flight-tool mcp-read/held-tool mcp-read/inbox-tool
-   sit-tool powers-tool power-tool])
+   mcp-read/checkpoint-tool sit-tool powers-tool power-tool])
 
 (defn listing
   "The `tools/list` payload — the MCP spelling of the fixed tools,

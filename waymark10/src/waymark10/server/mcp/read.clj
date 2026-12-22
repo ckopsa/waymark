@@ -333,3 +333,27 @@
      :limit {:type "integer" :minimum 1 :maximum 50
              :description "At most this many events; 50 when left out."}}
     :additionalProperties false}})
+
+;; ── waymark_checkpoint (ticket e52f6cd8): what the sitter is doing ──
+
+(def checkpoint-tool
+  {:name "waymark_checkpoint"
+   :title "Say what you are doing"
+   :description
+   (str "Write a checkpoint on your open sitting: what you are doing, what "
+        "you found, and what comes next, each short. The engine keeps every "
+        "one, in order, with the call it was written at, and the sitting's "
+        "page shows the newest beside your calls. Call it when an answer "
+        "carries `checkpoint_hint`. Only a session that sat has a sitting "
+        "to write on.")
+   :input-schema
+   {:type "object"
+    :properties
+    {:doing {:type "string" :minLength 1 :maxLength 500
+             :description "What you are doing now, in one sentence."}
+     :found {:type "string" :maxLength 500
+             :description "What you have found so far."}
+     :next {:type "string" :maxLength 500
+            :description "What you will do next."}}
+    :required ["doing"]
+    :additionalProperties false}})

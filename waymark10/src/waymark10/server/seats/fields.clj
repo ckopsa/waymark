@@ -145,6 +145,17 @@
                           :help "An outside inbox that streams this seat's subscription deliveries; the sit answer hands out a short-lived token for it."}}
    [:maybe [:string {:min 9 :max 500}]]])
 
+(def checkpoint-every-field
+  "THE CHECKPOINT REMINDER (ticket e52f6cd8). After this many calls
+  since the sit or the last `waymark_checkpoint`, each answer asks the
+  sitter for one. Absent or zero is off, and an answer is then what it
+  always was. It only reminds: no call is refused for it."
+  [:checkpoint_every {:optional true
+                      :examples [25]
+                      :x-display {:label "Ask for a checkpoint every so many calls"
+                                  :help "After this many calls since the sit or the last checkpoint, each answer asks the sitter to write one with waymark_checkpoint: what it is doing, what it found, what comes next. Empty or zero is off. It never refuses a call."}}
+   [:maybe [:int {:min 0 :max 10000}]]])
+
 (def idle-help
   "R-12.25's safety net under the wait, said where a person sets it."
   "How long an interactive sitting may go untallied before the engine closes it. The Stop hook tallies after every turn, so this is the gap that says somebody shut the laptop — the sweep then closes the sitting with the last tally's counts rather than leaving it open forever. It means nothing to a fired seat.")
