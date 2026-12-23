@@ -896,6 +896,35 @@
         (is (= [(str (:id gas))] (mapv :id (get-in third [:walk :rows])))
             "the closed sitting holds nothing, and the oldest row is back")))))
 
+(deftest a-run-is-handed-the-rows-the-last-run-was-not
+  ;; Ticket 33a38f86: the sit handed the queue's first rows every time,
+  ;; so a seat that left them was handed them again while the rest
+  ;; waited. A row a closed run was handed and left waits behind the
+  ;; others, and is handed again when none is left.
+  (let [eng (fresh-engine [fx/meal post])
+        h (engine/handler eng)
+        _ (open-walk-seat! eng {:rows_per_firing 1 :release_grace_seconds 0})
+        gas (post! eng "The gas bill" "house" "2026-09-18T07:00:00Z")
+        note (post! eng "The school note" "house" "2026-09-18T08:00:00Z")
+        counts {:input_tokens 1000 :output_tokens 100
+                :cache_read_tokens 0 :cache_write_tokens 0 :turns 1}
+        run! (fn [run]
+               (let [[sid _] (initialize! h)
+                     r (tool h (with-session sid) "waymark_sit"
+                             {:key walk-key :session run})
+                     answer (doc-of r)
+                     c (tool h (with-session sid) "waymark_invoke"
+                             {:kind "sitting" :id (str (:sitting answer))
+                              :action "close" :input counts})]
+                 (is (false? (:isError r)) (text-of r))
+                 (is (false? (:isError c)) (text-of c))
+                 (mapv :id (get-in answer [:walk :rows]))))]
+    (is (= [(str (:id gas))] (run! "run-one")) "the oldest first")
+    (is (= [(str (:id note))] (run! "run-two"))
+        "the row the last run left waits behind the one it was not handed")
+    (is (= [(str (:id gas))] (run! "run-three"))
+        "every row handed and none changed: the queue's own order again")))
+
 (deftest a-re-sit-is-handed-back-the-row-its-sitting-walks
   ;; Production, 2026-09-27 (sitting 003f87bc): a deploy dropped the
   ;; connector, the seat re-sat with the same key, seat and session,

@@ -159,6 +159,52 @@
                                   {:limit lease-record-page})))))
     #{}))
 
+(defn spent-row-ids
+  "The walk row ids a CLOSED sitting of this seat was handed that have
+  not changed since: each row's newest such lease of the seat, among the
+  newest `lease-record-page`, against the row's own `updated_at` — both
+  the store's stamps, one clock. A row a run was handed and left is
+  spent until it moves: a close does not fire the seat again for it,
+  and the sit hands the rows that are not spent first, so a queue longer
+  than one batch is walked to its end once (ticket 33a38f86). An
+  abandoned or expired sitting spends nothing. → a set of ids."
+  [eng seat-row]
+  (let [rdef (walked-rdef eng seat-row)]
+    (if (and rdef (:id seat-row) (leases-served? eng))
+      (let [st (:storage eng)]
+        (store/with-tx st
+          (fn [tx]
+            (let [closed? (memoize
+                           (fn [sid]
+                             (= "closed"
+                                (some-> (store/load-row st tx :sitting sid {})
+                                        :state name))))
+                  newest (reduce (fn [m l]
+                                   (let [id (some-> (get-in l [:data :subject_id])
+                                                    str not-empty)
+                                         sid (some-> (get-in l [:data :holder_id])
+                                                     str not-empty)]
+                                     (if (or (nil? id) (nil? sid) (contains? m id)
+                                             (not (closed? sid)))
+                                       m
+                                       (assoc m id (instant-of (:created-at l))))))
+                                 {}
+                                 (store/query-rows
+                                  st tx :lease
+                                  {:holder_kind "sitting"
+                                   :seat (str (:id seat-row))
+                                   :subject_kind (name (:kind rdef))}
+                                  {:limit lease-record-page :newest-first true}))]
+              (into #{}
+                    (keep (fn [[id ^Instant handed]]
+                            (let [row (store/load-row st tx (:kind rdef) id {})
+                                  ^Instant moved (instant-of (:updated-at row))]
+                              (when (and row handed moved
+                                         (not (.isAfter moved handed)))
+                                id))))
+                    newest)))))
+      #{})))
+
 (defn- graced-of
   "What the CLOSED sitting `s` still holds at `now` through its grace,
   as [id until] pairs: each lease its close released whose grace is

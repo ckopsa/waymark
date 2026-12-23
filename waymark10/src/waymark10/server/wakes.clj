@@ -1790,12 +1790,14 @@
 
 (defn- unhanded-count
   "How many rows the seat's sit would hand it that `handed` (what a
-  closed sitting's leases held, `seats/handed-row-ids`) does not name: `walk-count`'s rows, by id,
-  less those. nil when the walk cannot be read."
+  closed sitting's leases held, `seats/handed-row-ids`) does not name,
+  nor `seats/spent-row-ids`: `walk-count`'s rows, by id, less those.
+  nil when the walk cannot be read."
   [eng seat-row handed]
   (when-some [[walk f] (walk-query eng seat-row)]
     (some->> (ids-under eng walk f (judged-out eng seat-row))
              (remove (into (withheld-rows eng seat-row) handed))
+             (remove (seats/spent-row-ids eng seat-row))
              count)))
 
 (defn- refire-on-close
@@ -1810,16 +1812,16 @@
   never sat. An empty walk marks nothing. A replayed close is heard
   once.
 
-  A SHORT batch counts too when the walk holds rows the sitting was
-  never handed (ticket 629f81b9). A create wake's fire names its one
+  Any batch counts the rows the sitting was never handed (tickets
+  629f81b9, 33a38f86). A create wake's fire names its one
   row, and the sit hands that row alone, so a seat woken row by row
   never walks the older rows its queue still holds: ops-seat's four
   red ci_runs waited behind one named row a fire. The rows the sitting
   was handed and left are not counted here, so a run that could not
   move a row does not fire itself again for them: those rows are
   `rewake-undelivered!`'s, which gives a row a seat owed a delivery on
-  one more try and then records it (ticket 00bad58a). Unhanded rows
-  refire; handed rows get one more try, then are recorded.
+  one more try and then records it (ticket 00bad58a). Nor are rows an
+  earlier run was handed and left unchanged (`seats/spent-row-ids`).
 
   A wake already pending stops this only when it is itself the queue
   wake. A rewake's waiting text, written by the same close, is not:
@@ -1829,8 +1831,7 @@
   [eng seat-row schedule-row t]
   (let [sitting (raw-row eng :sitting (:resource-id t))
         walked (into #{} (seats/handed-row-ids eng (:resource-id t)))
-        handed (count walked)
-        cap (long (or (get-in seat-row [:data :rows_per_firing]) 20))]
+        handed (count walked)]
     (if (and seat-row schedule-row sitting
              (contains? #{:close :expire} (:action t))
              (= :active (:state seat-row))
@@ -1842,9 +1843,7 @@
              (pos? handed)
              (not (contains? short-outcomes
                              (some-> (get-in sitting [:data :outcome]) name)))
-             (if (>= handed cap)
-               (pos? (long (or (walk-count eng seat-row) 0)))
-               (pos? (long (or (unhanded-count eng seat-row walked) 0)))))
+             (pos? (long (or (unhanded-count eng seat-row walked) 0))))
       (do (mark-pending! eng (remember-heard! eng schedule-row t))
           (schedules/schedule-for-seat eng (:id seat-row)))
       schedule-row)))
