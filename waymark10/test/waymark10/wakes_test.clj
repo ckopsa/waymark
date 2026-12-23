@@ -4802,6 +4802,102 @@
       (is (not (get-in (sched-of seat) [:data :wake_pending]))))
     (seat-do! seat :retire)))
 
+;; Ticket 33a38f86. pr-steward was handed its five verdicts, could move
+;; none, and closed idle. A full batch counted the whole walk, so each
+;; close fired it again over the same five, a gap apart, all night. A
+;; row a closed run was handed and left is spent until it changes: it
+;; does not fire the seat, and the next run is handed the others first.
+
+(defn- spent-seat!
+  "A seat walking `batch`, `cap` rows a firing, no grace, woken by its
+  creates; its first run waits open while `n` items arrive, then closes.
+  → {:seat id :ids [...]}."
+  [wn fn' nm batch cap n]
+  (drain-wakes! wn)
+  (drain-fires! fn')
+  (let [{:keys [seat]}
+        (door-seat! nm
+                    {:walk "wake_item"
+                     :scope [{:kind "wake_item" :actions ["complete" "touch"]
+                              :filter {:batch batch}}]
+                     :rows_per_firing cap
+                     :release_grace_seconds 0
+                     :fire_interval_seconds 1}
+                    [{:kind "wake_item" :actions ["create"]
+                      :filter {:batch batch}}]
+                    fn')
+        waiting (nth-sitting! seat 1)
+        ids (vec (repeatedly n #(item! batch)))]
+    (drain-doors-and-ends! wn)
+    (Thread/sleep 1200)
+    (close-sitting! waiting)
+    (drain-doors-and-ends! wn)
+    {:seat seat :ids ids}))
+
+(defn- idle-run!
+  "Run `k` of the seat, handed `ids`, closes past the gap having moved
+  nothing; its close is drained and the pending wakes swept."
+  [wn seat k ids]
+  (let [run (nth-sitting! seat k)]
+    (is (true? (:claimed? (seats/claim-rows-atomically!
+                           *eng* seat run (mapv str ids)))))
+    (Thread/sleep 1200)
+    (close-sitting! run)
+    (drain-doors-and-ends! wn)
+    (Thread/sleep 1200)
+    (wakes/sweep-pending! *eng*)
+    run))
+
+(defn- spent-of [seat]
+  (seats/spent-row-ids *eng* (store/with-tx (:storage *eng*)
+                               #(store/load-row (:storage *eng*) % :seat
+                                                (str seat) {}))))
+
+(deftest a-full-batch-left-whole-is-not-fired-again
+  (let [wn :wake-spent-full
+        {:keys [seat ids]} (spent-seat! wn :wake-spent-full-fires
+                                        "spentfullclerk" "spent-full" 5 5)]
+    (is (= 1 (count (seat-fires seat))))
+
+    (testing "a run handed all five that moves none does not fire the seat"
+      (idle-run! wn seat 2 ids)
+      (is (= 1 (count (seat-fires seat))))
+      (is (not (get-in (sched-of seat) [:data :wake_pending])))
+      (is (= (set (map str ids)) (spent-of seat))))
+
+    (testing "a handed row that changes is not spent, and a new row fires;
+              that run's close fires again for the changed row"
+      (item-do! (first ids) :touch)
+      (is (= (set (map str (rest ids))) (spent-of seat)))
+      (let [fresh (item! "spent-full")]
+        (drain-doors-and-ends! wn)
+        (is (= 2 (count (seat-fires seat))) "the create woke it")
+        (idle-run! wn seat 3 [fresh])
+        (is (= 3 (count (seat-fires seat)))
+            "the changed row was not this run's, and fires the seat")))
+
+    (seat-do! seat :retire)))
+
+(deftest a-queue-longer-than-a-batch-is-walked-once-then-stops
+  (let [wn :wake-spent-long
+        {:keys [seat ids]} (spent-seat! wn :wake-spent-long-fires
+                                        "spentlongclerk" "spent-long" 5 7)
+        [first-five last-two] (split-at 5 ids)]
+    (is (= 1 (count (seat-fires seat))))
+
+    (testing "a run handed five of seven fires once more, for the two"
+      (idle-run! wn seat 2 first-five)
+      (is (= 2 (count (seat-fires seat))))
+      (is (= (set (map str first-five)) (spent-of seat))))
+
+    (testing "the run handed the two closes idle, and nothing fires"
+      (idle-run! wn seat 3 last-two)
+      (is (= 2 (count (seat-fires seat))))
+      (is (not (get-in (sched-of seat) [:data :wake_pending])))
+      (is (= (set (map str ids)) (spent-of seat))))
+
+    (seat-do! seat :retire)))
+
 ;; Ticket 629f81b9. ops-seat's fires were create wakes, each naming its
 ;; one new ci_run, so each sit handed that row alone while four older
 ;; red rows stayed in the walk, counted by the silent crack and never

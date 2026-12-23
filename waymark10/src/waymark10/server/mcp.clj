@@ -828,7 +828,10 @@
                     (and only (not (seats/named-open-beside-a-submitted-change?
                                     eng walk only)))
                     (dissoc (str only)))
-            subtract? (or judgment (seq claimed) (seq stuck))
+            ;; rows an earlier run was handed and left wait behind the
+            ;; rest, and are handed when none is left (ticket 33a38f86)
+            spent (if only #{} (reduce disj (seats/spent-row-ids eng seat) held))
+            subtract? (or judgment (seq claimed) (seq stuck) (seq spent))
             asked (if (or subtract? (seq held) only) coll/page-size-max n)
             params (cond-> {"page[size]" (str asked)}
                      judgment (merge (queue-params judgment))
@@ -861,6 +864,7 @@
                        (into (set claimed) (keys stuck))
                        #{})
                 free? #(not (contains? skip (id-of %)))
+                fresh? #(and (free? %) (not (spent (id-of %))))
                 ;; the subtraction can empty a whole page while free
                 ;; rows wait on the next, so the read goes on until the
                 ;; firing's rows are found or the queue ends (ticket
@@ -890,7 +894,7 @@
                                acc first-page]
                           (if (or (>= (* k (long asked)) total)
                                   (not subtract?)
-                                  (>= (count (filter free? acc)) n)
+                                  (>= (count (filter fresh? acc)) n)
                                   (>= k (long walk-pages-max)))
                             acc
                             (let [more (get-in (page (inc k)) ["data" "items"])
@@ -903,6 +907,7 @@
                                              more)))))))
                 items (cond->> (filter free? queue)
                         only (filter named?))
+                items (if (some fresh? items) (filter fresh? items) items)
                 ;; the rows this sitting already walks, while they are
                 ;; still in the queue, are kept first and the queue's
                 ;; next rows fill what room is left: a re-sit is handed

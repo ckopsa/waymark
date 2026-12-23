@@ -2224,6 +2224,7 @@
 (def held-row-ids seat-holds/held-row-ids)
 (def handed-row-ids seat-holds/handed-row-ids)
 (def handed-by seat-holds/handed-by)
+(def spent-row-ids seat-holds/spent-row-ids)
 (def grace-lifts-at seat-holds/grace-lifts-at)
 (def elsewhere-lifts-at seat-holds/elsewhere-lifts-at)
 (def other-seats-row-ids seat-holds/other-seats-row-ids)
