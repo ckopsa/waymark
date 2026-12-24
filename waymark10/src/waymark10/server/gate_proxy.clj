@@ -481,14 +481,39 @@
   the write: both entries' protected globs stand for either tool."
   ["bench.edit" "bench.edit_many"])
 
+(defn- edit-powers-served
+  "Every power token that serves bench__edit or bench__edit_many on
+  this engine, in the order its rows write them (ticket 9bc38c17). An
+  engine may group the bench's tools under its own tokens — a
+  `bench.write` over edit and edit_many — so the token a write power
+  goes by is the row's word, never a literal one. Empty when no row
+  serves either tool."
+  [eng]
+  (into []
+        (comp (mapcat (fn [tool]
+                        (when-some [{:keys [row bare]}
+                                    (when eng (servers/resolve-tool eng (bench-tool tool)))]
+                          (keep #(some-> (:power %) str not-empty)
+                                (servers/entries-for row bare)))))
+              (distinct))
+        [:edit :edit_many]))
+
+(defn- edit-power-tokens
+  "The tokens a write power on the bench may go by: those this engine
+  serves edit under, then the literal `protected-edit-tokens`, which
+  stand as they always did."
+  [eng]
+  (into [] (distinct) (concat (edit-powers-served eng) protected-edit-tokens)))
+
 (defn- protected-edit-globs
   "The protected path globs that admit this call: those on the entry
-  the call is judged under, and those on the seat's other edit entry."
-  [vis gentry args]
+  the call is judged under, and those on the seat's other edit entries
+  — under whichever tokens this engine serves edit by."
+  [eng vis gentry args]
   (into (vec (when gentry (protected-globs (:filters gentry) args)))
         (comp (keep #(grants/capability-entry vis %))
               (mapcat #(protected-globs (:filters %) args)))
-        protected-edit-tokens))
+        (edit-power-tokens eng)))
 
 (defn- protected-verdict
   "How a bench edit's protected targets stand: nil when it writes none,
@@ -497,12 +522,12 @@
   naming the first that is not. The refusal is the BATCH's alone — a
   lone bench.edit reaches the rig without the flag, as it always has,
   and the rig refuses that write there."
-  [vis tname gentry args]
+  [eng vis tname gentry args]
   (when (some #(= tname (bench-tool %)) [:edit :edit_many])
     (let [targets (edit-targets args)
           guarded (filterv #(protected-path? (:path %)) targets)]
       (when (seq guarded)
-        (let [globs (protected-edit-globs vis gentry args)
+        (let [globs (protected-edit-globs eng vis gentry args)
               named? (fn [{:keys [path]}]
                        (and (clean-path? path)
                             (boolean (some #(path-glob-matches? % path)
@@ -689,17 +714,20 @@
   (hooks/hook :gate-policy-for-repo eng repository))
 
 (defn- bench-edit-admits-repo?
-  "Does this visibility's bench.edit or bench.edit_many — if it holds
-  either — admit this repository? No entry, or only ones filtered away
-  from this repository, answers false. The batch is many bench.edits
-  in one call, so a seat that holds it alone holds a write power on
-  the repository the way a seat that holds the single edit does: the
-  tokens are `protected-edit-tokens`, the two that write a path."
-  [vis repo]
+  "Does this visibility admit the TOOL bench__edit or bench__edit_many
+  on this repository, through whichever power serves it here? No
+  entry, or only ones filtered away from this repository, answers
+  false. The batch is many bench.edits in one call, so a seat that
+  holds it alone holds a write power on the repository the way a seat
+  that holds the single edit does. The tokens are the engine's own
+  (`edit-power-tokens`, ticket 9bc38c17): a seat whose write power is
+  a grouped `bench.write` holds edit as surely as one that names
+  bench.edit."
+  [eng vis repo]
   (boolean (some (fn [token]
                    (when-some [gentry (grants/capability-entry vis token)]
                      (not (:miss (filter-verdict (:filters gentry) {:repo repo})))))
-                 protected-edit-tokens)))
+                 (edit-power-tokens eng))))
 
 (defn- protected-branch?
   "Is this branch the repository's base, or one its own branch_pattern
@@ -723,12 +751,14 @@
   (when (= tname (bench-tool :prepare))
     (let [repo (some-> (:repo args) str not-empty)
           branch (some-> (:branch args) str not-empty)]
-      (when (and repo branch (not (bench-edit-admits-repo? vis repo)))
+      (when (and repo branch (not (bench-edit-admits-repo? eng vis repo)))
         (let [policy (repo-policy-of eng repo)]
           (when (if policy
                   (protected-branch? policy branch)
                   (not (path-glob-matches? reader-branch-pattern branch)))
-            {:repo repo :policy policy :branch branch}))))))
+            {:repo repo :policy policy :branch branch
+             :powers (or (not-empty (edit-powers-served eng))
+                         protected-edit-tokens)}))))))
 
 ;; ── invoke ──────────────────────────────────────────────────────────
 
@@ -1167,16 +1197,17 @@
   convention claims, from a grant that holds no bench.edit there: a
   reader who opened that worktree would land in a code seat's own, or
   take the branch name it wants next."
-  [tname {:keys [repo policy branch]}]
+  [tname {:keys [repo policy branch powers]}]
+  (let [named (str/join " or " (or (seq powers) protected-edit-tokens))]
   (throw (p/problem
           :gate-not-granted 403 "Not granted"
           {:detail
            (str "Invoking " tname " on " repo " at `" branch "` is"
-                " bench.edit, and this grant holds only bench.read"
+                " " named ", and this grant holds no write power"
                 " there: "
                 (if policy
                   (str "`" branch "` is " repo "'s base or a branch its"
-                       " branch_pattern would mint, and only bench.edit"
+                       " branch_pattern would mint, and only " named
                        " prepares one of those.")
                   (str repo " has no active repo_policy row, so every"
                        " branch on it but `read/<seat name>` is reserved.")))
@@ -1184,7 +1215,7 @@
            [(if policy
               "Prepare a branch outside the branch_pattern instead — `read/<seat name>`, by convention."
               (str "Prepare `read/<seat name>` to read " repo ", state a"
-                   " repo_policy for it, or prepare in an enrolled repository."))]})))
+                   " repo_policy for it, or prepare in an enrolled repository."))]}))))
 
 ;; ── the sitting that holds the row (ticket d7c854b3) ────────────────
 ;;
@@ -1483,7 +1514,7 @@
            ;; nothing is lost (ticket 5a887d35)
            args (coerce-args schema args)
            shape (seq (call-shape-errors schema args))
-           protected (protected-verdict vis tname gentry args)
+           protected (protected-verdict eng vis tname gentry args)
            args (bench-protected tname args protected)
            verdict (when gentry (filter-verdict (:filters gentry) args
                                                 (servers/glob-fields entry)))
@@ -1593,7 +1624,7 @@
               {:keys [row bare entry token]}
               (admitting-hit vis (servers/resolve-tool eng tname) args)
               gentry (when token (grants/capability-entry vis token))
-              protected (protected-verdict vis tname gentry args)
+              protected (protected-verdict eng vis tname gentry args)
               args (bench-protected tname args protected)
               verdict (when gentry (filter-verdict (:filters gentry) args
                                                    (servers/glob-fields entry)))

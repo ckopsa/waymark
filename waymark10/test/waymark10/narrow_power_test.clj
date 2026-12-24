@@ -948,20 +948,84 @@
 
   (testing "bench__prepare reads the batch as a write power on the repository"
     (let [admits? @#'gate/bench-edit-admits-repo?
-          vis-of (fn [scope] (get-in (world scope) [:session :visibility]))
-          many (vis-of [{:kind "bench.edit_many" :actions []
-                         :filter {:repo a-repo}}])]
-      (is (true? (admits? many a-repo)))
-      (is (false? (admits? many another-repo))
+          admits-in? (fn [scope repo]
+                       (let [w (world scope)]
+                         (admits? (:eng w) (get-in w [:session :visibility]) repo)))
+          many [{:kind "bench.edit_many" :actions [] :filter {:repo a-repo}}]]
+      (is (true? (admits-in? many a-repo)))
+      (is (false? (admits-in? many another-repo))
           "the filter still narrows it to its own repository")
-      (is (false? (admits? (vis-of [{:kind "bench.read" :actions []
-                                     :filter {:repo a-repo}}])
-                           a-repo))
+      (is (false? (admits-in? [{:kind "bench.read" :actions []
+                                :filter {:repo a-repo}}]
+                              a-repo))
           "a seat that only reads holds no write power")
-      (is (true? (admits? (vis-of [{:kind "bench.edit" :actions []
-                                    :filter {:repo a-repo}}])
-                          a-repo))
+      (is (true? (admits-in? [{:kind "bench.edit" :actions []
+                               :filter {:repo a-repo}}]
+                             a-repo))
           "and the single edit stands as it did"))))
+
+;; —— a write power is the tool's, whatever token serves it
+;;    (ticket 9bc38c17) —————————————————————————————————————————————
+
+(def ^:private grouped-powers
+  "A bench row that groups its tools as colton-tools does: no
+  bench.edit at all, and edit and edit_many under one bench.write."
+  [{:power "bench.read" :tools ["find" "read"] :why false
+    :constraints ["repo" "path"]}
+   {:power "bench.write" :tools ["edit" "edit_many"] :why false
+    :constraints ["repo" "path"]}])
+
+(defn- grouped-world
+  "`world`, over a bench row whose powers are `grouped-powers`."
+  [scope]
+  (let [log (atom [])
+        eng (fresh-engine log)
+        _ (inv/create! eng :mcp_server
+                       {:name "bench" :transport "stdio" :command "python3"
+                        :args ["-m" "bench" "--stdio"]
+                        :powers grouped-powers
+                        :note "The bench, its tools grouped."}
+                       {:principal colton})
+        worn (wear! eng scope)]
+    {:eng eng :log log :grant (:id worn)
+     :session {:principal clerk :visibility (:visibility worn)}}))
+
+(deftest a-grouped-write-power-prepares-its-repository
+  (let [admits? @#'gate/bench-edit-admits-repo?
+        block @#'gate/bench-prepare-block
+        refuse @#'gate/refuse-bench-prepare
+        prep (fn [w repo branch]
+               (block (:eng w) (get-in w [:session :visibility])
+                      "bench__prepare" {:repo repo :branch branch}))
+        detail (fn [b] (:detail (refusal #(refuse "bench__prepare" b))))
+        write (fn [repos] {:kind "bench.write" :actions [] :filter {:repo repos}})
+        reads {:kind "bench.read" :actions [] :filter {:repo a-repo}}]
+    (testing "a grouped power that serves edit is a write power"
+      (let [w (grouped-world [reads (write a-repo)])]
+        (is (true? (admits? (:eng w) (get-in w [:session :visibility]) a-repo)))
+        (is (nil? (prep w a-repo "main")))
+        (is (nil? (prep w a-repo "colton/abc")))))
+    (testing "the grouped power filtered to another repository is not"
+      (let [w (grouped-world [reads (write another-repo)])]
+        (is (false? (admits? (:eng w) (get-in w [:session :visibility]) a-repo)))
+        (is (some? (prep w a-repo "main")))))
+    (testing "read only is refused, and the refusal names this engine's power"
+      (let [w (grouped-world [reads])
+            b (prep w a-repo "colton/abc")]
+        (is (false? (admits? (:eng w) (get-in w [:session :visibility]) a-repo)))
+        (is (= ["bench.write"] (:powers b)))
+        (is (nil? (prep w a-repo "read/clerk"))
+            "with no active repo_policy, the reader's own branch stands")
+        (is (str/includes? (detail b) "bench.write"))
+        (is (not (str/includes? (detail b) "bench.edit")))
+        (is (str/includes? (detail (assoc b :policy {:data {}}))
+                           "only bench.write prepares"))))
+    (testing "the literal engine shape names its literal tokens"
+      (let [w (world [reads])
+            b (prep w a-repo "colton/abc")]
+        (is (= ["bench.edit" "bench.edit_many"] (:powers b)))
+        (is (str/includes? (detail (assoc b :policy {:data {}}))
+                           "only bench.edit or bench.edit_many prepares"))))))
 
 ;; ── a path-narrowed entry adds a file; it does not shut the bench
 ;;    (ticket d30c390f) ─────────────────────────────────────────────
