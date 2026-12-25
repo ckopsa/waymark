@@ -1,0 +1,255 @@
+(ns waymark10.secret-copy-test
+  "A secret's one copy (ticket c33f3cc1): the person who entered the
+  value copies it from their own browser, and nobody else can — no
+  other member, no agent, seat, grant or app act. The real handler on
+  memory storage, and a session cookie signed with the engine's own
+  session secret, as the browser sign-in mints it. No network."
+  (:require [buddy.sign.jwt :as jwt]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [waymark10.fixtures :as fx]
+            [waymark10.server.engine :as engine]
+            [waymark10.server.gate-proxy :as gate]
+            [waymark10.server.grants :as grants]
+            [waymark10.server.invoke :as inv]
+            [waymark10.server.mcp :as mcp]
+            [waymark10.server.secrets :as secrets]
+            [waymark10.server.store :as store]
+            [waymark10.server.store.memory :as memory]
+            [waymark10.types :as t]
+            [waymark10.wire :as wire])
+  (:import (java.time Instant)))
+
+;; ── the world ───────────────────────────────────────────────────────
+
+(def ^:private the-value "whsec-github-0123456789abcdef")
+
+(def ^:private clock (Instant/parse "2026-12-25T10:00:00Z"))
+
+(def ^:private session-secret "a-32-byte-session-secret-copy!!!")
+
+(def ^:private colton (t/principal {:id "colton" :display "Colton"}))
+
+(def ^:private mom (t/principal {:id "mom" :display "Mom"}))
+
+(def ^:private clerk
+  (t/principal {:id "copy-clerk" :type :agent :display "Clerk"
+                :model "secret-copy-test-model"}))
+
+(defn- world []
+  (let [eng (engine/engine
+             {:storage (memory/storage)
+              :resources [fx/meal]
+              :now-fn (fn [] clock)
+              :oidc {:issuer "https://idp.test/realms/home"
+                     :audience "copy-test"
+                     :jwks-uri "https://idp.test/certs"
+                     :app-url "https://app.test"
+                     :delegate-clients {"connector" "Claude"}
+                     :app-clients ["connector"]
+                     :app-ticket-secret "a-ticket-secret-for-the-copy-test"
+                     :rp {:client-id "ui" :client-secret "shh"
+                          :app-url "https://app.test"
+                          :cookie-name "waymark_session"
+                          :session-ttl-s 28800
+                          :session-secret session-secret}}})]
+    {:eng eng :h (engine/handler eng)}))
+
+(defn- cookie
+  "The session cookie the browser sign-in mints for `sub`."
+  [sub actor-type & [extra]]
+  (let [now (quot (System/currentTimeMillis) 1000)]
+    {"cookie" (str "waymark_session="
+                   (jwt/sign (merge {:sub sub :roles [] :actor_type actor-type
+                                     :display sub :iat now :exp (+ now 600)}
+                                    extra)
+                             session-secret {:alg :hs256}))}))
+
+;; what the row's page sends beside the cookie
+(def ^:private asks {"x-waymark-copy" "1"})
+
+(defn- copy [h id headers]
+  (h {:request-method :post :uri (str "/api/secrets/" id "/copy") :headers headers}))
+
+(defn- GET [h uri headers]
+  (h {:request-method :get :uri uri :headers headers}))
+
+(defn- leaks? [x] (str/includes? (pr-str x) the-value))
+
+(defn- absent?
+  "What an unknown route answers, and no value in it."
+  [resp]
+  (and (= 404 (:status resp)) (not (leaks? (:body resp)))))
+
+(defn- refused? [resp]
+  (and (not= 200 (:status resp)) (not (leaks? (:body resp)))))
+
+(defn- a-secret! [eng who]
+  (str (:id (:row (inv/create! eng :secret {:name "github-webhook" :value the-value}
+                               {:principal who})))))
+
+(defn- row-of [eng id]
+  (let [rdef (get (inv/resources eng) :secret)]
+    (inv/decode-row rdef
+                    (store/with-tx (:storage eng)
+                      (fn [tx] (store/load-row (:storage eng) tx :secret (str id) {}))))))
+
+(defn- transitions [eng id]
+  (store/with-tx (:storage eng)
+    #(store/transitions (:storage eng) % {:kind :secret :resource-id (str id)} {})))
+
+(defn- tool! [eng session tool-name args]
+  (get-in (mcp/message eng (mcp/door eng) (gate/rpc-of eng) session
+                       {:jsonrpc "2.0" :id 1 :method "tools/call"
+                        :params {:name tool-name :arguments args}})
+          [:result]))
+
+;; ── the owner copies ────────────────────────────────────────────────
+
+(deftest the-person-who-entered-the-value-copies-it
+  (let [{:keys [eng h]} (world)
+        id (a-secret! eng colton)
+        answer (atom nil)
+        logged (with-out-str
+                 (binding [*err* *out*]
+                   (reset! answer (copy h id (merge asks (cookie "colton" "human"))))))
+        resp @answer]
+    (testing "their own web session gets the value, never cached"
+      (is (= 200 (:status resp)))
+      (is (= the-value (:value (wire/read-json (:body resp)))))
+      (is (= "no-store" (get-in resp [:headers "Cache-Control"]))))
+    (testing "the copy is written on the row: who and when"
+      (let [row (row-of eng id)]
+        (is (= "colton" (get-in row [:data :copied_by])))
+        (is (= clock (get-in row [:data :copied_at])))
+        (is (= "colton" (get-in row [:data :copy_by])))))
+    (testing "the value is in no log line"
+      (is (not (str/includes? logged the-value))))
+    (testing "and in no history entry, no row document and no query"
+      (let [dev {"x-waymark-principal" "colton"}]
+        (is (not (leaks? (transitions eng id))))
+        (is (some #(= :copied (:action %)) (transitions eng id)))
+        (is (not (leaks? (:body (GET h (str "/api/secrets/" id "/-/history") dev)))))
+        (is (not (leaks? (:body (GET h (str "/api/secrets/" id) dev)))))
+        (is (not (leaks? (:body (GET h "/api/secrets" dev)))))))))
+
+(deftest a-person-who-replaces-the-value-is-the-one-who-copies-it
+  (let [{:keys [eng h]} (world)
+        id (str (:id (:row (inv/create! eng :secret {:name "asked-for"}
+                                        {:principal clerk}))))]
+    (testing "a row with no value yet has nobody to copy it"
+      (is (nil? (secrets/copier (row-of eng id))))
+      (is (absent? (copy h id (merge asks (cookie "colton" "human"))))))
+    (inv/invoke! eng :secret id :replace {:value the-value}
+                 {:principal mom
+                  :if-match (inv/etag :secret id (:version (row-of eng id)))})
+    (testing "the person who filled it may copy it, and the one who did not may not"
+      (is (= "mom" (secrets/copier (row-of eng id))))
+      (is (absent? (copy h id (merge asks (cookie "colton" "human")))))
+      (is (= 200 (:status (copy h id (merge asks (cookie "mom" "human")))))))))
+
+;; ── nobody else does ────────────────────────────────────────────────
+
+(deftest every-other-caller-gets-an-absent-door
+  (let [{:keys [eng h]} (world)
+        id (a-secret! eng colton)
+        own (cookie "colton" "human")]
+    (testing "a member who did not enter it"
+      (is (absent? (copy h id (merge asks (cookie "mom" "human"))))))
+    (testing "an agent's session, as the agent door mints it"
+      (is (absent? (copy h id (merge asks (cookie "copy-clerk" "agent"))))))
+    (testing "the owner named by dev headers, with no signed session"
+      (is (absent? (copy h id (merge asks {"x-waymark-principal" "colton"})))))
+    (testing "the owner's own session without the page's header, or from another site"
+      (is (absent? (copy h id own)))
+      (is (absent? (copy h id (merge asks own {"sec-fetch-site" "cross-site"})))))
+    (testing "the owner's own session wearing a grant, by header or as a guest"
+      (is (refused? (copy h id (merge asks own {"x-waymark-grant" "grant-copy-1"}))))
+      (is (refused? (copy h id (merge asks (cookie "colton" "human" {:grant "grant-copy-1"}))))))
+    (testing "the owner's own session beside a bearer"
+      (is (refused? (copy h id (merge asks own {"authorization" "Bearer not-a-token"})))))
+    (testing "no refusal stamped a copy"
+      (is (nil? (get-in (row-of eng id) [:data :copied_at]))))))
+
+(deftest no-grant-reads-the-value-through-the-mcp-door
+  (let [{:keys [eng]} (world)
+        id (a-secret! eng colton)
+        gid (str (:id (:row (inv/create! eng :grant
+                                         {:audience (:id clerk)
+                                          :scope [{:kind "secret"
+                                                   :actions ["copied" "replace" "used" "retire"]}]}
+                                         {:principal colton}))))
+        _ (inv/invoke! eng :grant gid :accept {} {:principal clerk})
+        session {:principal clerk :visibility (grants/visibility eng gid clerk)}]
+    (testing "a get answers the row without its value"
+      (is (not (leaks? (tool! eng session "waymark_get" {:kind "secret" :id id})))))
+    (testing "the engine's copy door is not the grant's to walk"
+      (let [r (tool! eng session "waymark_invoke"
+                     {:kind "secret" :id id :action "copied" :input {:by "copy-clerk"}})]
+        (is (:isError r))
+        (is (not (leaks? r)))
+        (is (nil? (get-in (row-of eng id) [:data :copied_at])))))))
+
+;; ── a value the engine minted ───────────────────────────────────────
+
+(deftest a-value-the-engine-minted-is-copied-by-nobody
+  (let [{:keys [eng h]} (world)
+        id (str (:id (:row (inv/create! eng :secret {:name "peer_key" :value the-value}
+                                        {:principal secrets/engine-actor}))))
+        row (row-of eng id)]
+    (testing "the row says why"
+      (is (seq (get-in row [:data :not_copyable])))
+      (is (nil? (secrets/copier row))))
+    (testing "and no session copies it"
+      (is (absent? (copy h id (merge asks (cookie "colton" "human"))))))))
+
+;; ── the chat card ───────────────────────────────────────────────────
+
+(defn- delegate [sub]
+  {"x-waymark-principal" (str "connector:" sub)
+   "x-waymark-actor-type" "agent"
+   "x-waymark-acts-for" sub})
+
+(defn- rpc [h headers method params]
+  (some-> (h {:request-method :post :uri "/api/-/mcp" :headers headers
+              :body (wire/write-json (cond-> {:jsonrpc "2.0" :id 1 :method method}
+                                       params (assoc :params params)))})
+          :body wire/read-json))
+
+(defn- app-session! [h sub]
+  (let [headers (delegate sub)
+        resp (h {:request-method :post :uri "/api/-/mcp" :headers headers
+                 :body (wire/write-json
+                        {:jsonrpc "2.0" :id 1 :method "initialize"
+                         :params {:protocolVersion mcp/protocol-version
+                                  :capabilities {:extensions {"io.modelcontextprotocol/ui"
+                                                              {:mimeTypes [mcp/app-mime]}}}
+                                  :clientInfo {:name "claude-ai" :version "1"}}})})]
+    (assoc headers "mcp-session-id" (get-in resp [:headers "Mcp-Session-Id"]))))
+
+(defn- app-tool [h as tool-name args]
+  (:result (rpc h as "tools/call" {:name tool-name :arguments args})))
+
+(deftest the-card-links-the-owner-to-the-page-and-never-copies
+  (let [{:keys [eng h]} (world)
+        id (a-secret! eng colton)
+        as (app-session! h "colton")
+        read (app-tool h as "waymark_app_read" {:kind "secret" :id id})]
+    (testing "the owner's card has the one link, to the row's own page"
+      (is (= (str "https://app.test/#/api/secrets/" id)
+             (get-in read [:structuredContent :copy_link]))))
+    (testing "the card's data holds no value"
+      (is (not (leaks? read))))
+    (testing "an app act cannot walk the engine's copy door"
+      (let [r (app-tool h as "waymark_app_act"
+                        {:kind "secret" :id id :action "copied" :input {:by "colton"}
+                         :ticket (get-in read [:structuredContent :ticket])})]
+        (is (:isError r))
+        (is (not (leaks? r)))
+        (is (nil? (get-in (row-of eng id) [:data :copied_at])))))
+    (testing "waymark_show's answer holds no value"
+      (is (not (leaks? (app-tool h as "waymark_show" {:kind "secret" :id id})))))
+    (testing "a member who did not enter it gets no link"
+      (let [r (app-tool h (app-session! h "mom") "waymark_app_read" {:kind "secret" :id id})]
+        (is (nil? (get-in r [:structuredContent :copy_link])))
+        (is (not (leaks? r)))))))

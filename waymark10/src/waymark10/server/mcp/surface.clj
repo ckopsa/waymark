@@ -26,6 +26,7 @@
             [waymark10.server.peer-surface :as peer-surface]
             [waymark10.server.problems :as p]
             [waymark10.server.routes.seats :as seat-routes]
+            [waymark10.server.secrets :as secrets]
             [waymark10.server.store :as store]
             [waymark10.types :as t]
             [waymark10.wire :as wire])
@@ -1083,6 +1084,13 @@
                 :proposed (when held (get-in env [:data :proposed]))
                 ;; the row's own page, the hash route `held/ui-link` builds
                 :link (when base (str base "/#" self))
+                ;; a secret its person may copy (ticket c33f3cc1): the
+                ;; same page, said as the place to copy it. The card
+                ;; never copies, and holds no value, only this link
+                :copy_link (when (and base (= :secret (:kind rdef))
+                                      (= (str (:id (:principal person)))
+                                         (secrets/copier env)))
+                             (str base "/#" self))
                 :fields (vec (for [f (:fields law)
                                    :let [v (if (and held (= :door f))
                                              (:door held)

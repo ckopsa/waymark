@@ -196,6 +196,7 @@
             [waymark10.server.routes.dashboard :as dashboard-routes]
             [waymark10.server.routes.gate :as gate-routes]
             [waymark10.server.routes.law-sweep :as law-sweep-routes]
+            [waymark10.server.routes.secret-copy :as secret-copy-routes]
             [waymark10.server.routes.mcp :as mcp-routes]
             [waymark10.server.routes.mirror :as mirror-routes]
             [waymark10.server.routes.integrations :as integrations-routes]
@@ -980,6 +981,12 @@
    ;; (server/gate-proxy). An engine without it has no hypermedia door
    ;; to the powers; the MCP door's two power tools still answer.
    {:module :gate :routes gate-routes/routes}
+
+   ;; a secret's one copy (ticket c33f3cc1): POST
+   ;; /api/secrets/{id}/copy answers the value to the person who entered
+   ;; it, signed in in their own browser, and to nobody else. It enrols
+   ;; no kind: the secret is core's. An engine without it copies nothing.
+   {:module :secret-copy :routes secret-copy-routes/routes}
 
    ;; the seat, the model and the sitting (docs/spec-seat.md, leg 1 of
    ;; waymark-fp62): the office an agent sits in, the price list its
