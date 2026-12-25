@@ -552,6 +552,7 @@
                :test :check :hosted_workflows :hosted_ok :person_paths
                :lanes :checks :orientation :enrolled_at :note :source_note
                :forge_cursor :forge_pass_at
+               :github_event_at :github_events_read_at
                :base_state :base_head :base_checked_at :base_red_from
                :base_ticket :required_on_forge
                :line_front :line_front_pr :line_front_waiting
@@ -570,7 +571,7 @@
            house's merge line as the merge pass last wrote it (ticket
            b85aded5)")
       (is (= #{:enrolled_at :note :source_note :forge_cursor
-               :forge_pass_at
+               :forge_pass_at :github_event_at :github_events_read_at
                :base_state :base_head :base_checked_at :base_red_from
                :base_ticket :required_on_forge
                :line_front :line_front_pr :line_front_waiting

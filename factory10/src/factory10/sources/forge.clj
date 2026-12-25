@@ -106,6 +106,7 @@
             [factory10.resources.pull-request :as pull-request]
             [factory10.resources.repo-policy :as policy]
             [factory10.resources.ticket :as ticket]
+            [factory10.sources.github-events :as events]
             [factory10.sources.runs :as runs]
             [factory10.week :as week]
             [factorykit.change :as change-kit]
@@ -2051,16 +2052,19 @@
   "The pass's own clock on the policy of each repository it ran over,
   with a maintenance write as `base_checked_at` is: a held pass and a
   repository that did not answer are stamped too, so a stamp that
-  stands still is a pass that stopped (ticket e674e558)."
+  stands still is a pass that stopped (ticket e674e558). The same write
+  says whether GitHub's events arrive there (ticket 004d9509)."
   [eng repositories log-fn]
   (let [ran (into #{} (map str) repositories)
-        at (now-of eng)]
+        at (now-of eng)
+        heard (events/heard eng log-fn)]
     (doseq [row (bench/policies eng :active)
             :let [repo (str (get-in row [:data :repository]))]
             :when (contains? ran repo)]
       (try
         (bench/mark-row! eng :repo_policy (str (:id row))
-                         {:forge_pass_at at} #{})
+                         (merge {:forge_pass_at at} (events/marks row heard at))
+                         #{})
         (catch Exception e
           (log-fn "the policy of " repo " was not stamped with the pass ("
                   (ex-message e) ")"))))))
