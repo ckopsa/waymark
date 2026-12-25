@@ -1311,6 +1311,66 @@
         "and the sitting is still open — the round ends on a push that
          landed, not on one that did not")))
 
+(defn- behind!
+  "The bench reads the branch `n` commits behind its base."
+  [w n & {:as more}]
+  (swap! (:state w) update-in [:answers "bench__status"] merge
+         (assoc more :behind n)))
+
+(deftest a-submit-on-a-moved-base-merges-it-in-before-the-push
+  ;; ticket c69b96b5: no conflict, so the branch is brought up to date
+  ;; at the submit, with no model, and no round is lost to it
+  (let [w (world)
+        _ (behind! w 2)
+        _ (answer! (:state w) "bench__pull"
+                   {:repo "ckopsa/waymark" :branch "waymark/one"
+                    :head a-head :merged true})
+        r (submit! w {:why "Fix the fixture's table list."})
+        tools (mapv :tool (:calls @(:state w)))
+        pulls (calls-of (:state w) "bench__pull")]
+    (is (false? (:isError r)) (text-of r))
+    (is (= 1 (count pulls)))
+    (is (= "base" (str (:from (:arguments (first pulls))))))
+    (is (< (.indexOf ^java.util.List tools "bench__pull")
+           (.indexOf ^java.util.List tools "bench__submit"))
+        "the base is merged in before the commit and the push")
+    (is (= "submitted" (name (:state (change-row w)))))
+    (is (= 1 (get-in (change-row w) [:data :rounds])))))
+
+(deftest a-submit-on-a-moved-base-that-conflicts-is-answered-at-once
+  ;; ticket c69b96b5: the seat hears it in the sitting that wrote the
+  ;; change, with the files named, and nothing is pushed
+  (let [w (world)
+        _ (behind! w 1)
+        _ (answer! (:state w) "bench__pull"
+                   {:refused "merge_conflict"
+                    :reason "CONFLICT (content): Merge conflict in src/a.clj"
+                    :conflicts ["src/a.clj"]})
+        r (submit! w {:why "Fix the fixture's table list."})
+        said (text-of r)]
+    (is (true? (:isError r)))
+    (is (str/includes? said "src/a.clj"))
+    (is (str/includes? said "bench__edit"))
+    (is (empty? (calls-of (:state w) "bench__submit"))
+        "nothing was committed or pushed")
+    (is (= "open" (name (:state (change-row w)))))
+    (is (= :open (:state (sitting-of w))))))
+
+(deftest a-submit-on-an-unmoved-base-asks-no-pull
+  (testing "a base that has not moved is as before"
+    (let [w (world)
+          r (submit! w {:why "Fix the fixture's table list."})]
+      (is (false? (:isError r)) (text-of r))
+      (is (empty? (calls-of (:state w) "bench__pull")))
+      (is (seq (calls-of (:state w) "bench__submit")))))
+  (testing "a merge the seat is resolving goes out as it stands"
+    (let [w (world)
+          _ (behind! w 1 :merge_in_progress true)
+          r (submit! w {:why "Take main."})]
+      (is (false? (:isError r)) (text-of r))
+      (is (empty? (calls-of (:state w) "bench__pull")))
+      (is (seq (calls-of (:state w) "bench__submit"))))))
+
 (deftest a-walled-submit-sets-the-head-its-recording-names
   ;; ticket 4977c3e9: a clone's wall answers bench__submit from the
   ;; seed's recording, {:status "done" :result {…}}, and no GitHub
