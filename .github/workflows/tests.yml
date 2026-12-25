@@ -767,16 +767,20 @@ jobs:
   # every test10 shard after Postgres setup. scripts/load-check.sh picks
   # the namespaces (all of them when deps or the checker change, or when
   # there is no base to diff) and starts the JVM through jvm-retry.sh.
-  # It runs on the self-hosted runner, which runs only this repository's
-  # own work: a fork's pull request never reaches it, and `gate` reads
-  # that skip as on purpose.
+  # It runs where the other suite jobs run — GitHub-hosted, unless a
+  # dispatch asks for runner=cluster — because `gate` needs it: pinned to
+  # [self-hosted, waymark], it sat queued with no runner on PR 2884 and
+  # `gate` never started (ticket 95796925; the 2026-10-03 outage in the
+  # header, again). timeout-minutes does not bound a queued job. A
+  # fork's pull request still skips it, and `gate` reads that skip as on
+  # purpose.
   load:
     needs: changes
     if: >-
       needs.changes.outputs.code == 'true' && needs.changes.outputs.waymark10 == 'true' &&
       (inputs.lane || 'engine') == 'engine' &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: [self-hosted, waymark]
+    runs-on: ${{ inputs.runner == 'cluster' && vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -2907,8 +2911,8 @@ jobs:
           # factorykit/ pull request must run that namespace.
           test10_sel=${RUN_WAYMARK10:-}
           if [ -n "${FOCUS_WAYMARK10:-}" ]; then test10_sel=true; fi
-          # load runs on the self-hosted runner, never for a fork's pull
-          # request: there its skip is on purpose.
+          # load never runs for a fork's pull request: there its skip is
+          # on purpose.
           load_sel=
           if [ "${OWN_BRANCH:-}" = true ]; then load_sel=${RUN_WAYMARK10:-}; fi
           for job in "quick $QUICK $quick_sel" \
