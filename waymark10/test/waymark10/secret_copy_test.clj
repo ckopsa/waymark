@@ -3,7 +3,10 @@
   value copies it from their own browser, and nobody else can — no
   other member, no agent, seat, grant or app act. The real handler on
   memory storage, and a session cookie signed with the engine's own
-  session secret, as the browser sign-in mints it. No network."
+  session secret, as the browser sign-in mints it. No network.
+  Ticket 4854db7a: a value a person entered before the entered-by field
+  existed is read from the row's log: the newest `replace`, when a
+  person made it."
   (:require [buddy.sign.jwt :as jwt]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
