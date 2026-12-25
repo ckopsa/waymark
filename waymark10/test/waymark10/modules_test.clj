@@ -394,6 +394,9 @@
                ;; one non-envelope answer, static and ahead of the
                ;; plural grammar
                "/api/walks/:id/export"
+               ;; a secret's value copied by the person who entered it
+               ;; (ticket c33f3cc1), static and ahead of the plural grammar
+               "/api/secrets/:id/copy"
                "/api/definitions/:id/sweep"
                "/api/surfaces/:name" "/api/surfaces/:name/:id"
                "/api/:plural" "/api/:plural/-/worksheet"
