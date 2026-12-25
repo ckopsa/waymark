@@ -562,6 +562,7 @@
 (def ^:private ci-runs-of mcp-notes/ci-runs-of)
 (def ^:private feedback-of mcp-notes/feedback-of)
 (def ^:private submit-means mcp-notes/submit-means)
+(def ^:private submit-ceilings mcp-notes/submit-ceilings)
 (def ^:private bench-dark-note mcp-notes/bench-dark-note)
 (def ^:private bench-refused-note mcp-notes/bench-refused-note)
 (def ^:private reference-of mcp-notes/reference-of)
@@ -1249,6 +1250,8 @@
           made (mcp-bench/bench-payload answer)
           refusal (mcp-bench/bench-refusal answer)
           means (submit-means policy change)
+          ;; the ceilings the sentence says, as values (ticket ca3d1414)
+          ceilings (submit-ceilings policy change)
           ;; what the last submit caused, for a change that HAS one:
           ;; a person's own branch, or a round this house already
           ;; pushed (R-12.31). A worktree the rig did not make is
@@ -1293,6 +1296,7 @@
                  path
                  (str mcp-bench/no-orientation-said means))
                "submit_means" means}
+        ceilings (assoc "submit_ceilings" ceilings)
         made (assoc "bench" {"repo" (str (or (:repo made) repo))
                              ;; the change's own branch, the one its submit
                              ;; pushes, not the rig's echo of it (ticket e2019ef0)
