@@ -988,6 +988,22 @@
                     {:label "Forge pass ran at"
                      :help "When the forge pass last ran over this repository, by the engine's clock. Every pass writes this at its end, also a pass whose calls were held by GitHub's rate limit and a pass GitHub did not answer, so a time that stands still here means the pass stopped. What the GitHub source could not read and Base read at say what the pass read."}}
     [:maybe :waymark/instant]]
+   ;; whether GitHub's events arrive (ticket 004d9509): the forge pass
+   ;; reads the `github` integration's newest receipts and writes these
+   ;; with its stamp, so a repository whose webhook was never made is
+   ;; named and not left to the timer without a word
+   [:github_event_at {:optional true
+                      :examples ["2026-12-24T18:02:00Z"]
+                      :x-display
+                      {:label "Last GitHub event at"
+                       :help "When the newest event GitHub sent the github integration for this repository arrived, by the receipt's own time. Empty with GitHub events read at set means none ever arrived: the repository has no webhook, and its pull requests move only on the forge pass's timer."}}
+    [:maybe :waymark/instant]]
+   [:github_events_read_at {:optional true
+                            :examples ["2026-12-25T09:00:00Z"]
+                            :x-display
+                            {:label "GitHub events read at"
+                             :help "When the forge pass last read the github integration's receipts for this repository. Empty while the house has no github integration."}}
+    [:maybe :waymark/instant]]
    ;; the base branch's own state (ticket ade81ae9), so a person reads
    ;; whether main is red without opening GitHub
    [:base_state {:optional true
@@ -1154,6 +1170,27 @@
 (def ^:private ^DateTimeFormatter since-format
   (.withZone (DateTimeFormatter/ofPattern "MM-dd HH:mm'Z'") ZoneOffset/UTC))
 
+(def github-silent-hours
+  "How long after the newest GitHub event a repository's pull requests
+  may move before its events are said to have stopped (ticket
+  004d9509)."
+  24)
+
+(defn github-silence
+  "What the policy's data says of GitHub's events, or nil: `:none` when
+  the pass read the receipts and none ever named this repository,
+  `:stopped` when its pull requests moved (`forge_cursor`) more than
+  `github-silent-hours` after the newest event. Pure."
+  [data]
+  (let [read-at (instant-of (:github_events_read_at data))
+        heard (instant-of (:github_event_at data))
+        moved (instant-of (:forge_cursor data))]
+    (cond
+      (nil? read-at) nil
+      (nil? heard) :none
+      (and moved (.isAfter moved (.plus heard (Duration/ofHours github-silent-hours))))
+      :stopped)))
+
 (defn- waited
   "How long since `since`, in the one unit a panel row has room for."
   [^Instant since ^Instant now]
@@ -1165,7 +1202,8 @@
 
 (defn summary-line
   "The policy's summary line, composed from the row's data: the
-  repository, then a red base and a held or red deploy, then the front
+  repository, then a red base, a held or red deploy and GitHub's
+  events when they never came or stopped, then the front
   pull request and what it waits on, then how many stand behind it,
   then the deploy or base state when nothing above said it, then
   `manual merge` when the house does not merge here. Pure: `now` is
@@ -1186,6 +1224,12 @@
                    (str "base red since " (.format since-format at))
                    "base red"))
                deploy
+               (case (github-silence data)
+                 :none "no GitHub events"
+                 :stopped (str "GitHub events stopped "
+                               (.format since-format
+                                        (instant-of (:github_event_at data))))
+                 nil)
                (if line_front_pr
                  (str "#" line_front_pr " front"
                       (when line_front_waiting
@@ -1222,21 +1266,36 @@
   is not among the checks the base pass read as required on the forge,
   the sentence that tells the owner to make it one. nil once every one
   is enforced, and nil while required_on_forge is absent — protection
-  that cannot be read is no alarm. It reads the policy row alone."
+  that cannot be read is no alarm. Then, while GitHub's events never
+  came or stopped (`github-silence`, ticket 004d9509), the sentence
+  that tells the owner to look at the webhook. It reads the policy row
+  alone."
   [row _]
   (let [d (:data row)
         on-forge (:required_on_forge d)]
     (when (= "active" (some-> (:state row) name))
-      (cond
-        (nil? (:enrolled_at d))
-        unenrolled-card
+      (or
+       (cond
+         (nil? (:enrolled_at d))
+         unenrolled-card
 
-        (some? on-forge)
-        (when-some [missing (seq (remove (set on-forge) (:required_checks d)))]
-          (str "After you merge the repo-kit pull request, make "
-               (clojure.string/join ", " (map #(str "`" % "`") missing))
-               (if (next missing) " required checks" " a required check")
-               " on your default branch: it is what the merge waits on."))))))
+         (some? on-forge)
+         (when-some [missing (seq (remove (set on-forge) (:required_checks d)))]
+           (str "After you merge the repo-kit pull request, make "
+                (clojure.string/join ", " (map #(str "`" % "`") missing))
+                (if (next missing) " required checks" " a required check")
+                " on your default branch: it is what the merge waits on.")))
+       (case (github-silence d)
+         :none (str "GitHub has sent no event for this repository: add a "
+                    "webhook to the github integration, with its secret, "
+                    "so pull requests move as they happen and not only on "
+                    "the forge pass's timer.")
+         :stopped (str "GitHub's events for this repository stopped at "
+                       (instant-of (:github_event_at d))
+                       " while its pull requests still moved: read the "
+                       "webhook's recent deliveries in the repository's "
+                       "settings.")
+         nil)))))
 
 ;; ── :repo_policy — what submit means, as a row ──────────────────────
 
