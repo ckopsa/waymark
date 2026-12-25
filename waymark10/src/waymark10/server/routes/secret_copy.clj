@@ -11,7 +11,9 @@
   and no delegate. The page sends X-Waymark-Copy, which a cross-site
   form cannot, and a cross-site fetch is refused on Sec-Fetch-Site. Any
   other caller gets the 404 an unknown route gets: to them the door is
-  absent, not refused.
+  absent, not refused. The person in their own browser whom the row
+  refuses gets that 404 with `copy_refused`, the one cause that
+  applied (secrets/refusal), so the page says it (ticket 4854db7a).
 
   The answer is the value alone, never cached. The copy is recorded on
   the row by secrets/copy! (who and when); the value is in no row
@@ -27,6 +29,9 @@
 
 (defn- absent []
   (p/problem :not-found 404 "Not found" {:detail "No such route."}))
+
+(defn- refused [why]
+  (p/problem :not-found 404 "Not found" {:detail why :copy_refused why}))
 
 (defn- browser-person
   "The id of the signed-in person whose own browser made this call, or
@@ -50,9 +55,13 @@
 
 (defn- copy-post [eng]
   (fn [req]
-    (let [pid (browser-person eng req)
-          v (when pid (secrets/copy! eng (get-in req [:path-params :id]) pid))]
-      (when-not v (throw (absent)))
+    (let [id (get-in req [:path-params :id])
+          pid (browser-person eng req)
+          v (when pid (secrets/copy! eng id pid))]
+      (when-not v
+        (throw (if-some [why (when pid (secrets/refusal eng id pid))]
+                 (refused why)
+                 (absent))))
       {:status 200
        :headers {"Content-Type" "application/json"
                  "Cache-Control" "no-store"

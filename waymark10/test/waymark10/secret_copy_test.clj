@@ -203,6 +203,73 @@
     (testing "and no session copies it"
       (is (absent? (copy h id (merge asks (cookie "colton" "human"))))))))
 
+;; ── a value entered under the old law (ticket 4854db7a) ─────────────
+
+(defn- as-under-the-old-law!
+  "Strip `copy_by` off the row, as a value entered before the copy
+  control existed was stored: only its history says who entered it."
+  [eng id]
+  (let [st (:storage eng)]
+    (store/with-tx st
+      (fn [tx]
+        (let [raw (store/load-row st tx :secret (str id) {:for-update true})]
+          (store/save-row! st tx :secret
+                           (update raw :data dissoc :copy_by "copy_by")
+                           (:version raw)))))))
+
+(deftest a-value-entered-before-copy-by-was-kept-is-copied-by-who-entered-it
+  (let [{:keys [eng h]} (world)
+        id (str (:id (:row (inv/create! eng :secret {:name "github-webhook"}
+                                        {:principal clerk}))))]
+    (inv/invoke! eng :secret id :replace {:value the-value}
+                 {:principal colton
+                  :if-match (inv/etag :secret id (:version (row-of eng id)))})
+    (as-under-the-old-law! eng id)
+    (testing "the row names nobody who entered it, as an old row does"
+      (is (nil? (get-in (row-of eng id) [:data :copy_by]))))
+    (testing "a member who did not enter it, and the one who made the row, do not copy it"
+      (is (absent? (copy h id (merge asks (cookie "mom" "human")))))
+      (is (absent? (copy h id (merge asks (cookie "copy-clerk" "human")))))
+      (is (nil? (get-in (row-of eng id) [:data :copied_at]))))
+    (testing "the person whose replace is in the history copies it"
+      (let [resp (copy h id (merge asks (cookie "colton" "human")))]
+        (is (= 200 (:status resp)))
+        (is (= the-value (:value (wire/read-json (:body resp)))))
+        (is (= "colton" (get-in (row-of eng id) [:data :copied_by])))))))
+
+;; ── each refusal says its own cause ─────────────────────────────────
+
+(defn- said [resp]
+  (:copy_refused (wire/read-json (:body resp))))
+
+(deftest each-refusal-says-its-own-cause
+  (let [{:keys [eng h]} (world)
+        id (a-secret! eng colton)
+        empty-id (str (:id (:row (inv/create! eng :secret {:name "asked-for"}
+                                              {:principal clerk}))))
+        mint! #(str (:id (:row (inv/create! eng :secret {:name % :value the-value}
+                                            {:principal secrets/engine-actor}))))
+        minted (mint! "peer_key")
+        retired (mint! "old_peer_key")
+        _ (inv/invoke! eng :secret retired :retire {}
+                       {:principal secrets/engine-actor
+                        :if-match (inv/etag :secret retired (:version (row-of eng retired)))})
+        own (merge asks (cookie "colton" "human"))]
+    (testing "a member who did not enter it is told that"
+      (let [resp (copy h id (merge asks (cookie "mom" "human")))]
+        (is (absent? resp))
+        (is (re-find #"You did not enter this value" (str (said resp))))))
+    (testing "a row with no value says there is nothing to copy"
+      (is (re-find #"No value is entered" (str (said (copy h empty-id own))))))
+    (testing "a minted value says the row's own sentence"
+      (is (= (get-in (row-of eng minted) [:data :not_copyable])
+             (said (copy h minted own)))))
+    (testing "a retired row says it is retired"
+      (is (re-find #"retired" (str (said (copy h retired own))))))
+    (testing "a call that is not a person's own browser is told no cause"
+      (is (nil? (said (copy h id (merge asks (cookie "copy-clerk" "agent"))))))
+      (is (nil? (said (copy h id (cookie "colton" "human"))))))))
+
 ;; ── the chat card ───────────────────────────────────────────────────
 
 (defn- delegate [sub]
