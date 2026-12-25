@@ -76,6 +76,7 @@
             [waymark10.holds :as holds]
             [waymark10.judgment :as judgment]
             [waymark10.resource :refer [defresource defhandler]]
+            [waymark10.schema :as schema]
             [waymark10.server.members :as members]
             [waymark10.types :as t]))
 
@@ -694,6 +695,10 @@
    {:x-display
     {:label "Judged on"
      :help "The deployments this verdict was judged on, by their ids, when the subject ran somewhere. Kept as given; the house's own walls for this judgment may read them."}}
+   :covers
+   {:x-display
+    {:label "Covers"
+     :help "The requirements of the subject this verdict accounts for, each by its key: done here, or moved to the ticket that now carries it. Kept as given; the house's own walls for this judgment may read them."}}
    :shots
    {:x-display
     {:label "Screenshots"
@@ -712,6 +717,33 @@
            [:map
             [:path [:string {:min 1 :max 512}]]
             [:caption [:string {:min 1 :max 200}]]]]])
+
+(def ^:private covers-entry-fields
+  [:map
+   [:key [:string {:min 1 :max 64}]]
+   [:state [:enum "done" "moved"]]
+   [:ticket {:optional true}
+    [:maybe [:re {:error/message "should be a ticket's uuid"}
+             "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"]]]])
+
+(defn- moved-names-its-ticket?
+  "A `moved` entry says where the requirement went; `done` needs no
+  ticket. Not a map is malli's map schema's to refuse, not this rule's."
+  [e]
+  (or (not (map? e))
+      (not= "moved" (:state e))
+      (some? (:ticket e))))
+
+;; one requirement accounted for: its key, done or moved, and where.
+;; The :json-schema is the map's own, as mcp_servers' power-entry spells
+;; it: an :and projects to allOf, which carries no properties.
+(def ^:private covers-form
+  [:maybe [:vector {:max 30}
+           [:and
+            {:json-schema (schema/json-schema covers-entry-fields)}
+            covers-entry-fields
+            [:fn {:error/message "A moved entry names the ticket that now carries it."}
+             #'moved-names-its-ticket?]]]])
 
 ;; ── :verdict — a row about a row ────────────────────────────────────
 
@@ -771,6 +803,9 @@
     ;; — a house's wall keyed by judgment (`verdict-guards-key`) does
     (entry :deployments {:optional true}
            [:maybe [:vector {:max 32} [:string {:min 1 :max 128}]]])
+    ;; the same: stated at `judge` and never again, since no door
+    ;; restates a verdict
+    (entry :covers {:optional true} covers-form)
     (entry :shots {:optional true} shots-form)
     ;; written by `reopen` and by nothing else — not in the create
     ;; model, so no body may name them
@@ -802,6 +837,7 @@
     (entry :corrects {:optional true :kind :verdict} [:maybe :waymark/ref])
     (entry :deployments {:optional true}
            [:maybe [:vector {:max 32} [:string {:min 1 :max 128}]]])
+    (entry :covers {:optional true} covers-form)
     (entry :shots {:optional true} shots-form)]
    :filterable {:state #{:eq :in}}
    :sortable {:fields [:created_at] :default "-created_at"}

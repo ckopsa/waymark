@@ -699,3 +699,51 @@
       (is (str/includes? (detail-of out) no-shots))
       (is (= 201 (:status (judge! eng (:seat w)
                                   (verdict-body w :shots two-shots))))))))
+
+;; ── 9. a verdict says which requirements it covers ──────────────────
+
+(def ^:private moved-to "5f0c2a7e-3b1d-4c8e-9a6f-2d7b8e1c4a90")
+
+(def ^:private two-covers
+  [{:key "R1" :state "done"}
+   {:key "R2" :state "moved" :ticket moved-to}])
+
+(deftest a-verdict-says-which-requirements-it-covers
+  (testing "the judge door stores the covers as given and answers them"
+    (let [{:keys [eng seat] :as w} (world)
+          said (judge! eng seat (verdict-body w :covers two-covers))]
+      (is (= 201 (:status said)))
+      (is (= two-covers (get-in said [:doc :data :covers])))
+      (is (= two-covers
+             (get-in (call! eng :get (get-in said [:doc :self]))
+                     [:doc :data :covers])))))
+  (testing "a body naming none is judged as it was before"
+    (let [{:keys [eng seat] :as w} (world)
+          said (judge! eng seat (verdict-body w))]
+      (is (= 201 (:status said)))
+      (is (nil? (get-in said [:doc :data :covers])))))
+  (testing "an unknown state is refused"
+    (let [{:keys [eng seat] :as w} (world)]
+      (is (= 422 (:status (judge! eng seat
+                                  (verdict-body w :covers [{:key "R1" :state "skipped"}])))))))
+  (testing "a moved entry with no ticket is refused"
+    (let [{:keys [eng seat] :as w} (world)]
+      (is (= 422 (:status (judge! eng seat
+                                  (verdict-body w :covers [{:key "R1" :state "moved"}])))))))
+  (testing "more than thirty entries are refused"
+    (let [{:keys [eng seat] :as w} (world)
+          thirty-one (vec (for [i (range 31)] {:key (str "R" i) :state "done"}))]
+      (is (= 422 (:status (judge! eng seat (verdict-body w :covers thirty-one)))))))
+  (testing "a query may name covers among its fields"
+    (let [{:keys [eng seat] :as w} (world)
+          _ (judge! eng seat (verdict-body w :covers two-covers))
+          r (call! eng :get "/api/verdicts?fields=covers")]
+      (is (= 200 (:status r)) (pr-str (:doc r)))))
+  (testing "no door restates a said verdict's covers"
+    (let [{:keys [eng seat] :as w} (world)
+          said (judge! eng seat (verdict-body w :covers two-covers))
+          self (get-in said [:doc :self])
+          out (call! eng :post (str self "/-/restate")
+                     :body {:covers [{:key "R1" :state "done"}]})]
+      (is (<= 400 (:status out)))
+      (is (= two-covers (get-in (call! eng :get self) [:doc :data :covers]))))))
