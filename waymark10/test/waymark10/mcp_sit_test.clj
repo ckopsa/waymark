@@ -1804,6 +1804,84 @@
       (change! "ckopsa/one" :submit)
       (is (= [tid] (keys (seats/stuck-walk-reasons eng "ticket")))))))
 
+;; Ticket 21385f46: a change the seat wrote went failing on a conflict
+;; with its moved base. Its ticket is back in the queue, and the walk
+;; hands it first with the paths in conflict, ahead of a ticket the
+;; queue's own order puts before it.
+
+(def ^:private conflicted-change-kind
+  "A change that goes failing, naming who wrote it, its red checks and
+  the paths it conflicts on."
+  (r/resource
+   {:kind :change
+    :plural "changes"
+    :states [:open :failing]
+    :initial :open
+    :terminal #{:failing}
+    :summary "{data.repository} · {state}"
+    :schema
+    [:map
+     [:born_from {:x-display {:label "Born from"}}
+      [:string {:min 1 :max 120}]]
+     [:repository {:x-display {:label "Which repository"}}
+      [:string {:min 1 :max 120}]]
+     [:author {:not-a-ref "The name of the seat that wrote it: a handle, not a row id."
+               :x-display {:label "Written by"}}
+      [:string {:min 1 :max 120}]]
+     [:failing_checks {:x-display {:label "Red checks"}}
+      [:vector [:string {:min 1 :max 200}]]]
+     [:conflicts {:optional true :x-display {:label "In conflict"}}
+      [:vector [:string {:min 1 :max 400}]]]]
+    :filterable {:state #{:eq :in} :born_from #{:eq}}
+    :sortable {:fields [:repository] :default "repository"}
+    :actions
+    {:fail {:from #{:open} :to :failing
+            :safety {:idempotent true :reversible false :confirm false
+                     :one-way "A test kind: nothing takes the red back."}
+            :display {:label "Fail" :style :primary :order 1}}}}))
+
+(defn- conflicted-queue!
+  "A ticket seat's queue of two open tickets, `A fresh ask` first by
+  title and `B returned ask`, whose change the seat wrote went failing
+  naming `checks`. → [handler fresh-id returned-id]."
+  [checks]
+  (let [eng (fresh-engine [fx/meal ticket-kind conflicted-change-kind])
+        _ (open-ticket-seat! eng)
+        ticket! #(str (:id (:row (inv/create! eng :ticket
+                                              {:title % :repo "ckopsa/one"}
+                                              {:principal person}))))
+        fresh (ticket! "A fresh ask")
+        returned (ticket! "B returned ask")
+        ch (:row (inv/create! eng :change
+                              {:born_from (str "ticket:" returned)
+                               :repository "ckopsa/one"
+                               :author "ticket-builder"
+                               :failing_checks checks
+                               :conflicts ["src/a.clj" "src/b.clj"]}
+                              {:principal person}))]
+    (inv/invoke! eng :change (str (:id ch)) :fail nil {:principal person})
+    [(engine/handler eng) fresh returned]))
+
+(defn- sat-rows [h]
+  (let [[sid _] (initialize! h)
+        r (tool h (with-session sid) "waymark_sit" {:key ticket-key})]
+    (is (false? (:isError r)) (text-of r))
+    (get-in (doc-of r) [:walk :rows])))
+
+(deftest a-conflicted-change-is-its-seats-current-work
+  (testing "the ticket whose change conflicts is handed first, naming its paths"
+    (let [[h fresh returned] (conflicted-queue! ["merge-conflict"])
+          rows (sat-rows h)]
+      (is (= [returned fresh] (mapv :id rows)))
+      (is (= "conflicted_change" (:why (first rows))))
+      (is (= ["src/a.clj" "src/b.clj"] (:conflicts (first rows))))
+      (is (nil? (:conflicts (second rows))))))
+  (testing "a change red on its checks with no conflict leaves the queue as it was"
+    (let [[h fresh returned] (conflicted-queue! ["gate"])
+          rows (sat-rows h)]
+      (is (= [fresh returned] (mapv :id rows)))
+      (is (every? #(nil? (:conflicts %)) rows)))))
+
 (deftest a-queue-of-only-stuck-tickets-is-stamped-as-having-walked-nothing
   ;; Ticket 7ae97cd5: the held-row case above the ticket kinds proves the
   ;; stamp over a queue another open sitting holds. A stuck change

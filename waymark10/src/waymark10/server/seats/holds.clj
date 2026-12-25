@@ -617,6 +617,49 @@
   [eng walk]
   (set (keys (stuck-walk-reasons eng walk))))
 
+(defn conflicted-walk-marks
+  "The tickets of a ticket walk whose change THIS seat wrote went
+  `failing` on a conflict with its moved base (ticket 21385f46): the
+  rig refused the merge, and the change names `merge-conflict` among
+  its failing checks. The `fail` sends the ticket back to the queue
+  through `return`, where it sorts by priority and age behind work the
+  seat never began; it is the seat's current work instead, so the sit
+  hands it first and its row names the change, its pull request and
+  the paths in conflict. → {ticket-id mark}, each mark
+  {\"why\" \"conflicted_change\" \"change\" id \"conflicts\" [path]
+  \"pr\" number}. Empty for any other walk, for a seat with no name and
+  for an engine that serves no change."
+  [eng seat-row]
+  (let [seat-name (some-> (get-in seat-row [:data :name]) str not-empty)
+        rdef (when (and seat-name
+                        (= "ticket" (str (get-in seat-row [:data :walk]))))
+               (get (inv/resources eng) :change))]
+    (if-not rdef
+      {}
+      (into {}
+            (keep (fn [change]
+                    (let [born (str (get-in change [:data :born_from]))
+                          ticket-id (when (str/starts-with? born groomed-walk-prefix)
+                                      (not-empty (subs born (count groomed-walk-prefix))))
+                          number (get-in change [:data :number])
+                          paths (some->> (get-in change [:data :conflicts])
+                                         (map str) vec not-empty)]
+                      (when (and ticket-id
+                                 (= seat-name (str (get-in change [:data :author])))
+                                 (some #(= "merge-conflict" (str %))
+                                       (get-in change [:data :failing_checks])))
+                        [ticket-id (cond-> {"why" "conflicted_change"
+                                            "change" (str (:id change))}
+                                     paths (assoc "conflicts" paths)
+                                     (some? number) (assoc "pr" number))]))))
+            (try
+              (->> (store/with-tx (:storage eng)
+                     (fn [tx]
+                       (hooks/hook :factory-changes eng tx {:state "failing"}
+                                   stuck-scan-limit)))
+                   (map #(inv/decode-row rdef %)))
+              (catch Exception _ nil))))))
+
 (defn named-walk-row
   "The walk row a fire's text named, as the sit reads it (ticket
   7af7d506): the id itself when it is a row of the kind the seat walks,

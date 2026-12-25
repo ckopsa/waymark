@@ -168,6 +168,7 @@
             [waymark10.server.router :as router]
             [waymark10.server.seats :as seats]
             [waymark10.server.seats.grant :as seat-grant]
+            [waymark10.server.seats.holds :as seat-holds]
             [waymark10.server.seats.unsat :as unsat]
             [waymark10.server.store :as store]
             [waymark10.server.transcripts :as transcripts]
@@ -1026,10 +1027,11 @@
         ;; read once for the sit: the tickets beside a stuck change
         ;; are out of the walk whichever try claims (ticket 6bdaf6fe)
         stuck (seats/stuck-walk-reasons eng (get-in seat [:data :walk]))
+        conflicted (seat-holds/conflicted-walk-marks eng seat)
         ;; the claimed rows a closed sitting's grace holds, named apart
         graced (seats/graced-row-ids eng seat-id (:id sitting))
         walk-past (fn [taken only]
-                    (walk-of eng call sitter-sees seat taken held only stuck))]
+                    (walk-of eng call sitter-sees seat taken (concat held (keys conflicted)) only stuck))]
     (loop [n 1
            taken (seats/claimed-rows eng seat-id (:id sitting))]
       (let [only (when (and named (not (contains? taken named))) named)
@@ -1052,7 +1054,8 @@
                               (->> (with-lease-ends eng))
                               (with-other-seat-reasons
                                 (seats/other-seats-row-ids eng seat-id))
-                              (with-failing-change mark named))
+                              (with-failing-change mark named)
+                              (mcp-notes/with-conflicted-changes conflicted))
                     :named-held? (boolean (and named (contains? seen named)))
                     ;; named, held by nobody, and still not handed: the
                     ;; walk withheld it and the queue's rows stand in
