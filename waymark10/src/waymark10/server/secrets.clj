@@ -331,15 +331,59 @@
       (let [who (or (:copy_by d) (:created_by d))]
         (some-> (if (map? who) (:id who) who) str not-empty)))))
 
+(defn- entered-in-log
+  "Who entered the value of a row filled before `copy_by` was kept
+  (ticket 4854db7a): the actor of the newest `replace` in the row's
+  log, when that actor is a person. :none when the log has no
+  replace, nil when its newest one is no person's."
+  [eng id]
+  (let [st (:storage eng)
+        ts (store/with-tx st
+             #(store/transitions st % {:kind :secret :resource-id (str id)} {}))
+        r (last (filter #(= "replace" (some-> (:action %) name)) ts))]
+    (cond
+      (nil? r) :none
+      (= "human" (some-> (get-in r [:actor :type]) name))
+      (some-> (get-in r [:actor :id]) str not-empty))))
+
+(defn- copier-of
+  "`copier`, with the row's log read for a value entered before
+  `copy_by` was kept: the person whose replace entered it, or, with no
+  replace, the one who made the row."
+  [eng id row]
+  (when-some [who (copier row)]
+    (if (some? (get-in row [:data :copy_by]))
+      who
+      (let [e (entered-in-log eng id)]
+        (if (= :none e) who e)))))
+
+(defn refusal
+  "Why `pid`, signed in in their own browser, does not copy secret
+  `id`: the one cause that applied, said to them. nil when they may,
+  or when there is no such row."
+  [eng id pid]
+  (when-some [row (row-of eng id)]
+    (let [d (:data row)]
+      (cond
+        (not= "active" (some-> (:state row) name))
+        "This secret is retired, and its value went with it, so there is nothing to copy."
+        (or (nil? (:value_set_at d)) (str/blank? (str (:value d))))
+        "No value is entered, so there is nothing to copy."
+        (not (str/blank? (str (:not_copyable d))))
+        (str (:not_copyable d))
+        (not= (str pid) (copier-of eng id row))
+        "You did not enter this value, so you do not copy it: only the person who entered it does."))))
+
 (defn copy!
-  "→ the value of secret `id` when `pid` is its `copier`, after the copy
-  is recorded on the row (who and when, never the value); nil
+  "→ the value of secret `id` when `pid` is its copier (`copier`, with
+  the log read for a row filled before `copy_by` was kept), after the
+  copy is recorded on the row (who and when, never the value); nil
   otherwise. The one read of a value that leaves the engine, and only
   routes.secret-copy makes it, for a person's own browser."
   [eng id pid]
   (when-some [row (row-of eng id)]
     (let [v (some-> (get-in row [:data :value]) str not-empty)]
-      (when (and v (some? pid) (= (str pid) (copier row)))
+      (when (and v (some? pid) (= (str pid) (copier-of eng id row)))
         (inv/invoke! eng :secret (str id) :copied {:by (str pid)}
                      {:principal engine-actor})
         v))))
