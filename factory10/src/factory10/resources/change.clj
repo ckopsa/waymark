@@ -116,6 +116,7 @@
   (:require [clojure.string :as str]
             [factory10.bench :as bench]
             [factory10.change-facts :as facts]
+            [factory10.submit-base :as round]
             [factory10.mirror :refer [source-principal]]
             [factory10.resources.ticket :as ticket]
             [factorykit.ask :as ask]
@@ -598,23 +599,6 @@
                    :last_round_kind (when base-only "base_merge")}
             commit (assoc :head_sha (str commit)))))
 
-(defn- base-only-round?
-  "True when the bench says all that is new since the last push is
-  merges of the base (ticket 50f09817): one merge or more, no other
-  commit and no dirty path. That round is upkeep, not a fix cycle, so
-  the round ceiling does not stop it and it does not count. A status
-  with no `since_push`, or no status at all, is a round like any other."
-  [status]
-  (let [since (:since_push status)
-        n (fn [v] (cond (sequential? v) (count v)
-                        (number? v) (long v)
-                        :else -1))]
-    (boolean
-     (and (map? since)
-          (pos? (n (:merges_of_base since)))
-          (zero? (n (:other_commits since)))
-          (zero? (n (:dirty_paths since)))))))
-
 (defn- rig-refusal!
   "The rig's own refusal, said again as this door's.
 
@@ -724,7 +708,7 @@
       ;; `open`: the retry records that round as the first submit
       ;; would have, and asks the rig nothing (ticket 55dacf17).
       (landed-unrecorded row status)
-      (the-round row branch (base-only-round? status)
+      (the-round row branch (round/base-only? status)
                  (landed-unrecorded row status))
       ;; A clean worktree is refused only when nothing is owed: a
       ;; landing that failed outside the worktree is retried by the
@@ -736,7 +720,9 @@
       (let [;; the lane's own ceiling when every path sits in one
             ;; (ticket bacb84f2), and max_lines otherwise
             ceiling (bench/max-lines-for policy (:paths status))
-            base-only (base-only-round? status)
+            base-only (round/base-only? status)
+            ;; a moved base is merged in first (ticket c69b96b5)
+            _ (round/merge-base-in! ctx repo branch status)
             answer (bench/ask ctx :submit
                               (cond-> {:repo repo
                                        :branch branch
@@ -1248,7 +1234,7 @@
       ;; at the ceiling a round that only merges the base passes
       ;; (ticket 50f09817); an unreachable rig counts it as any other
       (if (or (< rounds ceiling)
-              (base-only-round?
+              (round/base-only?
                (bench/ask ctx :status
                           {:repo (str (get-in row [:data :repository]))
                            :branch (bench/branch-of row policy)})))
