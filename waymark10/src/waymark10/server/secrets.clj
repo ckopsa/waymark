@@ -19,7 +19,17 @@
   is scrubbed too. Scrubbing reads every spelling of a value (`forms`),
   a forward's error is scrubbed as its answer is (`scrub-error`), and
   an argument no secret can fill refuses by its name and type before
-  any value is read (`shape-problem`, ticket 7daae831)."
+  any value is read (`shape-problem`, ticket 7daae831).
+
+  ONE PERSON COPIES IT (ticket c33f3cc1). The person who entered the
+  value (`copy_by`) copies it to their clipboard from the row's own page
+  in Waymark, in their own browser: `copy!` is read by one route,
+  routes.secret-copy, which answers only a signed session cookie with
+  no bearer, grant or peer behind it. No door reads the value, so no
+  agent, seat, grant, app act or peer reaches it, whatever its scope.
+  Each copy is recorded through the engine's hidden `copied` door: who
+  and when, never the value. A value the engine minted has no copier,
+  and `not_copyable` says why."
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
             [waymark10.guards :as g]
@@ -75,6 +85,13 @@
     (t/allow)
     (t/deny)))
 
+(g/defguard the-engine-records-the-copy
+  {:reads [:principal]
+   :hide true
+   :explain "The engine records a copy when the person who entered the value copies it from the row's own page."}
+  [_row _inp ctx]
+  (if (the-engine? ctx) (t/allow) (t/deny)))
+
 (g/defguard the-engine-retires-it
   {:reads [:principal]
    :hide true
@@ -84,19 +101,38 @@
 
 ;; ── handlers ────────────────────────────────────────────────────────
 
+(def ^:private minted-why
+  "The engine minted this value for its own use and no person entered it, so nobody copies it.")
+
+(defn- entered-by
+  "What entering a value writes beside it: the person who may copy it,
+  or, when the engine minted it, why nobody may."
+  [ctx]
+  (if (a-person? ctx)
+    {:copy_by (str (get-in ctx [:principal :id])) :not_copyable nil}
+    {:copy_by nil :not_copyable minted-why}))
+
 (defn- born [row ctx]
-  (update row :data assoc
-          :created_by (str (get-in ctx [:principal :id]))
-          :value_set_at (when (some? (get-in row [:data :value])) (:now ctx))))
+  (let [filled? (some? (get-in row [:data :value]))]
+    (update row :data
+            (fn [data]
+              (cond-> (assoc data
+                             :created_by (str (get-in ctx [:principal :id]))
+                             :value_set_at (when filled? (:now ctx)))
+                filled? (merge (entered-by ctx)))))))
 
 (defhandler replace-value [row inp ctx]
   (update row :data
           (fn [data]
-            (cond-> (assoc data :value (:value inp) :value_set_at (:now ctx))
+            (cond-> (merge (assoc data :value (:value inp) :value_set_at (:now ctx))
+                           (entered-by ctx))
               (contains? inp :note) (assoc :note (:note inp))))))
 
 (defhandler stamp-used [row _inp ctx]
   (assoc-in row [:data :used_at] (:now ctx)))
+
+(defhandler stamp-copied [row inp ctx]
+  (update row :data assoc :copied_at (:now ctx) :copied_by (str (:by inp))))
 
 (defhandler clear-value [row _inp _ctx]
   (assoc-in row [:data :value] nil))
@@ -174,7 +210,30 @@
                :x-display
                {:label "Last used"
                 :help "When the engine last put the value into a call. Engine-written."}}
-     [:maybe :waymark/instant]]]
+     [:maybe :waymark/instant]]
+    [:copy_by {:optional true
+               :x-ref {:principal true}
+               :x-display
+               {:label "May copy it"
+                :help "The person who entered the value: the one person who may copy it, from this row's own page in Waymark. Engine-written."}}
+     [:maybe [:string {:max 200}]]]
+    [:not_copyable {:optional true
+                    :x-display
+                    {:widget "prose"
+                     :label "Why nobody copies it"
+                     :help "Said when the value cannot be copied by design. Engine-written."}}
+     [:maybe [:string {:max 480}]]]
+    [:copied_at {:optional true
+                 :x-display
+                 {:label "Last copied"
+                  :help "When the value was last copied to a clipboard. Engine-written."}}
+     [:maybe :waymark/instant]]
+    [:copied_by {:optional true
+                 :x-ref {:principal true}
+                 :x-display
+                 {:label "Last copied by"
+                  :help "Who copied it then; the value itself is never written down. Engine-written."}}
+     [:maybe [:string {:max 200}]]]]
    :create-schema
    [:map
     name-field
@@ -225,6 +284,17 @@
               :one-way "Bookkeeping the engine writes as it forwards a call; the next forward moves it again."}
      :handler stamp-used
      :display {:label "Used"}}
+    ;; ticket c33f3cc1: routes.secret-copy records a person's copy here,
+    ;; as the engine; the value is in no input and no answer of it
+    :copied
+    {:from #{:active} :to :active
+     :input [:map [:by [:string {:min 1 :max 200}]]]
+     :guards [the-engine-records-the-copy]
+     :replay false
+     :safety {:idempotent true :reversible false :confirm false
+              :one-way "Bookkeeping the engine writes when the person copies the value; the next copy moves it again."}
+     :handler stamp-copied
+     :display {:label "Copied"}}
     ;; ticket a1a5a520: a secret the engine minted for a row that no
     ;; longer names it (a peer's lapsed or replaced key) is retired by
     ;; the engine's hand, and its value goes with it
@@ -246,6 +316,33 @@
       (some->> (store/with-tx st
                  (fn [tx] (store/load-row st tx :secret (str id) {})))
                (inv/decode-row rd)))))
+
+(defn copier
+  "Who may copy this row's value: the person who entered it, or, on a
+  row filled before `copy_by` was kept, the one who made it. nil when
+  nobody may: no value yet, the row retired, or a value the engine
+  minted (`not_copyable` says so). `row` is a decoded row or an
+  envelope, its state a keyword or a string."
+  [row]
+  (let [d (:data row)]
+    (when (and (= "active" (some-> (:state row) name))
+               (some? (:value_set_at d))
+               (str/blank? (str (:not_copyable d))))
+      (let [who (or (:copy_by d) (:created_by d))]
+        (some-> (if (map? who) (:id who) who) str not-empty)))))
+
+(defn copy!
+  "→ the value of secret `id` when `pid` is its `copier`, after the copy
+  is recorded on the row (who and when, never the value); nil
+  otherwise. The one read of a value that leaves the engine, and only
+  routes.secret-copy makes it, for a person's own browser."
+  [eng id pid]
+  (when-some [row (row-of eng id)]
+    (let [v (some-> (get-in row [:data :value]) str not-empty)]
+      (when (and v (some? pid) (= (str pid) (copier row)))
+        (inv/invoke! eng :secret (str id) :copied {:by (str pid)}
+                     {:principal engine-actor})
+        v))))
 
 (declare forms)
 

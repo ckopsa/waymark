@@ -313,6 +313,9 @@ async function renderResource(view, doc, hints) {
   /* a peer's page says where its pairing is; an agent's held proposal
      of a peer says what it would connect (195-peer-connect.js) */
   if (kind === "peer") panel.append(peerPairing(doc), peerAsks(doc));
+  /* a secret's page copies its value for the person who entered it
+     (196-secret-copy.js) */
+  if (kind === "secret") panel.append(secretCopy(doc));
   /* a peer's held ask: what it asks to do here, and what it may do now */
   if (kind === "held_call" && doc.data?.tool === "peer.restate" &&
       / asks to do this here: /.test(String(doc.data?.shown || "")))

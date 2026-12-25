@@ -149,11 +149,14 @@
       if (dl.firstChild) app.appendChild(dl);
       cards.forEach(function (c) { app.appendChild(c); });
       if (row.firstChild) app.appendChild(row);
-      if (link) {
+      // a secret its person may copy: the same page, where the copy is
+      // made; this card never copies
+      var copyLink = view.copy_link;
+      if (copyLink || link) {
         // the one address the page knows: the row's own, built by the server
-        var open = el("button", "Open in Waymark", "open");
+        var open = el("button", copyLink ? "Open in Waymark to copy" : "Open in Waymark", "open");
         open.addEventListener("click", function () {
-          request("ui/open-link", { url: link }).catch(failed);
+          request("ui/open-link", { url: copyLink || link }).catch(failed);
         });
         app.appendChild(open);
       }

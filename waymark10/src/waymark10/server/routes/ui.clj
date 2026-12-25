@@ -216,6 +216,16 @@
     :is "The secret dialog's second copy button, where the dialog has one."}
    {:name "secret.close"
     :is "The secret dialog's Done button, which closes it."}
+   {:name "secret-copy"
+    :is "The panel on a secret row's own page that copies its value to the clipboard; the value is never drawn, so a scene cannot read it."}
+   {:name "secret-copy.copy"
+    :is "The panel's Copy value button."}
+   {:name "secret-copy.said"
+    :is "The line the panel says after a copy: Copied, or why it did not."}
+   {:name "secret-copy.why"
+    :is "The sentence the panel shows in place of the button when the value cannot be copied."}
+   {:name "secret-copy.last"
+    :is "The line that says when the value was last copied."}
    {:name "report"
     :is "The dialog that reports a bulk action's verdicts."}
    {:name "report.row"
