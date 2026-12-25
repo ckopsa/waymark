@@ -554,6 +554,21 @@
   (str " The row your fire text names, " row-id ", is held by another "
        "open sitting. Walk the row below instead of it."))
 
+(defn with-conflicted-changes
+  "The walk with each ticket row `marks` names (`seat-holds/conflicted-
+  walk-marks`, ticket 21385f46) marked and moved to the front, in the
+  queue's order among themselves: a change the seat wrote conflicts
+  with its moved base, so that ticket is its current work, and the row
+  says which change, pull request and paths it is."
+  [walk marks]
+  (if (and (seq marks) (seq (get walk "rows")))
+    (update walk "rows"
+            (fn [rows]
+              (let [mark-of #(get marks (str (get % "id")))
+                    marked (mapv #(if-some [m (mark-of %)] (merge % m) %) rows)]
+                (into (filterv mark-of marked) (remove mark-of marked)))))
+    walk))
+
 (defn with-failing-change
   "The walk with the named ticket's row marked (`seats/failing-change-mark`,
   ticket c91b3af9): the fire named the seat's own failing change, so
