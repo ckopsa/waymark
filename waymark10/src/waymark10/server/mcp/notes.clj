@@ -787,13 +787,78 @@
         (println "waymark10 bench feedback failed -" (ex-message e)))
       nil)))
 
+(defn- lane-prefix-ceiling
+  "The `lane_max_lines` ceiling whose prefix holds `path`, the longest
+  prefix first, as factory10's `bench/lane-max-lines-of` judges it."
+  [lane-max-lines path]
+  (some (fn [[k n]]
+          (let [p (str/replace (if (keyword? k) (subs (str k) 1) (str k))
+                               #"/+$" "")]
+            (when (and (integer? n) (not-empty p)
+                       (or (= path p)
+                           (str/starts-with? path (str p "/"))))
+              n)))
+        (sort-by #(- (count (str (key %)))) lane-max-lines)))
+
+(defn submit-area
+  "Where a change's work lives: its `lane`. THE LANE IS THE AREA
+  (ticket ca3d1414): one path as a string, or one to three as a list,
+  so the ticket's area and the lane's ceiling are one mechanism, not
+  two. Nil when the change names none."
+  [change]
+  (let [lane (get-in change [:data :lane])]
+    (->> (if (sequential? lane) lane [lane])
+         (keep #(some-> % str (str/replace #"/+$" "") not-empty))
+         distinct
+         vec
+         not-empty)))
+
+(defn- ceilings-of
+  "What a submit may hold, read from the policy row a person stated and
+  the change's area — never from anything the seat says (ticket
+  ca3d1414). An area wears a `lane_max_lines` ceiling only when every
+  one of its paths stands under one, and then the smallest of them.
+  `max_lines_outside` and `uncounted_paths` are the application's
+  fields: absent, they are not read."
+  [d change]
+  (let [area (submit-area change)
+        lane-lines (when area
+                     (let [ns (map #(lane-prefix-ceiling (:lane_max_lines d) %) area)]
+                       (when (every? some? ns) (apply min ns))))
+        outside (when (and area (integer? (:max_lines_outside d)))
+                  (long (:max_lines_outside d)))
+        uncounted (when (sequential? (:uncounted_paths d))
+                    (->> (:uncounted_paths d)
+                         (keep #(some-> % str not-empty))
+                         vec
+                         not-empty))]
+    {:lines (long (or lane-lines (:max_lines d) 400))
+     :lane-lines lane-lines
+     :area area
+     :outside outside
+     :uncounted (when outside uncounted)}))
+
+(defn submit-ceilings
+  "The ceilings `submit_means` says, as values beside it: `max_lines`
+  always, and `max_lines_outside`, `area` and `uncounted_paths` when
+  the change has an area and the policy states an outside ceiling.
+  Nil for a repository with no policy."
+  [policy change]
+  (when policy
+    (let [{:keys [lines area outside uncounted]} (ceilings-of (:data policy) change)]
+      (cond-> {"max_lines" lines}
+        outside (assoc "max_lines_outside" outside "area" area)
+        uncounted (assoc "uncounted_paths" uncounted)))))
+
 (defn submit-means
   "What `submit` does on this seat, in one sentence built from the
   policy. The model reads it and asks for nothing: the sentence says
   whether a push opens a pull request, who merges, how large the
   change may be, and how many rounds it gets. A change whose lane a
   `lane_max_lines` prefix names is told that lane's ceiling (ticket
-  bacb84f2), as factory10's `bench/lane-max-lines-of` judges it."
+  bacb84f2), as factory10's `bench/lane-max-lines-of` judges it. It
+  ends with the ways out of an over-ceiling refusal, and trimming is
+  not one of them (ticket ca3d1414)."
   [policy change]
   (if (nil? policy)
     ;; the same sentence the submit door's first guard says, said
@@ -805,18 +870,8 @@
     (let [d (:data policy)
           opens? (not (false? (:opens_pr d)))
           merges? (not (false? (:auto_merge d)))
-          lane (some-> (get-in change [:data :lane]) str not-empty)
-          lane-lines (when lane
-                       (some (fn [[k n]]
-                               (let [p (str/replace (if (keyword? k) (subs (str k) 1) (str k))
-                                                    #"/+$" "")]
-                                 (when (and (integer? n) (not-empty p)
-                                            (or (= lane p)
-                                                (str/starts-with? lane (str p "/"))))
-                                   n)))
-                             (sort-by #(- (count (str (key %))))
-                                      (:lane_max_lines d))))
-          lines (long (or lane-lines (:max_lines d) 400))
+          {:keys [lines lane-lines area outside uncounted]} (ceilings-of d change)
+          lane (str/join ", " area)
           rounds (cond-> (long (or (:rounds_per_change d) 3))
                    ;; a change born from an org_plan gets at the least
                    ;; factory10's bench/plan-rounds (ticket 2ebccc33)
@@ -834,8 +889,20 @@
            (when lane-lines
              (str " (the " lane " lane's ceiling, while every path it"
                   " touches stands in that lane)"))
+           (when outside
+             (str ", not more than " outside " of them outside " lane
+                  (when uncounted
+                    (str " (lines under " (str/join ", " uncounted)
+                         " are not counted)"))))
            ", and this change gets " rounds
-           (if (= 1 rounds) " round." " rounds.")))))
+           (if (= 1 rounds) " round." " rounds.")
+           " A submit over a ceiling is refused, and trimming the change"
+           " is not the way out: write too_large naming the point where"
+           " the work should be cut"
+           (if outside
+             (str ", or, when only the lines outside " lane
+                  " are over, say that the outside edit needs its own ticket.")
+             ".")))))
 
 (def bench-dark-note
   "What the sit says when the rig did not answer. It is a sentence
