@@ -47,6 +47,7 @@
             [waymark10.server.store.memory :as memory]
             [waymark10.server.transcripts :as transcripts]
             [waymark10.server.wakes :as wakes]
+            [waymark10.server.wakes.walk :as wake-walk]
             [waymark10.test.factories :as factories]
             [waymark10.types :as t]
             [waymark10.wire :as wire])
@@ -1313,7 +1314,7 @@
   ;; the wake counted the first ids of the queue alone. The cap is one
   ;; page here and the wake's page ten ids, with 150 judged ahead
   (with-redefs-fn {#'mcp/walk-pages-max 1
-                   #'wakes/queue-page 10}
+                   #'wake-walk/queue-page 10}
     (fn []
       (let [eng (fresh-engine)
             h (engine/handler eng)
