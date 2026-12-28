@@ -56,12 +56,12 @@ function secretWatchers(self) {
   return [...new Set(names)];
 }
 
-/* the value from the person-only door `verb` (copy or show), or what
-   the page says instead */
-async function secretFetch(id, verb) {
+/* the value from the person-only door `verb` (copy or show) behind the
+   row's own href `self`, or what the page says instead */
+async function secretFetch(self, verb) {
   let refused = null, reached = false;
   try {
-    const res = await fetch(`/api/secrets/${encodeURIComponent(id)}/${verb}`,
+    const res = await fetch(`${self}/${verb}`,
       {method: "POST", credentials: "same-origin", cache: "no-store",
        headers: {[verb === "show" ? "X-Waymark-Show" : "X-Waymark-Copy"]: "1"}});
     reached = true;
@@ -87,7 +87,7 @@ function secretCopy(doc) {
   const said = el("span", {class: "muted", "data-surface": "secret-copy.said"});
   const copy = async () => {
     said.textContent = "";
-    let {value, said: why} = await secretFetch(doc.id, "copy");
+    let {value, said: why} = await secretFetch(doc.self, "copy");
     if (typeof value !== "string") { said.textContent = why; return; }
     try {
       await navigator.clipboard.writeText(value);
@@ -121,7 +121,7 @@ function secretCopy(doc) {
             "Show it anyway")));
       return;
     }
-    const got = await secretFetch(doc.id, "show");
+    const got = await secretFetch(doc.self, "show");
     if (typeof got.value !== "string") { slot.replaceChildren(); said.textContent = got.said; return; }
     secretUnshow();
     secretShown = {self: doc.self, value: got.value,
