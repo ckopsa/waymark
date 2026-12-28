@@ -2321,6 +2321,120 @@ async function accessStory() {
   await chrome.close();
 
   await peerStory();
+  await secretShowStory();
+}
+
+/* ════ a secret: Show value (ticket 84de092e) ══════════════════════════
+   The owner, signed in by a session cookie of their own (minted here
+   with access-dev's session secret, as the browser sign-in mints it:
+   the guest door's cookie wears a grant, and no grant shows a value),
+   shows a secret's value on its row page while a walk records their
+   screen. The value is drawn and selectable, and is gone from the
+   page's text after Hide and after 30 seconds; the sealed walk's
+   export, the row's history and its document do not hold it, and the
+   row says who it was shown to. */
+const ACCESS_SESSION_SECRET = "a-32-byte-session-secret-access!";
+async function secretShowStory() {
+  console.log("· a secret's Show value");
+  const {createHmac} = await import("node:crypto");
+  const owner = "colton";
+  const dev = {"x-waymark-principal": owner};
+  const value = "drive-shown-value-" + Date.now();
+  const post = async (path, body) => {
+    const res = await fetch(BASE + path, {method: "POST",
+      headers: {"Content-Type": "application/json", ...dev}, body: JSON.stringify(body)});
+    const doc = await res.json().catch(() => null);
+    if (!res.ok) throw new Error("POST " + path + ": " + res.status + " " + JSON.stringify(doc));
+    return doc;
+  };
+  const secret = await post("/api/secrets", {name: "drive-show-" + Date.now(), value});
+  const walk = await post("/api/walks", {followed: owner, title: "Showing a secret"});
+
+  const b64 = o => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const now = Math.floor(Date.now() / 1000);
+  const unsigned = b64({alg: "HS256", typ: "JWT"}) + "." +
+    b64({sub: owner, roles: [], actor_type: "human", display: "Colton",
+         iat: now, exp: now + 1800});
+  const jwt = unsigned + "." +
+    createHmac("sha256", ACCESS_SESSION_SECRET).update(unsigned).digest("base64url");
+  const set = await send("Network.setCookie", {name: "waymark_session", value: jwt, url: BASE,
+                                               path: "/", httpOnly: true});
+  console.log("  the owner's session cookie set: " + JSON.stringify(set?.result ?? set));
+  /* a hash change alone is a same-document navigation: the page would
+     keep the identity it resolved before the cookie. Reload it. */
+  await evaljs(`localStorage.removeItem("wm10.principal");
+                localStorage.removeItem("wm10.drive.peer");
+                localStorage.removeItem("wm10.follow.id");
+                location.hash = ${JSON.stringify(secret.self)}; location.reload(); true`);
+  await sleep(1200);
+  await waitFor(`viewerId() === ${JSON.stringify(owner)}`, "the owner's own session",
+                6000, `viewerId()`);
+  await evaljs(`if (!uiSharing()) document.querySelector("#sharebtn").click(); true`);
+  await waitFor(`uiSharing()`, "this tab sharing its screen, as Record turns it on");
+
+  const box = `document.querySelector('[data-surface="secret-show.box"]')`;
+  const onPage = `document.body.textContent.includes(${JSON.stringify(value)})`;
+  const press = async () => {
+    await waitFor(`!!document.querySelector('[data-surface="secret-show.show"]')`,
+                  "the Show value button");
+    await evaljs(`document.querySelector('[data-surface="secret-show.show"]').click(); true`);
+    try {
+      await waitFor(`${box}?.textContent === ${JSON.stringify(value)}`, "the shown value", 6000,
+                    `document.querySelector('[data-surface="secret-copy.said"]')?.textContent`);
+    } catch (e) {
+      /* what the engine answered the page's own call, and who the page
+         is signed in as, so a red run names the refusing check; the
+         value itself is never printed */
+      console.log("  the show door answered: " + JSON.stringify(await evaljs(`(async () => {
+        const r = await fetch(${JSON.stringify(secret.self + "/show")},
+          {method: "POST", credentials: "same-origin", cache: "no-store",
+           headers: {"X-Waymark-Show": "1"}});
+        const t = await r.text();
+        return {status: r.status, shown: t.includes(${JSON.stringify(value)}),
+                body: t.includes(${JSON.stringify(value)}) ? null : t.slice(0, 600),
+                cookie: document.cookie,
+                signedin: window.signedinPrincipal && {id: window.signedinPrincipal.id,
+                  type: window.signedinPrincipal.type, grant: window.signedinPrincipal.grant}}; })()`)));
+      throw e;
+    }
+  };
+  await press();
+  ok("Show value draws the value on the row's page", true);
+  ok("the shown value is selectable", await evaljs(`(() => {
+    const b = ${box};
+    if (getComputedStyle(b).userSelect === "none") return false;
+    const r = document.createRange(); r.selectNodeContents(b);
+    const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    const t = s.toString(); s.removeAllRanges();
+    return t === ${JSON.stringify(value)}; })()`));
+  ok("a film's reading of the screen skips it",
+     !(await evaljs(`filmScreenText().includes(${JSON.stringify(value)})`)));
+  /* a beat while it is shown, so the walk records this screen now */
+  await evaljs(`presenceBeat().then(() => true)`);
+  await sleep(1500);
+  await evaljs(`document.querySelector('[data-surface="secret-show.hide"]').click(); true`);
+  await waitFor(`!${box} && !${onPage}`, "the value gone after Hide");
+  ok("Hide removes the value from the page's text", true);
+
+  await press();
+  await evaljs(`presenceBeat().then(() => true)`);
+  await sleep(31000);
+  ok("thirty seconds remove the value from the page's text",
+     await evaljs(`!${box} && !${onPage}`));
+
+  await evaljs(`if (uiSharing()) document.querySelector("#sharebtn").click(); true`);
+  await post(walk.self + "/-/seal", {});
+  const sealed = await (await fetch(BASE + walk.self, {headers: dev})).json();
+  const out = await (await fetch(BASE + sealed.links.export.href, {headers: dev})).text();
+  console.log("  the walk recorded " + (out.trim().split("\n").length - 1) + " frame(s)");
+  ok("the walk recorded while it was shown does not hold the value", !out.includes(value));
+  const hist = await (await fetch(BASE + secret.self + "/-/history", {headers: dev})).text();
+  ok("the row's history does not hold it", !hist.includes(value));
+  const row = await (await fetch(BASE + secret.self, {headers: dev})).json();
+  ok("the row says who it was shown to, and when",
+     row.data.shown_by === owner && !!row.data.shown_at);
+  ok("and its document does not hold the value", !JSON.stringify(row).includes(value));
+  await send("Network.deleteCookies", {name: "waymark_session", url: BASE});
 }
 
 /* ════ a peer: its nav section, its remote list, the away banner ══════

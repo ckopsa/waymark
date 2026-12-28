@@ -29,7 +29,13 @@
   agent, seat, grant, app act or peer reaches it, whatever its scope.
   Each copy is recorded through the engine's hidden `copied` door: who
   and when, never the value. A value the engine minted has no copier,
-  and `not_copyable` says why."
+  and `not_copyable` says why.
+
+  THE SAME PERSON SHOWS IT (ticket 84de092e). `show!` is the copy's
+  twin, read by the same route's /show for the same person: the page
+  draws the value for a short time instead of handing it to a
+  clipboard. Each show is recorded through the hidden `shown` door,
+  apart from the copies: who and when, never the value."
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
             [waymark10.guards :as g]
@@ -92,6 +98,13 @@
   [_row _inp ctx]
   (if (the-engine? ctx) (t/allow) (t/deny)))
 
+(g/defguard the-engine-records-the-show
+  {:reads [:principal]
+   :hide true
+   :explain "The engine records a show when the person who entered the value shows it on the row's own page."}
+  [_row _inp ctx]
+  (if (the-engine? ctx) (t/allow) (t/deny)))
+
 (g/defguard the-engine-retires-it
   {:reads [:principal]
    :hide true
@@ -133,6 +146,9 @@
 
 (defhandler stamp-copied [row inp ctx]
   (update row :data assoc :copied_at (:now ctx) :copied_by (str (:by inp))))
+
+(defhandler stamp-shown [row inp ctx]
+  (update row :data assoc :shown_at (:now ctx) :shown_by (str (:by inp))))
 
 (defhandler clear-value [row _inp _ctx]
   (assoc-in row [:data :value] nil))
@@ -233,6 +249,17 @@
                  :x-display
                  {:label "Last copied by"
                   :help "Who copied it then; the value itself is never written down. Engine-written."}}
+     [:maybe [:string {:max 200}]]]
+    [:shown_at {:optional true
+                :x-display
+                {:label "Last shown"
+                 :help "When the value was last shown on this row's own page. Engine-written."}}
+     [:maybe :waymark/instant]]
+    [:shown_by {:optional true
+                :x-ref {:principal true}
+                :x-display
+                {:label "Last shown to"
+                 :help "Who it was shown to then; the value itself is never written down. Engine-written."}}
      [:maybe [:string {:max 200}]]]]
    :create-schema
    [:map
@@ -295,6 +322,17 @@
               :one-way "Bookkeeping the engine writes when the person copies the value; the next copy moves it again."}
      :handler stamp-copied
      :display {:label "Copied"}}
+    ;; ticket 84de092e: the same route's /show records a show here, as
+    ;; the engine; the value is in no input and no answer of it
+    :shown
+    {:from #{:active} :to :active
+     :input [:map [:by [:string {:min 1 :max 200}]]]
+     :guards [the-engine-records-the-show]
+     :replay false
+     :safety {:idempotent true :reversible false :confirm false
+              :one-way "Bookkeeping the engine writes when the person shows the value; the next show moves it again."}
+     :handler stamp-shown
+     :display {:label "Shown"}}
     ;; ticket a1a5a520: a secret the engine minted for a row that no
     ;; longer names it (a peer's lapsed or replaced key) is retired by
     ;; the engine's hand, and its value goes with it
@@ -374,19 +412,34 @@
         (not= (str pid) (copier-of eng id row))
         "You did not enter this value, so you do not copy it: only the person who entered it does."))))
 
-(defn copy!
+(defn- hand-out!
   "→ the value of secret `id` when `pid` is its copier (`copier`, with
   the log read for a row filled before `copy_by` was kept), after the
-  copy is recorded on the row (who and when, never the value); nil
-  otherwise. The one read of a value that leaves the engine, and only
-  routes.secret-copy makes it, for a person's own browser."
-  [eng id pid]
+  engine walks `door` to record it on the row (who and when, never the
+  value); nil otherwise."
+  [eng id pid door]
   (when-some [row (row-of eng id)]
     (let [v (some-> (get-in row [:data :value]) str not-empty)]
       (when (and v (some? pid) (= (str pid) (copier-of eng id row)))
-        (inv/invoke! eng :secret (str id) :copied {:by (str pid)}
+        (inv/invoke! eng :secret (str id) door {:by (str pid)}
                      {:principal engine-actor})
         v))))
+
+(defn copy!
+  "→ the value of secret `id` for its copier `pid`, the copy recorded
+  on the row; nil otherwise (`hand-out!`). One of the two reads of a
+  value that leave the engine, and only routes.secret-copy makes it,
+  for a person's own browser."
+  [eng id pid]
+  (hand-out! eng id pid :copied))
+
+(defn show!
+  "→ the value of secret `id` for its copier `pid`, the show recorded
+  on the row; nil otherwise (`hand-out!`). The other read of a value
+  that leaves the engine (ticket 84de092e), made by the same route for
+  the same person."
+  [eng id pid]
+  (hand-out! eng id pid :shown))
 
 (declare forms)
 
