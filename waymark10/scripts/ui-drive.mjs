@@ -2359,10 +2359,12 @@ async function secretShowStory() {
     createHmac("sha256", ACCESS_SESSION_SECRET).update(unsigned).digest("base64url");
   await send("Network.setCookie", {name: "waymark_session", value: jwt, url: BASE,
                                    path: "/", httpOnly: true});
+  /* a hash change alone is a same-document navigation: the page would
+     keep the identity it resolved before the cookie. Reload it. */
   await evaljs(`localStorage.removeItem("wm10.principal");
                 localStorage.removeItem("wm10.drive.peer");
-                localStorage.removeItem("wm10.follow.id"); true`);
-  await send("Page.navigate", {url: BASE + "/api/-/ui#" + secret.self});
+                localStorage.removeItem("wm10.follow.id");
+                location.hash = ${JSON.stringify(secret.self)}; location.reload(); true`);
   await sleep(1200);
   await waitFor(`viewerId() === ${JSON.stringify(owner)}`, "the owner's own session",
                 6000, `viewerId()`);
