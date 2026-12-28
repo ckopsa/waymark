@@ -398,19 +398,23 @@
 (defn refusal
   "Why `pid`, signed in in their own browser, does not copy secret
   `id`: the one cause that applied, said to them. nil when they may,
-  or when there is no such row."
-  [eng id pid]
-  (when-some [row (row-of eng id)]
-    (let [d (:data row)]
-      (cond
-        (not= "active" (some-> (:state row) name))
-        "This secret is retired, and its value went with it, so there is nothing to copy."
-        (or (nil? (:value_set_at d)) (str/blank? (str (:value d))))
-        "No value is entered, so there is nothing to copy."
-        (not (str/blank? (str (:not_copyable d))))
-        (str (:not_copyable d))
-        (not= (str pid) (copier-of eng id row))
-        "You did not enter this value, so you do not copy it: only the person who entered it does."))))
+  or when there is no such row. `verb` (\"copy\", the default, or
+  \"show\") is the control they pressed: the rule is the copy's, the
+  sentence says their word (ticket 20c7c7d8)."
+  ([eng id pid] (refusal eng id pid "copy"))
+  ([eng id pid verb]
+   (when-some [row (row-of eng id)]
+     (let [d (:data row)]
+       (cond
+         (not= "active" (some-> (:state row) name))
+         (str "This secret is retired, and its value went with it, so there is nothing to " verb ".")
+         (or (nil? (:value_set_at d)) (str/blank? (str (:value d))))
+         (str "No value is entered, so there is nothing to " verb ".")
+         (not (str/blank? (str (:not_copyable d))))
+         (str (:not_copyable d))
+         (not= (str pid) (copier-of eng id row))
+         (str "You did not enter this value, so you do not " verb
+              " it: only the person who entered it does."))))))
 
 (defn- hand-out!
   "→ the value of secret `id` when `pid` is its copier (`copier`, with
