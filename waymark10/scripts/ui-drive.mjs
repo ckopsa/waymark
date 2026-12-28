@@ -2357,8 +2357,9 @@ async function secretShowStory() {
          iat: now, exp: now + 1800});
   const jwt = unsigned + "." +
     createHmac("sha256", ACCESS_SESSION_SECRET).update(unsigned).digest("base64url");
-  await send("Network.setCookie", {name: "waymark_session", value: jwt, url: BASE,
-                                   path: "/", httpOnly: true});
+  const set = await send("Network.setCookie", {name: "waymark_session", value: jwt, url: BASE,
+                                               path: "/", httpOnly: true});
+  console.log("  the owner's session cookie set: " + JSON.stringify(set?.result ?? set));
   /* a hash change alone is a same-document navigation: the page would
      keep the identity it resolved before the cookie. Reload it. */
   await evaljs(`localStorage.removeItem("wm10.principal");
@@ -2377,8 +2378,25 @@ async function secretShowStory() {
     await waitFor(`!!document.querySelector('[data-surface="secret-show.show"]')`,
                   "the Show value button");
     await evaljs(`document.querySelector('[data-surface="secret-show.show"]').click(); true`);
-    await waitFor(`${box}?.textContent === ${JSON.stringify(value)}`, "the shown value", 6000,
-                  `document.querySelector('[data-surface="secret-copy.said"]')?.textContent`);
+    try {
+      await waitFor(`${box}?.textContent === ${JSON.stringify(value)}`, "the shown value", 6000,
+                    `document.querySelector('[data-surface="secret-copy.said"]')?.textContent`);
+    } catch (e) {
+      /* what the engine answered the page's own call, and who the page
+         is signed in as, so a red run names the refusing check; the
+         value itself is never printed */
+      console.log("  the show door answered: " + JSON.stringify(await evaljs(`(async () => {
+        const r = await fetch(${JSON.stringify(secret.self + "/show")},
+          {method: "POST", credentials: "same-origin", cache: "no-store",
+           headers: {"X-Waymark-Show": "1"}});
+        const t = await r.text();
+        return {status: r.status, shown: t.includes(${JSON.stringify(value)}),
+                body: t.includes(${JSON.stringify(value)}) ? null : t.slice(0, 600),
+                cookie: document.cookie,
+                signedin: window.signedinPrincipal && {id: window.signedinPrincipal.id,
+                  type: window.signedinPrincipal.type, grant: window.signedinPrincipal.grant}}; })()`)));
+      throw e;
+    }
   };
   await press();
   ok("Show value draws the value on the row's page", true);
