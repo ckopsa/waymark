@@ -217,7 +217,7 @@
    {:name "secret.close"
     :is "The secret dialog's Done button, which closes it."}
    {:name "secret-copy"
-    :is "The panel on a secret row's own page that copies its value to the clipboard; the value is never drawn, so a scene cannot read it."}
+    :is "The panel on a secret row's own page that copies its value to the clipboard, or shows it for thirty seconds; a shown value is marked data-secret, so a scene cannot read it."}
    {:name "secret-copy.copy"
     :is "The panel's Copy value button."}
    {:name "secret-copy.said"
@@ -226,6 +226,20 @@
     :is "The sentence the panel shows in place of the button when the value cannot be copied."}
    {:name "secret-copy.last"
     :is "The line that says when the value was last copied."}
+   {:name "secret-show.show"
+    :is "The panel's Show value button, beside Copy value."}
+   {:name "secret-show"
+    :is "The place under the buttons where a shown value is drawn; empty when none is."}
+   {:name "secret-show.box"
+    :is "The plain box holding the shown value, selectable; removed after thirty seconds, Hide or leaving the row."}
+   {:name "secret-show.hide"
+    :is "The Hide button beside a shown value, which removes it from the page."}
+   {:name "secret-show.warn"
+    :is "The line that names an assistant who can see this page, said before a value is shown."}
+   {:name "secret-show.anyway"
+    :is "The button under that line that shows the value anyway."}
+   {:name "secret-show.last"
+    :is "The line that says when the value was last shown."}
    {:name "report"
     :is "The dialog that reports a bulk action's verdicts."}
    {:name "report.row"
