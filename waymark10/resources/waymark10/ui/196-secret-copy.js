@@ -7,6 +7,10 @@
    in `copy_refused`, or, with none, that the call was not a person's own
    browser session (ticket 4854db7a). A value nobody may copy shows no
    control, and the row's own sentence says why.
+   The copy and the show post to the row's own `self` with /copy or
+   /show behind it: the envelope carries no `id` field, and reading one
+   posted to /api/secrets/undefined/copy (ticket 5007e5d2). Each failure
+   says which it was: not found, refused and why, or the clipboard.
 
    Show value (ticket 84de092e), for the same person: the page fetches
    the value from POST /api/secrets/{id}/show, the copy's twin, and
@@ -56,22 +60,36 @@ function secretWatchers(self) {
   return [...new Set(names)];
 }
 
+/* what the page says when the door `verb` answered `res` with no value */
+function secretFailed(verb, res, body) {
+  const not = verb === "show" ? "Not shown" : "Not copied";
+  const why = body?.copy_refused;
+  if (why) return `Refused: ${why}`;
+  if (res.ok) return `${not}: Waymark answered without a value.`;
+  if (res.status === 404)
+    return `Not found: Waymark has no ${verb} here for this secret. It answers that to a secret it does not know, and to a call that is not a person signed in here as themselves, in their own browser.`;
+  const said = body?.detail || body?.title;
+  return `${not}: Waymark answered ${res.status}${said ? `: ${said}` : ""}.`;
+}
+
 /* the value from the person-only door `verb` (copy or show) behind the
    row's own href `self`, or what the page says instead */
-async function secretFetch(self, verb) {
-  let refused = null, reached = false;
+async function secretFetch(doc, verb) {
+  const not = verb === "show" ? "Not shown" : "Not copied";
+  const self = String(doc.self || "").split("?")[0];
+  if (!/\/secrets\/[^/]+$/.test(self))
+    return {said: `${not}: this page does not know which secret it shows.`};
+  let res = null, body = null;
   try {
-    const res = await fetch(`${self}/${verb}`,
+    res = await fetch(`${self}/${verb}`,
       {method: "POST", credentials: "same-origin", cache: "no-store",
        headers: {[verb === "show" ? "X-Waymark-Show" : "X-Waymark-Copy"]: "1"}});
-    reached = true;
-    const body = await res.json().catch(() => null);
-    if (res.ok && typeof body?.value === "string") return {value: body.value};
-    refused = body?.copy_refused || null;
-  } catch (_e) { /* not reached */ }
-  return {said: refused ? String(refused)
-    : !reached ? `The ${verb} did not reach Waymark. Try again.`
-    : `Waymark ${verb === "show" ? "shows" : "copies"} only to a person signed in here as themselves, in their own browser: not to an assistant's session, a token or a grant.`};
+    body = await res.json().catch(() => null);
+  } catch (_e) {
+    return {said: `${not}: the ${verb} did not reach Waymark. Try again.`};
+  }
+  if (res.ok && typeof body?.value === "string") return {value: body.value};
+  return {said: secretFailed(verb, res, body)};
 }
 
 function secretCopy(doc) {
@@ -87,13 +105,14 @@ function secretCopy(doc) {
   const said = el("span", {class: "muted", "data-surface": "secret-copy.said"});
   const copy = async () => {
     said.textContent = "";
-    let {value, said: why} = await secretFetch(doc.self, "copy");
+    let {value, said: why} = await secretFetch(doc, "copy");
     if (typeof value !== "string") { said.textContent = why; return; }
     try {
       await navigator.clipboard.writeText(value);
       said.textContent = "Copied";
-    } catch (_e) {
-      said.textContent = "The browser did not let this page use the clipboard.";
+    } catch (e) {
+      said.textContent = "Not copied: the browser would not write to the clipboard" +
+        (e?.message ? ` (${e.message}).` : ".");
     }
     value = null;
   };
@@ -121,7 +140,7 @@ function secretCopy(doc) {
             "Show it anyway")));
       return;
     }
-    const got = await secretFetch(doc.self, "show");
+    const got = await secretFetch(doc, "show");
     if (typeof got.value !== "string") { slot.replaceChildren(); said.textContent = got.said; return; }
     secretUnshow();
     secretShown = {self: doc.self, value: got.value,
