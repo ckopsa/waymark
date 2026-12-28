@@ -17,7 +17,13 @@
 
   The answer is the value alone, never cached. The copy is recorded on
   the row by secrets/copy! (who and when); the value is in no row
-  document, query, history, event or log."
+  document, query, history, event or log.
+
+  POST /api/secrets/{id}/show (ticket 84de092e) is the same door for
+  the same person, judged the same way, with X-Waymark-Show in place of
+  X-Waymark-Copy: the page draws the value for a short time, and
+  secrets/show! records the show. Its refusal rides `copy_refused` too:
+  the rule is the copy's."
   (:require [clojure.string :as str]
             [waymark10.server.oidc-rp :as oidc-rp]
             [waymark10.server.problems :as p]
@@ -35,15 +41,15 @@
 
 (defn- browser-person
   "The id of the signed-in person whose own browser made this call, or
-  nil when anything else made it."
-  [eng req]
+  nil when anything else made it. `asks` is the header the page sends."
+  [eng req asks]
   (let [h (:headers req)
         principal (router/principal-of req)
         session (oidc-rp/resolve-session (:oidc eng) req)]
     (when (and (nil? (:waymark10/peer-call req))
                (str/blank? (get h "authorization"))
                (str/blank? (get h "x-waymark-grant"))
-               (= "1" (get h "x-waymark-copy"))
+               (= "1" (get h asks))
                (contains? #{nil "same-origin"} (get h "sec-fetch-site"))
                session
                (= :human (:type session))
@@ -53,11 +59,15 @@
                (= (str (:id session)) (str (:id principal))))
       (some-> (:id session) str not-empty))))
 
-(defn- copy-post [eng]
+(defn- hand-out
+  "The handler that answers the value to the person `browser-person`
+  finds behind header `asks`, through `give` (secrets/copy! or
+  secrets/show!), which records it."
+  [eng asks give]
   (fn [req]
     (let [id (get-in req [:path-params :id])
-          pid (browser-person eng req)
-          v (when pid (secrets/copy! eng id pid))]
+          pid (browser-person eng req asks)
+          v (when pid (give eng id pid))]
       (when-not v
         (throw (if-some [why (when pid (secrets/refusal eng id pid))]
                  (refused why)
@@ -70,4 +80,5 @@
 
 (defn routes [eng]
   {:module :secret-copy
-   :static [["/api/secrets/:id/copy" {:post (copy-post eng)}]]})
+   :static [["/api/secrets/:id/copy" {:post (hand-out eng "x-waymark-copy" secrets/copy!)}]
+            ["/api/secrets/:id/show" {:post (hand-out eng "x-waymark-show" secrets/show!)}]]})

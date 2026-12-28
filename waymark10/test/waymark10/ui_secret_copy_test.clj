@@ -29,7 +29,9 @@
   (let [src (source)]
     (testing "the envelope's self names the row, not an id it does not carry"
       (is (str/includes? src "const self = String(doc.self || \"\").split(\"?\")[0];"))
-      (is (str/includes? src "fetch(`${self}/copy`"))
+      (is (str/includes? src "fetch(`${self}/${verb}`"))
+      (is (str/includes? src "secretFetch(doc, \"copy\")"))
+      (is (str/includes? src "secretFetch(doc, \"show\")"))
       (is (not (str/includes? src "doc.id"))))))
 
 ;; ── the behavioural half ────────────────────────────────────────────
@@ -134,9 +136,11 @@ async function press() {
 ")
 
 (def ^:private el-js "
+globalThis.window = {addEventListener() {}};
 function el(tag, attrs = {}, ...kids) {
   const n = {tag, attrs, kids: [], textContent: '',
-             append(...ks) { for (const k of ks) this.kids.push(k); }};
+             append(...ks) { for (const k of ks) this.kids.push(k); },
+             replaceChildren(...ks) { this.kids = [...ks]; }};
   for (const k of kids) {
     n.kids.push(k);
     if (typeof k === 'string') n.textContent += k;

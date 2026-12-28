@@ -323,3 +323,93 @@
       (let [r (app-tool h (app-session! h "mom") "waymark_app_read" {:kind "secret" :id id})]
         (is (nil? (get-in r [:structuredContent :copy_link])))
         (is (not (leaks? r)))))))
+
+;; ── the same person shows it (ticket 84de092e) ──────────────────────
+
+;; what the row's page sends beside the cookie to show the value
+(def ^:private shows {"x-waymark-show" "1"})
+
+(defn- show [h id headers]
+  (h {:request-method :post :uri (str "/api/secrets/" id "/show") :headers headers}))
+
+(deftest the-person-who-may-copy-the-value-shows-it
+  (let [{:keys [eng h]} (world)
+        id (a-secret! eng colton)
+        answer (atom nil)
+        logged (with-out-str
+                 (binding [*err* *out*]
+                   (reset! answer (show h id (merge shows (cookie "colton" "human"))))))
+        resp @answer]
+    (testing "their own web session gets the value, never cached"
+      (is (= 200 (:status resp)))
+      (is (= the-value (:value (wire/read-json (:body resp)))))
+      (is (= "no-store" (get-in resp [:headers "Cache-Control"]))))
+    (testing "the show is written on the row, who and when, and is no copy"
+      (let [row (row-of eng id)]
+        (is (= "colton" (get-in row [:data :shown_by])))
+        (is (= clock (get-in row [:data :shown_at])))
+        (is (nil? (get-in row [:data :copied_at])))))
+    (testing "the value is in no log line"
+      (is (not (str/includes? logged the-value))))
+    (testing "and in no history entry, no row document and no query"
+      (let [dev {"x-waymark-principal" "colton"}]
+        (is (not (leaks? (transitions eng id))))
+        (is (some #(= :shown (:action %)) (transitions eng id)))
+        (is (not (leaks? (:body (GET h (str "/api/secrets/" id "/-/history") dev)))))
+        (is (not (leaks? (:body (GET h (str "/api/secrets/" id) dev)))))
+        (is (not (leaks? (:body (GET h "/api/secrets" dev)))))))))
+
+(deftest every-other-caller-gets-an-absent-show
+  (let [{:keys [eng h]} (world)
+        id (a-secret! eng colton)
+        own (cookie "colton" "human")]
+    (testing "a member who did not enter it"
+      (is (absent? (show h id (merge shows (cookie "mom" "human"))))))
+    (testing "an agent's session, as the agent door mints it"
+      (is (absent? (show h id (merge shows (cookie "copy-clerk" "agent"))))))
+    (testing "the owner named by dev headers, with no signed session"
+      (is (absent? (show h id (merge shows {"x-waymark-principal" "colton"})))))
+    (testing "the owner's own session without the page's header, with the copy's, or from another site"
+      (is (absent? (show h id own)))
+      (is (absent? (show h id (merge asks own))))
+      (is (absent? (show h id (merge shows own {"sec-fetch-site" "cross-site"})))))
+    (testing "the owner's own session wearing a grant, by header or as a guest"
+      (is (refused? (show h id (merge shows own {"x-waymark-grant" "grant-copy-1"}))))
+      (is (refused? (show h id (merge shows (cookie "colton" "human" {:grant "grant-copy-1"}))))))
+    (testing "the owner's own session beside a bearer"
+      (is (refused? (show h id (merge shows own {"authorization" "Bearer not-a-token"})))))
+    (testing "no refusal stamped a show"
+      (is (nil? (get-in (row-of eng id) [:data :shown_at]))))))
+
+(deftest a-value-the-engine-minted-is-shown-to-nobody
+  (let [{:keys [eng h]} (world)
+        id (str (:id (:row (inv/create! eng :secret {:name "peer_key" :value the-value}
+                                        {:principal secrets/engine-actor}))))]
+    (is (absent? (show h id (merge shows (cookie "colton" "human")))))
+    (is (nil? (get-in (row-of eng id) [:data :shown_at])))))
+
+(deftest no-grant-and-no-app-act-walks-the-engine-show-door
+  (let [{:keys [eng h]} (world)
+        id (a-secret! eng colton)
+        gid (str (:id (:row (inv/create! eng :grant
+                                         {:audience (:id clerk)
+                                          :scope [{:kind "secret"
+                                                   :actions ["shown" "copied"]}]}
+                                         {:principal colton}))))
+        _ (inv/invoke! eng :grant gid :accept {} {:principal clerk})
+        session {:principal clerk :visibility (grants/visibility eng gid clerk)}]
+    (testing "through MCP"
+      (let [r (tool! eng session "waymark_invoke"
+                     {:kind "secret" :id id :action "shown" :input {:by "copy-clerk"}})]
+        (is (:isError r))
+        (is (not (leaks? r)))))
+    (testing "through an app act"
+      (let [as (app-session! h "colton")
+            read (app-tool h as "waymark_app_read" {:kind "secret" :id id})
+            r (app-tool h as "waymark_app_act"
+                        {:kind "secret" :id id :action "shown" :input {:by "colton"}
+                         :ticket (get-in read [:structuredContent :ticket])})]
+        (is (:isError r))
+        (is (not (leaks? r)))))
+    (testing "no show was written"
+      (is (nil? (get-in (row-of eng id) [:data :shown_at]))))))
