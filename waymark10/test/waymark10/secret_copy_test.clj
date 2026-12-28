@@ -381,6 +381,21 @@
     (testing "no refusal stamped a show"
       (is (nil? (get-in (row-of eng id) [:data :shown_at]))))))
 
+(deftest a-refused-show-says-show
+  (let [{:keys [eng h]} (world)
+        id (a-secret! eng colton)
+        empty-id (str (:id (:row (inv/create! eng :secret {:name "asked-for"}
+                                              {:principal clerk}))))
+        own (merge shows (cookie "colton" "human"))]
+    (testing "a member who did not enter it is told they do not show it"
+      (let [why (str (said (show h id (merge shows (cookie "mom" "human")))))]
+        (is (re-find #"so you do not show it" why))
+        (is (not (re-find #"copy" why)))))
+    (testing "a row with no value says there is nothing to show"
+      (is (re-find #"nothing to show\." (str (said (show h empty-id own))))))
+    (testing "the copy keeps its own word"
+      (is (re-find #"nothing to copy\." (str (said (copy h empty-id (merge asks (cookie "colton" "human"))))))))))
+
 (deftest a-value-the-engine-minted-is-shown-to-nobody
   (let [{:keys [eng h]} (world)
         id (str (:id (:row (inv/create! eng :secret {:name "peer_key" :value the-value}

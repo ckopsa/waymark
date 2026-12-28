@@ -23,7 +23,7 @@
   the same person, judged the same way, with X-Waymark-Show in place of
   X-Waymark-Copy: the page draws the value for a short time, and
   secrets/show! records the show. Its refusal rides `copy_refused` too:
-  the rule is the copy's."
+  the rule is the copy's, said in the show's word (ticket 20c7c7d8)."
   (:require [clojure.string :as str]
             [waymark10.server.oidc-rp :as oidc-rp]
             [waymark10.server.problems :as p]
@@ -62,14 +62,14 @@
 (defn- hand-out
   "The handler that answers the value to the person `browser-person`
   finds behind header `asks`, through `give` (secrets/copy! or
-  secrets/show!), which records it."
-  [eng asks give]
+  secrets/show!), which records it. A refusal says `verb`."
+  [eng verb asks give]
   (fn [req]
     (let [id (get-in req [:path-params :id])
           pid (browser-person eng req asks)
           v (when pid (give eng id pid))]
       (when-not v
-        (throw (if-some [why (when pid (secrets/refusal eng id pid))]
+        (throw (if-some [why (when pid (secrets/refusal eng id pid verb))]
                  (refused why)
                  (absent))))
       {:status 200
@@ -80,5 +80,5 @@
 
 (defn routes [eng]
   {:module :secret-copy
-   :static [["/api/secrets/:id/copy" {:post (hand-out eng "x-waymark-copy" secrets/copy!)}]
-            ["/api/secrets/:id/show" {:post (hand-out eng "x-waymark-show" secrets/show!)}]]})
+   :static [["/api/secrets/:id/copy" {:post (hand-out eng "copy" "x-waymark-copy" secrets/copy!)}]
+            ["/api/secrets/:id/show" {:post (hand-out eng "show" "x-waymark-show" secrets/show!)}]]})
