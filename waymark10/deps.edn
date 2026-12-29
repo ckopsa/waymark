@@ -26,6 +26,10 @@
          :extra-deps  {org.clojure/test.check {:mvn/version "1.1.1"}
                        lambdaisland/kaocha    {:mvn/version "1.91.1392"}
                        localfire/localfire    {:local/root "../localfire"}}
+         ;; a shard runs hundreds of engines in one JVM; the default
+         ;; heap (a quarter of the runner's memory) ran out on test10
+         ;; shards 1 and 4 at main 84266de, so take half instead.
+         :jvm-opts    ["-XX:MaxRAMPercentage=50"]
          :main-opts   ["-m" "kaocha.runner"]}
   ;; load every namespace named, no database (CI's `load` job):
   ;;   clojure -M:test:load waymark10.foo waymark10.foo-test
