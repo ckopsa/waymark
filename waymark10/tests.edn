@@ -1,3 +1,6 @@
 #kaocha/v1
-{:tests [{:id :unit
+{:plugins [:kaocha.plugin/hooks]
+ ;; drops what a namespace left in peers/handlers (ticket ff606726)
+ :kaocha.hooks/post-test [waymark10.kaocha-hooks/release-peers]
+ :tests [{:id :unit
           :test-paths ["test"]}]}
