@@ -151,3 +151,38 @@
       (is (= "done" (:state (call-of h (:id call)))))
       (is (nil? (get-in (call-of h (:id call)) [:data :chosen])))
       (is (= "merged" (state-of h cid))))))
+
+(def ^:private mayor
+  {"x-waymark-principal" "seat:mayor" "x-waymark-actor-type" "agent"})
+
+(deftest a-caller-takes-its-own-held-call-back
+  (let [{:keys [h eng]} (world)
+        [cid call] (offered! h eng)
+        door (str "/api/held_calls/" (:id call) "/-/")]
+    (testing "nobody but the caller withdraws it, the person it waits on included"
+      (doseq [who [person {"x-waymark-principal" "seat:other"
+                           "x-waymark-actor-type" "agent"}]]
+        (is (<= 400 (:status (req h :post (str door "withdraw")
+                                  {:headers who :body {}})) 499)))
+      (is (= "held" (:state (call-of h (:id call))))))
+    (let [resp (req h :post (str door "withdraw")
+                    {:headers mayor :body {:reason "I sent the wrong list."}})]
+      (is (= 200 (:status resp)) (pr-str (json resp))))
+    (let [doc (call-of h (:id call))]
+      (is (= "withdrawn" (:state doc)))
+      (is (= "I sent the wrong list." (get-in doc [:data :reason]))))
+    (testing "an allow that comes after it walks no door"
+      (is (<= 400 (:status (req h :post (str door "allow")
+                                {:headers person :body {:choice 0}})) 499))
+      (is (= "open" (state-of h cid))))))
+
+(deftest a-caller-does-not-take-back-a-call-that-went-out
+  (let [{:keys [h eng]} (world)
+        [cid call] (offered! h eng)
+        door (str "/api/held_calls/" (:id call) "/-/")]
+    (is (= 200 (:status (req h :post (str door "allow")
+                             {:headers person :body {:choice 0}}))))
+    (is (<= 400 (:status (req h :post (str door "withdraw")
+                              {:headers mayor :body {}})) 499))
+    (is (= "done" (:state (call-of h (:id call)))))
+    (is (= "merged" (state-of h cid)))))
