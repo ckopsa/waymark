@@ -1044,17 +1044,20 @@
                                   {:principal colton}))]
     {:eng eng :log log :down? down? :server-id (str (:id server))}))
 
-(defn- chat-notifier! [{:keys [eng server-id]} on]
-  (:row (inv/create! eng :notifier
-                     {:name "the owner's chat"
-                      :server server-id
-                      :tool "tgrambot__send_message"
-                      :input_template {:chat_id "42"
-                                       :text "{kind} {action}: {summary} {link}"}
-                      :on on
-                      :audience "colton"
-                      :link_base "https://x.example"}
-                     {:principal colton})))
+(defn- chat-notifier!
+  ([w on] (chat-notifier! w on {}))
+  ([{:keys [eng server-id]} on extra]
+   (:row (inv/create! eng :notifier
+                      (merge {:name "the owner's chat"
+                              :server server-id
+                              :tool "tgrambot__send_message"
+                              :input_template {:chat_id "42"
+                                               :text "{kind} {action}: {summary} {link}"}
+                              :on on
+                              :audience "colton"
+                              :link_base "https://x.example"}
+                             extra)
+                      {:principal colton}))))
 
 (defn- drain-notices! [eng]
   (consumers/drain-consumer! eng held/notifier-consumer
@@ -1196,6 +1199,27 @@
     (held/notice-transition! eng {:id 1 :kind :seat :resource-id "s-1"
                                   :action :mark_halted :actor "colton"})
     (is (= [] (chat-sends log)))))
+
+(deftest a-notifier-that-hears-its-own-tells-of-the-audiences-own-move
+  ;; ticket 63db7351: a phone learns a call was answered elsewhere
+  (let [{:keys [eng log] :as w} (chat-world)
+        n (chat-notifier! w [{:kind "held_call" :actions ["allow" "refuse"]}]
+                          {:hears_own true})]
+    (held/notice-transition! eng {:id 1 :kind :held_call :resource-id "h-1"
+                                  :action :allow :actor "colton"})
+    (is (= 1 (count (chat-sends log))) "one notice, for his own allow")
+    (is (= 1 (:sent (chat-notifier-data eng (:id n)))))
+    (held/notice-transition! eng {:id 2 :kind :held_call :resource-id "h-1"
+                                  :action :expire :actor "colton"})
+    (is (= 1 (count (chat-sends log))) "`on` still decides what it hears")
+    (testing "a notifier without the setting stays silent beside it"
+      (let [{:keys [eng log] :as w} (chat-world)]
+        (chat-notifier! w [{:kind "held_call" :actions ["allow" "refuse"]}])
+        (chat-notifier! w [{:kind "held_call" :actions ["allow" "refuse"]}]
+                        {:hears_own false})
+        (held/notice-transition! eng {:id 1 :kind :held_call :resource-id "h-1"
+                                      :action :refuse :actor "colton"})
+        (is (= [] (chat-sends log)))))))
 
 (deftest a-restart-replays-no-notice-already-sent
   (let [{:keys [eng log] :as w} (chat-world)]
