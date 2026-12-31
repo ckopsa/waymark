@@ -13,6 +13,7 @@
             [waymark10.server.consumers :as consumers]
             [waymark10.server.engine :as engine]
             [waymark10.server.grants :as grants]
+            [waymark10.server.held-calls :as held]
             [waymark10.server.in-flight :as in-flight]
             [waymark10.server.invitations :as invitations]
             [waymark10.server.invoke :as inv]
@@ -2303,6 +2304,15 @@
                                          :public_key (.encodeToString (java.util.Base64/getEncoder)
                                                                       (java.util.Arrays/copyOfRange enc (- (alength enc) 32) (alength enc)))}
                                         {:principal person}))))}
+   ;; its caller's one door takes the call back while it waits; the two
+   ;; verdicts are another person's
+   :held_call {:make (fn [eng _c _worn]
+                       (:row (held/hold! eng {:tool "errands__send"
+                                              :input {:to "otto"}
+                                              :forward {:to "otto"}
+                                              :why "Send the errand to Otto."
+                                              :caller "colton"})))
+               :opens "withdraw"}
    :walk {:make (fn [eng _c _worn]
                   (:row (inv/create! eng :walk
                                      {:followed "colton" :title "My own walk"}
