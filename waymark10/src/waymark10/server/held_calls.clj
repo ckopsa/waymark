@@ -254,6 +254,18 @@
     (t/allow)
     (t/deny)))
 
+(g/defguard the-caller-or-the-engine-withdraws
+  {:reads [:principal]
+   :hide true
+   :open "No field makes anyone else the caller."
+   :explain "Only its caller takes a held call back."}
+  [row _inp ctx]
+  (let [p (:principal ctx)]
+    (if (or (= :system (:type p))
+            (= (get-in row [:data :caller]) (str (:id p))))
+      (t/allow)
+      (t/deny))))
+
 (def the-caller-does-not-decide
   "The first wall, a decision kind's own: whoever made the call
   cannot be the one who answers it. `caller` is stamped at birth by
@@ -489,11 +501,12 @@
     (seq (get-in row [:data :choices]))
     (assoc-in [:data :chosen] (long (or (:choice inp) 0)))))
 
-(defhandler record-withdrawal [row _inp _ctx]
-  ;; the caller reads why on its own row (ticket 50351c4c)
+(defhandler record-withdrawal [row inp ctx]
   (assoc-in row [:data :reason]
-            (str "The row left " (get-in row [:data :raised_in])
-                 " before a person answered, so no door was walked.")))
+            (if (= :system (get-in ctx [:principal :type]))
+              (str "The row left " (get-in row [:data :raised_in])
+                   " before a person answered, so no door was walked.")
+              (or (:reason inp) "The caller took this call back."))))
 
 (defhandler record-refusal [row inp ctx]
   (assoc-in (stamp-decider row ctx) [:data :reason] (:reason inp)))
@@ -931,13 +944,9 @@
              {:in #{:held} :by :engine :via :withdraw :to :withdrawn}]
    :summary "{data.tool} · {data.caller} · {data.shown} · {state}"
    :label-template "{data.tool}"
-   ;; THE CALLER READS ITS OWN ROW WITH NO GRANT (R-6). An agent that
-   ;; was told its call is waiting must be able to read the answer,
-   ;; and an ask you cannot read the answer to is not an ask. It
-   ;; opens no DOOR: the two verdicts are a person's, and the caller
-   ;; meets the wall's honest 409 rather than a mute 404 when it
-   ;; tries.
-   :own-surface {:by :caller :actions #{}}
+   ;; THE CALLER READS ITS OWN ROW WITH NO GRANT (R-6), and opens one
+   ;; door, `withdraw`, which only stops it: a verdict is a person's.
+   :own-surface {:by :caller :actions #{:withdraw}}
    ;; THE CALL A PERSON DECIDES ABOUT, read at render (ticket
    ;; cec5bb7a): a power hold keeps it in `input`, a door hold only in
    ;; `forward` (2fb8d70a stores the body once), so the view shows
@@ -1356,15 +1365,23 @@
      :safety {:idempotent true :reversible false :confirm false
               :one-way "Nothing runs late: an expired call never goes out, and making it again is a new call."}
      :display {:label "Expired"}}
-    ;; the row a call offered several doors on left `raised_in` before
-    ;; the tap (ticket 50351c4c): the expiry sweep walks it
+    ;; the caller takes its call back, or the expiry sweep ends one
+    ;; whose row left `raised_in` (ticket 50351c4c)
     :withdraw
     {:from #{:held} :to :withdrawn
-     :guards [the-engine-finishes-it]
+     :input [:map
+             [:reason {:optional true
+                       :x-display {:label "Why it is taken back"
+                                   :help "One sentence for your person."}}
+              [:maybe [:string {:min 1 :max 240}]]]]
+     :guards [the-caller-or-the-engine-withdraws]
      :handler record-withdrawal
+     :edit {:fence false
+            :unfenced-reason "Written once, as the call ends."}
      :safety {:idempotent true :reversible false :confirm false
-              :one-way "The row moved on before a person answered: no door is walked, and raising it again is a new call."}
-     :display {:label "Withdrawn"}}
+              :one-way "No door is walked, and raising it again is a new call."}
+     :display {:label "Take back"
+               :description "Stop your own call before a person answers it"}}
     ;; a waiting merge's yes carried to a head the house brought up to
     ;; date from base (ticket e99ac1f5): its own logged move, so the
     ;; person reads in the history that their yes now covers another

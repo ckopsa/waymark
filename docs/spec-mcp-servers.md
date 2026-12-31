@@ -230,8 +230,11 @@ subscription (spec-events E-3.9) may name `{kinds: [held_call],
 actions: [allow, refuse], filter: [{caller: <its own id>}]}`, so the seat wakes when a person decides its own call
 and not somebody else's. An interactive session reads the row: the
 kind's own surface is `by: caller`, so a caller reads its own held
-calls with no grant at all, and opens no door on them. The engine
-never calls the caller back.
+calls with no grant at all, and opens one door on them: `withdraw`,
+with an optional `reason`, while the call is still `held`. A caller
+that sent a wrong call takes it back, the call never goes out, and the
+row reads `withdrawn` with the reason. It allows and refuses nothing.
+The engine never calls the caller back.
 
 `expires_at` is stamped at birth, 24 hours out. The
 `held-call-expiry` cadence walks the `expire` door over every held row

@@ -30,7 +30,7 @@
 
 (def held-call
   {:what "One act waiting on a person's tap; the row is both the notice that asks and the record of the answer."
-   :when "Read it to see what waits on a person, or to allow or deny it; nobody allows their own call."
+   :when "Read it to see what waits on a person, or to allow or deny it; nobody allows their own call. The caller withdraws its own call while it still waits."
    :not [{:kind :approval_request
           :why "An approval request asks for standing authority; a held call is one act, allowed once."}]})
 
