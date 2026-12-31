@@ -2121,8 +2121,12 @@
                      :help "The transitions that send a notice: {kind, actions}."}}
     [:vector notifier-on-entry]]
    [:audience {:x-display {:label "Who is told"
-                           :help "The member's principal id. A transition this member made sends nothing."}}
+                           :help "The member's principal id. A transition this member made sends nothing, unless this notifier also hears their own moves."}}
     [:string {:min 1 :max 200}]]
+   [:hears_own {:optional true
+                :x-display {:label "Also tells them what they did"
+                            :help "On: a move this member made sends a notice too, so a second device such as a phone can catch up on a call they answered somewhere else. Off or left out: their own moves send nothing, as a chat should. Such a notice is never held for the quiet hours digest."}}
+    [:maybe :boolean]]
    [:link_base {:optional true
                 :x-display {:label "Address"
                             :help "The instance's address, e.g. https://work.example.org. The link is this address and the row's path; without it the link is the path alone."}}
@@ -2219,7 +2223,7 @@
     {:from #{:active :paused} :to :same
      :input notifier-restate-input
      :guards [a-person-tells the-server-is-not-retired hears-no-kind-of-a-peer]
-     :edit {:prefill [:name :server :tool :input_template :on :audience :link_base]}
+     :edit {:prefill [:name :server :tool :input_template :on :audience :hears_own :link_base]}
      :safety {:idempotent true :reversible true :confirm false}
      :handler restate-notifier
      :display {:label "Restate" :style :primary :order 1
@@ -2246,6 +2250,7 @@
                a-notifier-is-moved-to-a-live-server]
    :deviations
    ["R-1 names `audience` a member ref. It is the member's principal id, the grant's own spelling of an audience, because R-4 compares it with the transition's actor and the actor is a principal id."
+    "R-4 sends nothing for a transition the audience made. A notifier with `hears_own` on sends for those too, so a second device learns a call was answered elsewhere; `on` still says what it hears. Such a notice goes out at once, never into the quiet hours digest: a line about what the person did themselves does not belong there."
     "R-3 names the link to the row. This engine has no absolute address of its own, so the row carries `link_base`, and the link is the UI's page for the row at that address, `<link_base>/#/api/<plural>/<id>` — never the row's raw JSON."
     "R-2 counts sent and failed on the row. The counts are written in place, not through a door: a door per send would be a transition per notice, and a notifier on its own kind would tell about its own tally."]})
 
@@ -2434,12 +2439,15 @@
 
 (defn- notify!
   "One notice: the rendered input, through the server's tool, as the
-  engine; held instead while the audience's quiet hours hold.
+  engine; held instead while the audience's quiet hours hold, unless
+  `own?` says the audience made the move (R-4): their own move never
+  joins the digest.
   → :sent, :held or :failed; never throws."
-  [eng notifier-row t]
+  [eng notifier-row t own?]
   (try
     (let [values (notice-values eng notifier-row t)]
-      (if-some [member (quiet-member eng (get-in notifier-row [:data :audience]))]
+      (if-some [member (when-not own?
+                         (quiet-member eng (get-in notifier-row [:data :audience])))]
         (do (hold-quiet! eng (:id member) values)
             (tally! eng (:id notifier-row) :held nil)
             :held)
@@ -2459,15 +2467,17 @@
       :failed)))
 
 (defn- notice-one!
-  "One notifier's notice of `t`, unless the audience moved it (R-4)."
+  "One notifier's notice of `t`, unless the audience moved it (R-4) and
+  the notifier does not hear its audience's own moves (`hears_own`)."
   [eng n t]
-  (when (not= (actor-id (:actor t)) (str (get-in n [:data :audience])))
-    (notify! eng n t)))
+  (let [own? (= (actor-id (:actor t)) (str (get-in n [:data :audience])))]
+    (when (or (not own?) (true? (get-in n [:data :hears_own])))
+      (notify! eng n t own?))))
 
 (defn notice-transition!
   "One transition → one notice per active notifier that hears it, or
   nothing. A transition whose actor is the notifier's audience sends
-  nothing (R-4). Never throws."
+  nothing (R-4), unless the notifier's `hears_own` is on. Never throws."
   [eng t]
   (try
     (doseq [n (active-notifiers eng)
